@@ -1,3 +1,4 @@
+import {LANES, PREFIX, OP_BITS, SUB_BITS, DEST_SHIFT, TYPE_SHIFT, SWIZZLE, RAMP_LINEAR, RAMP_EASE, SCALE_CHAIN, SLOPE} from './bytecode.js';
 // MaterialX 1.39.4 stdlib semantics; see THIRD_PARTY_NOTICES.md and LICENSES/MaterialX-*.txt.
 import {fractalPair, type FractalMix} from './fractalMix.js';
 import {varyingCategory} from './fold.js';
@@ -80,15 +81,16 @@ const categoryOf = new Map(Object.entries(graphInstructions).map(([name, i]) => 
  * at `width`, 1–4 one component (splat), 5 the RGB components. */
 export enum OperandKind { Parameter = 0, Register = 1, Geometry = 2 }
 export function operandCode(kind: OperandKind, index: number, selector: number, w: number) { return ((index * 4 + kind) * 8 + selector) * 8 + w; }
+export function operandKind(code: number) { return ((code >> 6) & 3) as OperandKind; }
 export function decodeOperand(code: number) {
-    return {width: code & 7, selector: (code >> 3) & 7, kind: ((code >> 6) & 3) as OperandKind, index: code >> 8};
+    return {width: code & 7, selector: (code >> 3) & 7, kind: operandKind(code), index: code >> 8};
 }
 /** Normalize geometry operands in a private browser instruction copy. The
  * logical register budget stays unchanged; the interpreter seeds extra slots. */
 export function lowerBrowserGeometryOperands(record: number[]) {
     for (let k = 4; k < GRAPH_INSTRUCTION_FLOATS; k++) {
         const code = record[k];
-        if (code >= 0 && ((code >> 6) & 3) === OperandKind.Geometry)
+        if (code >= 0 && operandKind(code) === OperandKind.Geometry)
             record[k] = operandCode(OperandKind.Register, GRAPH_INTERPRETER_REGISTERS + (code >> 8), (code >> 3) & 7, code & 7);
     }
 }
@@ -305,6 +307,7 @@ export function graphInterpreterShader(fields: readonly string[], salt = 0, fami
     const operandCounts = Array<number>(GraphOp.Normalmap + 1).fill(1);
     for (const instruction of Object.values(graphInstructions))
         operandCounts[instruction.op] = Math.max(operandCounts[instruction.op], instruction.ports.length);
+    operandCounts[GraphOp.Remap] = 9;
     // D3D12 decodes each family's operand prefix once, before dispatch. This
     // prevents every inlined argument load from duplicating context decoding.
     // The default keeps four shared loads and loads later operands per family.
@@ -331,6 +334,8 @@ ${kase(GraphOp.Binary, `    case ${GraphOp.Binary}: {
         case 0: { return x + y; } case 1: { return x - y; } case 2: { return x * y; } case 3: { return x / y; }
         case 4: { return x - y * floor(x / y); } case 5: { return pow(x, y); } case 6: { return min(x, y); } case 7: { return max(x, y); }
         case 8: { return vec4f(dot(x, y)); } case 9: { return vec4f(cross(x.xyz, y.xyz), 0.0); }
+        case ${SCALE_CHAIN}: { let scaled = x * y; return scaled * ${a(2)}; }
+        case ${SLOPE}: { let delta = y.x - ${a(2)}.x; return x * delta; }
         default: { return atan2(x, y); }
       }
     }`)}
@@ -343,7 +348,14 @@ ${kase(GraphOp.Copy, `    case ${GraphOp.Copy}: {
       if(sub == 0 && fw > 1 && fw < 4 && w == 4) { x.w = 1.0; }
       return x;
     }`)}
-${kase(GraphOp.Combine, `    case ${GraphOp.Combine}: { return vec4f(${a(0)}.x, ${a(1)}.x, ${a(2)}.x, ${a(3)}.x); }`)}
+${kase(GraphOp.Combine, `    case ${GraphOp.Combine}: {
+      if(sub >= ${SWIZZLE}) {
+        let k = sub - ${SWIZZLE}; let src = ${a(0)};
+        var mid = src[(k / 3) % 3];
+        if(k >= 27) { mid *= ${a(1)}.x; }
+        return vec4f(src[k % 3], mid, src[(k / 9) % 3], 0.0);
+      }
+      return vec4f(${a(0)}.x, ${a(1)}.x, ${a(2)}.x, ${a(3)}.x); }`)}
 ${kase(GraphOp.Extract, `    case ${GraphOp.Extract}: { let x = ${a(0)}; return vec4f(x[clamp(i32(${a(1)}.x), 0, 3)]); }`)}
 ${kase(GraphOp.If, `    case ${GraphOp.If}: {
       let c = ${a(0)}.x; let d = ${a(1)}.x;
@@ -354,6 +366,12 @@ ${kase(GraphOp.Remap, `    case ${GraphOp.Remap}: {
       var v = (${a(0)} - ${a(1)}) / (${a(2)} - ${a(1)});
       if(sub == 1) { v = sign(v) * pow(abs(v), vec4f(1.0) / ${a(5)}); }
       v = lo + v * (hi - lo);
+      if(sub >= ${RAMP_LINEAR}) {
+        let l = ${a(5)}; let h = ${a(6)};
+        if(sub == ${RAMP_EASE}) { v = select(select(smoothstep(l, h, v), vec4f(0.0), v <= l), vec4f(1.0), v >= h); }
+        else { v = clamp(v, l, h); }
+        return mix(${a(7)}, ${a(8)}, vec4f(v.x));
+      }
       if(sub == 1 && ${a(6)}.x > 0.5) { v = clamp(v, lo, hi); }
       return v;
     }`)}
@@ -475,12 +493,14 @@ ${sharedOpacity && !s ? `  var ctx = initialContext;` : ''}
   for(var pc = 0; pc < count; pc++) {
 ${sharedOpacity && !s ? `    if(pc == opacityStart) { ctx.normal = vec3f(0.0,0.0,1.0); ctx.tangent = vec3f(1.0,0.0,0.0); ctx.bitangent = vec3f(0.0,1.0,0.0);${geometryRegisters ? ` regs[${GRAPH_INTERPRETER_REGISTERS + 2}]=vec4f(ctx.normal,0.0); regs[${GRAPH_INTERPRETER_REGISTERS + 3}]=vec4f(ctx.tangent,0.0); regs[${GRAPH_INTERPRETER_REGISTERS + 4}]=vec4f(ctx.bitangent,0.0);` : ''} }` : ''}
     let rec = program + pc;
-    let header = vec4i(vec4f(materialsBuffer[rec].color, materialsBuffer[rec].matType));
+    let row = vec4i(mx_codes(rec));
+    let bits = row.x;
+    let header = vec4i(bits & ${(1<<OP_BITS)-1}, (bits >> ${OP_BITS}u) & ${(1<<SUB_BITS)-1}, (bits >> ${DEST_SHIFT}u) & ${GRAPH_INTERPRETER_REGISTERS-1}, bits >> ${TYPE_SHIFT}u);
 ${operandLoop ? `    var args: array<vec4f, 12>;
     let counts = array<i32,${operandCounts.length}>(${operandCounts.join(",")});
     for(var k=0;k<counts[clamp(header.x,0,${operandCounts.length-1})];k++){ args[k]=mx_arg(rec,k,base,${geometryRegisters ? '' : 'ctx,'}&regs); }
     if(header.x == ${GraphOp.Store}) { mx_store${s}(header.y,args[0],result); continue; }
-` : `    let codes = vec4i(mx_codes(rec));
+` : `    let codes = vec4i(row.yzw, mx_code(rec, 3));
     let x0 = mx_operand(codes.x, base, ctx, &regs);
     if(header.x == ${GraphOp.Store}) { mx_store${s}(header.y, x0, result); continue; }
     let x1 = mx_operand(codes.y, base, ctx, &regs); let x2 = mx_operand(codes.z, base, ctx, &regs); let x3 = mx_operand(codes.w, base, ctx, &regs);
@@ -497,14 +517,23 @@ ${operandLoop ? `    var args: array<vec4f, 12>;
     return /* wgsl */`
 struct MXContext { uv: vec2f, uv1: vec2f, position: vec3f, instance: i32, normal: vec3f, tangent: vec3f, bitangent: vec3f, }
 fn mx_canon(v: vec4f, w: i32) -> vec4f { if(w == 1) { return vec4f(v.x); } return select(vec4f(0.0), v, vec4i(1, 2, 3, 4) <= vec4i(w)); }
-// Instruction rows 0–3 of a material record: header, then operand codes 0–3, 4–7, 8–11.
-fn mx_codes(rec: i32) -> vec4f { return vec4f(materialsBuffer[rec].roughness, materialsBuffer[rec].normalMapIndex, materialsBuffer[rec].normalMapScale); }
+fn mx_codes(rec: i32) -> vec4f {
+  let i = rec / ${LANES};
+  if(rec % ${LANES} == 0) { return vec4f(materialsBuffer[i].color, materialsBuffer[i].matType); }
+  return vec4f(materialsBuffer[i].roughness, materialsBuffer[i].normalMapIndex, materialsBuffer[i].normalMapScale);
+}
 fn mx_code(rec: i32, k: i32) -> i32 {
+  if(k < ${PREFIX}) { return i32(mx_codes(rec)[k + 1]); }
+  let i = rec / ${LANES};
   var row: vec4f;
-  if(k < 4) { row = mx_codes(rec); }
-  else if(k < 8) { let m = materialsBuffer[rec]; row = vec4f(m.metallic, m.anisotropy, m.diffuseMapIndex, m.mrtMapIndex); }
-  else { row = vec4f(materialsBuffer[rec].emission, materialsBuffer[rec].emissiveMapIndex); }
-  return i32(row[k & 3]);
+  if(rec % ${LANES} == 0) {
+    if(k < ${PREFIX+4}) { row = vec4f(materialsBuffer[i].metallic, materialsBuffer[i].anisotropy, materialsBuffer[i].diffuseMapIndex, materialsBuffer[i].mrtMapIndex); }
+    else { row = vec4f(materialsBuffer[i].emission, materialsBuffer[i].emissiveMapIndex); }
+  } else {
+    if(k < ${PREFIX+4}) { row = vec4f(materialsBuffer[i].ior, materialsBuffer[i].transmission, materialsBuffer[i].mediumType, materialsBuffer[i].thin); }
+    else { row = vec4f(materialsBuffer[i].bevel, materialsBuffer[i].dispersion, materialsBuffer[i].thinFilmThickness, materialsBuffer[i].mapAlphaUsage); }
+  }
+  return i32(row[(k - ${PREFIX}) & 3]);
 }
 fn mx_geometry(index: i32, ctx: MXContext) -> vec4f {
   switch index {

@@ -34,12 +34,17 @@ describe('browser interpreter bytecode installation', () => {
         expect(state.installShader(graphShaderKey(editing))).toBe(true);
         const packed = state.pack(base, []), header = -packed[field('_padding1')];
         expect(header).toBeGreaterThan(0);
-        const rows = ['color', 'roughness', 'metallic', 'emission'].map(field);
+
         const geometry = new Set<number>();
         for (let at = 0; at < logical.length; at += GRAPH_INSTRUCTION_FLOATS) {
-            const record = (header + 1 + at / GRAPH_INSTRUCTION_FLOATS) * MATERIAL_FLOAT_COUNT;
+            const pc = at / GRAPH_INSTRUCTION_FLOATS, lane = pc % 2;
+            const record = (header + 1 + Math.floor(pc / 2)) * MATERIAL_FLOAT_COUNT;
+            const bits = packed[record + lane * 4];
+            const decoded = [bits & 31, bits >> 5 & 63, bits >> 11 & 15, bits >> 15];
+            decoded.push(...packed.slice(record + lane * 4 + 1, record + lane * 4 + 4));
+            decoded.push(...packed.slice(record + 8 + lane * 8, record + 16 + lane * 8), -1);
             for (let k = 0; k < GRAPH_INSTRUCTION_FLOATS; k++) {
-                const code = logical[at + k], actual = packed[record + rows[k >> 2] + (k & 3)];
+                const code = logical[at + k], actual = decoded[k];
                 if (k >= 4 && code >= 0 && decodeOperand(code).kind === OperandKind.Geometry) {
                     const source = decodeOperand(code), target = decodeOperand(actual); geometry.add(source.index);
                     expect(target).toEqual({...source, kind: windows ? OperandKind.Register : OperandKind.Geometry,

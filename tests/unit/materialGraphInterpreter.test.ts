@@ -39,6 +39,44 @@ function expectClose(actual: Record<string, number[]>, expected: Record<string, 
 }
 
 describe('material graph interpreter programs', () => {
+    const field = (name: string) => materialLayoutFields().find(f => f.name === name)!.offset / 4;
+    it('keeps editable axis indices and scale, and splits ordinary and shadow coverage', () => {
+        const make = () => new MaterialGraph({nodes: [
+            {id: 'p', category: 'position', type: 'vector3'},
+            ...[0, 2, 1].map((index, i) => ({id: 'a' + i, category: 'extract', type: 'float' as const, inputs: {
+                in: {type: 'vector3' as const, connection: {node: 'p'}}, index: {type: 'integer' as const, value: index}
+            }})),
+            {id: 's', category: 'multiply', type: 'float', inputs: {
+                in1: {connection: {node: 'a1'}}, in2: {value: -1}
+            }},
+            {id: 'v', category: 'combine3', type: 'vector3', inputs: {
+                in1: {connection: {node: 'a0'}}, in2: {connection: {node: 's'}}, in3: {connection: {node: 'a2'}}
+            }}
+        ], terminal: {normal: {node: 'v'}, opacity: {node: 'a0'}, shadowOpacity: {node: 's'}}});
+        setMaterialGraphPlanner({tier: 'interpreter'});
+        try {
+            const state = new MaterialGraphState(), a = make(), b = make();
+            state.interpreterAvailable = true;
+            const materials = [a, b].map(graph => new OpenPBRMaterial({graph, alphaMode: 'blend'}));
+            const pack = () => {
+                state.request(materials);
+                state.install(state.requested, state.revision);
+                const data = state.pack(new Float32Array(2 * MATERIAL_FLOAT_COUNT), []);
+                const header = -data[field('_padding1')] * MATERIAL_FLOAT_COUNT;
+                expect(header).toBeGreaterThan(0);
+                return {size: data.length, counts: [data[header], data[header + 1], data[header + 5]]};
+            };
+            const initial = pack();
+            expect(initial.counts).toEqual([3, 3, 4]);
+            b.setInput('a2', 'index', {type: 'integer', value: 0});
+            expect(pack()).toEqual({size: initial.size, counts: [7, 3, 4]});
+            b.setInput('a2', 'index', {type: 'integer', value: 1});
+            b.setInput('s', 'in2', {type: 'float', value: -0.25});
+            expect(pack()).toEqual(initial);
+        } finally { setMaterialGraphPlanner(); }
+    });
+
+
     it('shares a perturbed normal while keeping ray coverage and light entries separate', () => {
         const graph = normalizeGraph(new MaterialGraph({nodes: [
             {id:'n',category:'normal',type:'vector3',inputs:{space:{value:'world'}}},
@@ -113,7 +151,6 @@ describe('material graph interpreter programs', () => {
     });
 
     it('rechecks every instance when packing a shared fractal mix after parameter edits', () => {
-        const field = (name: string) => materialLayoutFields().find(f => f.name === name)!.offset / 4;
         const graph = () => new MaterialGraph({nodes: [
             {id: 'p', category: 'position', type: 'vector3'},
             ...['short', 'long'].map((id, i) => ({id, category: 'fractal3d', type: 'float' as const, inputs: {
@@ -161,6 +198,9 @@ describe('material graph interpreter programs', () => {
                 g.setNode({id: 'q', category: 'position', type: 'vector3', inputs: {space: {type: 'string', value: 'object'}}});
                 g.setInput('long', 'position', {type: 'vector3', connection: {node: 'q'}});
             }
+            // Identical positions share a read, but the two fractals remain independent.
+            expect(counts()).toEqual([5, 5]);
+            b.setInput('q', 'space', {type: 'string', value: 'world'});
             expect(counts()).toEqual([6, 6]);
             size = 0;
             for (const g of [a, b]) g.setInput('long', 'position', {type: 'vector3', connection: {node: 'p'}});
@@ -170,7 +210,6 @@ describe('material graph interpreter programs', () => {
     });
 
     it('packs programs behind negative topology IDs and keeps one shader key across structure sets', () => {
-        const field = (name: string) => materialLayoutFields().find(f => f.name === name)!.offset / 4;
         const graph = (k: number, unary: string) => new MaterialGraph({nodes: [
             {id: 'uv', category: 'texcoord', type: 'vector2'},
             {id: 'x', category: 'extract', type: 'float', inputs: {in: {type: 'vector2', connection: {node: 'uv'}}, index: {type: 'integer', value: 0}}},
@@ -201,8 +240,8 @@ describe('material graph interpreter programs', () => {
             const count = packed[header + field('color')];
             expect(count).toBe(plan.programs!.get(plan.graphs[0]!.key)!.surface.instructions.length / GRAPH_INSTRUCTION_FLOATS);
             expect(packed[header + field('color') + 1]).toBe(0);
-            const last = header + count * MATERIAL_FLOAT_COUNT;
-            expect(packed[last + field('color')]).toBe(GraphOp.Store);
+            const last = header + Math.ceil(count / 2) * MATERIAL_FLOAT_COUNT;
+            expect(packed[last + ((count - 1) % 2) * 4] & 31).toBe(GraphOp.Store);
             expect(packed.length).toBeGreaterThanOrEqual(last + MATERIAL_FLOAT_COUNT);
             // A different structure set with the same terminals needs no new shader.
             state.request([new OpenPBRMaterial({graph: graph(0.5, 'abs')}), new OpenPBRMaterial({graph: graph(0.5, 'floor')})]);
