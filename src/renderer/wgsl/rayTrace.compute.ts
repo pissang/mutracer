@@ -29,7 +29,7 @@ import {ALL_MATERIAL_SHADER_CAPABILITIES, MATERIAL_SHADER_CAPABILITIES} from '..
 import rayTraceCoreWgsl, {primaryVariablesFor} from './chunks/rayTraceCore.wgsl.js';
 import { createMaterialBufferWgsl } from './chunks/materialBuffer.wgsl.js';
 import createIntersectionWgsl from './chunks/intersect.wgsl.js';
-import randomWgsl, {sobolWgsl} from './chunks/random.wgsl.js';
+import {raySamplingWgsl} from './chunks/random.wgsl.js';
 import randWgsl from './chunks/rand.wgsl.js';
 import { createSampleMaterialWgsl } from './chunks/sampleMaterial.wgsl.js';
 import {createSampleLightWgsl} from './chunks/sampleLight.wgsl.js';
@@ -216,6 +216,8 @@ ${queryPoints ? `    if (${pendingQuery}.pending) { continue; }\n` : ''}    // R
   const mainMaterial = indexedValues ? 'queryMaterials[(rtUniform.loopUnrollGuard - 4u) & 1u]' : 'ma';
   const mainPath = indexedValues ? 'queryPaths[(rtUniform.loopUnrollGuard - 4u) & 1u]' : 'path';
   const materialDeclaration = indexedValues ? 'var queryMaterials: array<OpenPbrResolvedMaterial, 2>;' : 'var ma: OpenPbrResolvedMaterial;';
+  // Deferred hits resume in a new invocation, where the previous sample cache is cold.
+  const directSobol = ((rasterWindow && pairGuides) || !!materialHooks.deferred) && options.samplingPattern === 0;
   const pathDeclaration = indexedValues ? 'var queryPaths: array<Path, 2>;' : 'var path: Path;';
   const source = /* wgsl */ `
 
@@ -232,14 +234,7 @@ ${createMaterialBufferWgsl({ materialHooks, independentTextures: options.indepen
 
 ${createIntersectionWgsl({ materialHooks, compactVertices, perInstanceBounds: options.perInstanceBounds, hasDisplacement, blasLayoutMask, hasAnisotropyDirections, hasCoatNormals, sceneIntersections: sceneIntersections?.(transparentShadows), queryPoints, pairGuides, transparentShadows })}
 ${randWgsl}
-${rasterWindow ? /* wgsl */ `
-fn rasterSize(local: vec2f) -> vec2f {
-  return select(local, cameraUniform.rasterWindow.zw, cameraUniform.rasterWindow.z > 0.0);
-}
-fn rasterPixel(local: vec2u) -> vec2u {
-  return local + vec2u(cameraUniform.rasterWindow.xy);
-}
-` + sobolWgsl('u32(rasterSize(rtUniform.outputSize).x)', pairGuides && options.samplingPattern === 0) : randomWgsl}
+${raySamplingWgsl(!!rasterWindow, directSobol)}
 ${envMapWgsl}
 
 ${samplingWgsl}${indexedJitter ? haltonWgsl : ''}
@@ -778,7 +773,7 @@ ${radianceInstrumentation ? `      (*outAux).specularRadiance = mix(backAux.spec
 
 // Path tracing integrator as described in
 // http://www.pbr-book.org/3ed-2018/Light_Transport_I_Surface_Reflection/Path_Tracing.html#
-${hasVolumes ? createVolumeIntegratorWgsl(deterministicPrimaryAlpha, options.volumeMode, maxPathEvents, sharePrefix, materialHooks, primaryInput('si'), radianceInstrumentation, pathDiagnostic || debugGroup >= 0, continuation, volumeLighting) : spectral === false && deterministicPrimaryAlpha ? /* wgsl */ `fn integrator(uv: vec2f, ray: Ray, outAux: ptr<function, RayTraceAuxiliary>) -> vec4f {
+${hasVolumes ? createVolumeIntegratorWgsl(deterministicPrimaryAlpha, options.volumeMode, maxPathEvents, sharePrefix, materialHooks, primaryInput('si'), radianceInstrumentation, pathDiagnostic || debugGroup >= 0, continuation, volumeLighting, hasShadowCatcher) : spectral === false && deterministicPrimaryAlpha ? /* wgsl */ `fn integrator(uv: vec2f, ray: Ray, outAux: ptr<function, RayTraceAuxiliary>) -> vec4f {
 ${primaryVariables}
   var primarySi: SurfaceInteraction;
   var primaryMa: OpenPbrResolvedMaterial;

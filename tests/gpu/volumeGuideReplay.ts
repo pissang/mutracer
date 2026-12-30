@@ -34,7 +34,8 @@ fn alphaCoverageMaterial(m: i32, eye: bool) -> bool { return true; }
 fn continueAlpha(r: Ray, si: SurfaceInteraction) -> Ray { return r; }
 fn getBevelNormal(si: SurfaceInteraction, b: f32) -> vec3f { return si.normal; }
 fn resetMetalGuide(aux: ptr<function, RayTraceAuxiliary>) {}
-fn metalGuideWeight(r: f32, m: f32) -> f32 { return 1.0; }
+var<private> weight: f32;
+fn metalGuideWeight(r: f32, m: f32) -> f32 { return weight; }
 fn volumeTransmittance(r: Ray, t: f32) -> f32 { return 0.5; }
 fn volumeGuides(r: Ray, t: f32, aux: ptr<function, RayTraceAuxiliary>) {}
 fn sample1D(i: u32) -> f32 { return 0.5; }
@@ -47,7 +48,7 @@ fn completeVertex(p: ptr<function, Path>, d: ptr<function, i32>, si: ptr<functio
   m: ptr<function, OpenPbrResolvedMaterial>, b: bool) {}
 fn shadeVertex(uv: vec2f, p: ptr<function, Path>, d: ptr<function, i32>, si: ptr<function, SurfaceInteraction>,
   m: ptr<function, OpenPbrResolvedMaterial>, aux: ptr<function, RayTraceAuxiliary>, ignored: ptr<function, bool>, exhausted: bool) {
-  calls++;
+  calls++; s0 += 2u; hashedCounter++;
   (*p).li += vec3f(1);
   if (*d == 1) {
     (*si).albedoSampled = true;
@@ -61,6 +62,12 @@ fn shadeVertex(uv: vec2f, p: ptr<function, Path>, d: ptr<function, i32>, si: ptr
   rtUniform.bounces = 6;
   SPECTRAL = id.x == 2u;
   var aux: RayTraceAuxiliary;
+  if (id.x >= 4u) {
+    weight = select(0.0, 1.0, id.x == 4u);
+    let color = integrator(vec2f(0), Ray(), &aux);
+    output[id.x] = vec4f(f32(calls), color.r, aux.albedo.r, f32(s0 * 10u + hashedCounter));
+    return;
+  }
   var si: SurfaceInteraction; si.hit = true;
   var ma: OpenPbrResolvedMaterial; ma.alpha = select(1.0, 0.5, id.x == 3u);
   let result = integrateVolumePath(vec2f(0), Ray(), si, ma, id.x == 0u, &aux);
@@ -70,9 +77,12 @@ fn shadeVertex(uv: vec2f, p: ptr<function, Path>, d: ptr<function, i32>, si: ptr
 export async function checkVolumeGuideReplay() {
   for (const diagnostics of [false, true]) {
     const shader = createVolumeIntegratorWgsl(true, 'analytic', 18, false, {}, '', false, diagnostics);
-    const values = await runVolumeShader(4, fixture + shader);
+    const values = await runVolumeShader(6, fixture + shader);
     const replay = diagnostics ? 4 : 2;
-    const expected = [4, 4, 2, 1, replay, replay, 2, 1, 4, 4, 2, 1, 8, 4, 4, 1];
+    const expected = [4, 4, 2, 1, replay, replay, 2, 1, 4, 4, 2, 1, 8, 4, 4, 1,
+      // The mirror replays the guide, the rough surface uses the primary fallback.
+      // Both keep the four radiance draws in each RNG stream.
+      4 + replay, 4, 6, 84, 4, 4, 0, 84];
     values.forEach((value, i) => {
       if (value !== expected[i]) throw Error(`Guide replay ${i}: expected ${expected[i]}, got ${value}`);
     });

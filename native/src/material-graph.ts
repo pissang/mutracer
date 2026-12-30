@@ -1,5 +1,6 @@
 import {deferGraph} from '../../src/renderer/materialGraph/deferred.js';
-import {buildGraphProgram,type GraphProgram} from '../../src/renderer/materialGraph/interpreter.js';
+import {extendedProgram,sceneGraphProgram} from '../../src/renderer/materialGraph/fixed.js';
+import {type GraphProgram} from '../../src/renderer/materialGraph/interpreter.js';
 import {type GraphBinding,appendGraphPrograms,graphInterpreterBytes,graphSourceEstimate,instructionCount,interpreterConfig} from '../../src/renderer/materialGraph/programs.js';
 import {DEFAULT_GRAPH_COMPILE_MODEL,DEFAULT_GRAPH_TIER_BUDGET,interpreterCompileMs,planGraphTiers} from '../../src/renderer/materialGraph/planner.js';
 import {graphEmissionProposal} from '../../src/renderer/materialEmission.js';
@@ -115,14 +116,17 @@ export function nativeGraphPlan(materials:MaterialState[]):NativeGraphPlan {
     if(!keys.length)return {key:'',structures,specialized:[],programs,diagnostics};
     const model=DEFAULT_GRAPH_COMPILE_MODEL;
     const candidates=keys.map(key=>{
-        const ir=graphs.get(key)!,program=buildGraphProgram(ir).program;
+        const ir=graphs.get(key)!,program=sceneGraphProgram(ir).program;
         if(program)programs.set(key,program);
         return {key,usage:usage.get(key)!,instructions:instructionCount(program),...graphSourceEstimate(ir,model)};
     });
+    // Like Web, keep one closed interpreter for sets with large queued graphs.
+    // Otherwise specializing part of the set reintroduces inlined evaluators.
+    const extended=Array.from(programs.values()).some(extendedProgram);
     const cost=graphInterpreterBytes(interpreterConfig(Array.from(programs.values())));
     const decision=planGraphTiers(candidates,model,DEFAULT_GRAPH_TIER_BUDGET,interpreterCompileMs(cost,model));
     const specialized:GraphIR[]=[];
-    for(const key of keys)if(decision.specialized.has(key)) {
+    for(const key of keys)if(!programs.has(key) || (!extended && decision.specialized.has(key))) {
         specialized.push(graphs.get(key)!);
         programs.delete(key);
     }
@@ -133,7 +137,7 @@ export function nativeGraphPlan(materials:MaterialState[]):NativeGraphPlan {
 }
 // Only a hint for scene compilation. The target still checks the exact shader and sampling mode.
 export function deferredCandidate(plan: NativeGraphPlan) {
-    return !!plan.interpreter && plan.specialized.some(deferGraph);
+    return !!plan.interpreter && (plan.specialized.some(deferGraph) || Array.from(plan.programs.values()).some(extendedProgram));
 }
 export function nativeEmissionProposal(material:MaterialState) {
     if(material.unlit || material.shadowCatcher || !(material instanceof NativeMaterial))return;

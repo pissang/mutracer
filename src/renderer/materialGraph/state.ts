@@ -1,3 +1,4 @@
+import {extendedProgram, sceneGraphProgram} from './fixed.js';
 import {graphEmissionProposal} from '../materialEmission.js';
 import {createMaterialBufferData} from '../materialParams.js';
 import {packMaterialBuffer} from '../materialLayout.js';
@@ -10,8 +11,8 @@ import {terminalTypes} from './nodes.js';
 import {DEFAULT_GRAPH_COMPILE_MODEL, DEFAULT_GRAPH_TIER_BUDGET, interpreterCompileMs, planGraphTiers, type GraphCompileModel, type GraphTierBudget, type GraphTierCandidate} from './planner.js';
 import {GRAPH_COMPILE_COEFFICIENTS, GRAPH_FREE_MS_PER_KB, GraphCompileCalibration, GraphUpgradeVerifier, graphCompileReferenceMs, graphCompilerBackend, graphUpgradeGain, graphUpgradeGate, type GraphCompileCoefficients, type GraphCompileObservation, type GraphCompileRole, type GraphCompilerBackend, type GraphUpgradeGate, type GraphVerifyDecision} from './tierPolicy.js';
 import {materialGraphConstants} from './features.js';
-import {type GraphBinding, type InterpreterConfig, appendGraphPrograms, graphInterpreterBytes, graphSourceEstimate, interpreterConfig, instructionCount} from './programs.js';
-import {graphProgramFamilies, GraphOp, buildGraphProgram, type GraphProgram, type GraphProgramResult} from './interpreter.js';
+import {graphTierKey, type GraphBinding, type InterpreterConfig, appendGraphPrograms, graphInterpreterBytes, graphSourceEstimate, interpreterConfig, instructionCount} from './programs.js';
+import {graphProgramFamilies, GraphOp, type GraphProgram, type GraphProgramResult} from './interpreter.js';
 import type OpenPBRMaterial from '../../scene/OpenPBRMaterial.js';
 import Texture from '../../scene/Texture.js';
 import type { MaterialGraphDiagnostic } from '../../scene/MaterialGraph.js';
@@ -21,8 +22,7 @@ import { MATERIAL_FLOAT_COUNT, materialLayoutFields } from '../materialLayoutSch
 const alphaModeOffset = materialLayoutFields().find(field => field.name === 'alphaMode')!.offset / 4;
 const emissionOffset = materialLayoutFields().find(field => field.name === 'emission')!.offset / 4;
 const padding = materialLayoutFields().find(field => field.name === '_padding1')!.offset / 4;
-/** Internal tier selection. `auto` lets the planner choose per structure;
- * `specialized`/`interpreter` force one tier for A/B measurement. */
+/** Internal A/B selection. Auto chooses a tier per structure. */
 export type MaterialGraphTier = 'auto' | 'specialized' | 'interpreter';
 /** Edit-aware tier policy constants (see docs/technical/material-graph-codegen.md). */
 export interface GraphTierPolicy {
@@ -111,7 +111,6 @@ export function freezeMaterialGraphPolicy(frozen: boolean) { policyFrozen = froz
 const PLAIN_TERMINALS = ['baseWeight', 'baseColor', 'baseDiffuseRoughness', 'specularWeight', 'specularColor', 'specularRoughness', 'specularIor',
     'transmissionColor', 'fuzzColor', 'fuzzRoughness', 'coatRoughness', 'coatIor', 'coatDarkening', 'thinFilmThickness', 'thinFilmIor'];
 const ALL_FAMILIES: ReadonlySet<GraphOp> = new Set(Object.values(GraphOp).filter((v): v is GraphOp => typeof v === 'number' && v !== GraphOp.Store));
-export const GRAPH_INTERPRETER_KEY = 'mx-interpreter-1';
 /** Plans without a tier split (older snapshots, tests) are fully specialized. */
 export const graphShaderKey = (plan: GraphPlan) => plan.shaderKey ?? plan.key;
 /** Code layout of one compiled variant, independent of the structures it serves:
@@ -124,6 +123,7 @@ export interface GraphTierShape {
     specialized: NormalizedGraph[];
     /** Emission and opacity programs run in their own loops (light sampling, shadow rays), present only when some interpreted structure has one. */
     interpreter?: InterpreterConfig;
+    fixed?: Map<string, GraphProgram>;
     /** Structures whose pipeline features the variant enables. */
     features: NormalizedGraph[];
     specializedBytes: number;
@@ -278,9 +278,7 @@ export class MaterialGraphState {
         return graphInterpreterBytes(config, graphCompilerBackend() === 'd3d12');
     }
     private shape(specialized: NormalizedGraph[], interpreter: GraphTierShape['interpreter'], features: NormalizedGraph[], coverage?: number): GraphTierShape {
-        const list = (families?: ReadonlySet<GraphOp>) => families ? [...families].sort((a, b) => a - b).join('.') : '-';
-        const familyKey = interpreter ? `${list(interpreter.families)}:${list(interpreter.emission)}:${list(interpreter.opacity)}${interpreter.directOperands ? ':direct' : ''}` : '';
-        const shaderKey = [...specialized.map(g => g.key), ...(interpreter ? [`${GRAPH_INTERPRETER_KEY}:${interpreter.terminals.join(',')}:${familyKey}:${planner.salt}`] : [])].join('\n');
+        const shaderKey = graphTierKey(specialized, interpreter, planner.salt);
         const helpers = new Set<string>();
         let specializedBytes = 0;
         for (const g of specialized) { const source = this.source(g); specializedBytes += source.sourceBytes; if (!interpreter) for (const h of source.helpers ?? []) helpers.add(h); }
@@ -295,6 +293,13 @@ export class MaterialGraphState {
         const {model, budget} = this.deviceBudget();
         if (this.tiers?.key === key && this.tiers.planner === planner && this.tiers.model.msPerKB === model.msPerKB && this.tiers.model.interpreterMsPerKB === model.interpreterMsPerKB &&
             this.tiers.capKB === this.capKB) return this.tiers;
+        if (planner.tier !== 'specialized' && this.interpreterAvailable && structures.some(g => extendedProgram(this.program(g)))) {
+            const specialized = structures.filter(g => !this.program(g)), fixed = new Map<string, GraphProgram>();
+            for (const g of structures) { const program = this.program(g); if (program) fixed.set(g.key, program); }
+            const interpreter = interpreterConfig(Array.from(fixed.values()));
+            const shape = {...this.shape(specialized, interpreter, structures), fixed, shaderKey: `fixed:${planner.salt}:${key}`};
+            return this.tiers = {key, planner, model, capKB: this.capKB, shape, interpreter: !!interpreter, estimatedMs: this.compileMs(shape)};
+        }
         let specialized: Set<string>, coverage: number | undefined, estimatedMs = 0, interpreter = false;
         if (planner.tier === 'specialized' || !this.interpreterAvailable || !structures.length) specialized = new Set(structures.map(g => g.key));
         else if (planner.tier === 'interpreter') { specialized = new Set(structures.filter(g => !this.program(g)).map(g => g.key)); interpreter = specialized.size < structures.length; }
@@ -318,17 +323,14 @@ export class MaterialGraphState {
         this.tiers = {key, planner, model, capKB: this.capKB, shape, interpreter: !!shape.interpreter, estimatedMs};
         return this.tiers;
     }
-    /** Specialized source estimate: the generated function plus its dispatch branches. */
     private source(graph: NormalizedGraph) {
         let result = this.sourceCache.get(graph.key);
-        if (!result) {
-            this.sourceCache.set(graph.key, result = graphSourceEstimate(flattenGraphUnchecked(graph), planner.model));
-        }
+        if (!result) this.sourceCache.set(graph.key, result = graphSourceEstimate(flattenGraphUnchecked(graph), planner.model));
         return result;
     }
     private plan(base: PlanBase, shape: GraphTierShape): GraphPlan {
-        const specializedKeys = new Set(shape.specialized.map(g => g.key)), programs = new Map<string, GraphProgram>();
-        for (const g of base.structures) { const program = specializedKeys.has(g.key) ? undefined : this.program(g); if (program) programs.set(g.key, program); }
+        const specializedKeys = new Set(shape.specialized.map(g => g.key)), programs = shape.fixed ?? new Map<string, GraphProgram>();
+        if (!shape.fixed) for (const g of base.structures) { const program = specializedKeys.has(g.key) ? undefined : this.program(g); if (program) programs.set(g.key, program); }
         return {...base, shaderKey: shape.shaderKey, specialized: shape.specialized, programs, interpreter: !!shape.interpreter,
             interpreterTerminals: shape.interpreter?.terminals ?? [], interpreterFamilies: shape.interpreter?.families, interpreterSalt: planner.salt,
             interpreterEmission: shape.interpreter?.emission, interpreterOpacity: shape.interpreter?.opacity,
@@ -336,11 +338,12 @@ export class MaterialGraphState {
     }
     private program(graph: NormalizedGraph) {
         let result = this.programCache.get(graph.key);
-        if (!result) this.programCache.set(graph.key, result = buildGraphProgram(flattenGraphUnchecked(graph)));
+        if (!result) this.programCache.set(graph.key, result = sceneGraphProgram(flattenGraphUnchecked(graph)));
         return result.program;
     }
     /** Whether `structures` render on the variant of `shape` without a compile. */
     private fits(shape: GraphTierShape, base: PlanBase) {
+        if (shape.fixed) return false;
         const specialized = new Set(shape.specialized.map(g => g.key)), families = new Set<GraphOp>();
         for (const g of base.structures) {
             if (specialized.has(g.key)) continue;
@@ -360,13 +363,11 @@ export class MaterialGraphState {
     private chooseServing(base: PlanBase, materials: OpenPBRMaterial[]): GraphTierShape {
         const {key, structures, graphs} = base;
         for (const g of structures) if (this.program(g)) for (const t in g.terminal) this.seenTerminals.add(t);
-        if (planner.tier !== 'auto' || !this.interpreterAvailable) return this.decideTiers(key, structures, materials, graphs).shape;
+        if (planner.tier !== 'auto' || !this.interpreterAvailable || structures.some(g => extendedProgram(this.program(g)))) return this.decideTiers(key, structures, materials, graphs).shape;
         const installed = this.active.key ? this.naturalShape() : undefined;
         // Incremental edit: the installed variant keeps its specialized code and runs
         // new or changed structures as interpreter programs.
         if (installed && this.fits(installed, base)) return installed;
-        // A ready background-compiled editing interpreter that covers the edit. One still
-        // compiling is not waited for: on a slow compiler the set's own families finish sooner.
         for (const shape of this.prefetched.values()) if (this.prefetchedReady.has(shape.shaderKey) && this.fits(shape, base)) return shape;
         const correctMs = planner.budget?.correctMs ?? this.policy.correctMs, {model} = this.deviceBudget();
         if (installed || this.generation > 0) {
@@ -430,8 +431,6 @@ export class MaterialGraphState {
         const base: PlanBase = { key, materials: materials.slice(), graphs, structures, slots };
         this.base = base;
         if (key !== this.planKey || !this.serving || this.tiers?.planner !== planner) {
-            // A new structure set: serve it on a variant that renders it correctly now and
-            // decide about a specialized upgrade only once the set has been stable.
             const now = performance.now();
             if (this.phase === 'compiling' && key !== this.planKey) this.emit('stale', {});
             this.planKey = key;
@@ -440,7 +439,7 @@ export class MaterialGraphState {
             this.verifier = undefined;
             this.serving = this.chooseServing(base, materials);
             this.upgrade = undefined;
-            this.phase = planner.tier === 'auto' && this.interpreterAvailable && structures.length && !this.rejected.has(key) ? 'waiting' : 'none';
+            this.phase = !this.serving.fixed && planner.tier === 'auto' && this.interpreterAvailable && structures.length && !this.rejected.has(key) ? 'waiting' : 'none';
         }
         const assignmentKey = (plan: GraphPlan) => plan.graphs.map(g => g?.key ?? '').join('\n');
         const authoredChanged = (materials.some(m => !!m.graph) || this.sourceRevisions.some(item => !!item.graph)) && (materials.length !== this.sourceRevisions.length || materials.some((m, i) => m.graph !== this.sourceRevisions[i]?.graph || m.graph?.revision !== this.sourceRevisions[i]?.revision));
@@ -553,7 +552,7 @@ export class MaterialGraphState {
      */
     prefetch(compilesInFlight: number): GraphPlan | undefined {
         const installed = this.naturalShape();
-        if (compilesInFlight > 0 || !this.policy.prefetch || planner.tier !== 'auto' || !this.interpreterAvailable ||
+        if (installed?.fixed || compilesInFlight > 0 || !this.policy.prefetch || planner.tier !== 'auto' || !this.interpreterAvailable ||
             !this.base.structures.length || !installed || this.active.key !== this.planKey || this.phase === 'compiling') return;
         const full = this.interpreterConfig(this.base.structures, true);
         if (installed.interpreter && installed.interpreter.families.size >= ALL_FAMILIES.size && full.terminals.every(t => installed.interpreter!.terminals.includes(t))) return;
@@ -585,7 +584,7 @@ export class MaterialGraphState {
      * Other background compiles retain the upgrade ceiling. A ready pipeline costs
      * nothing more to compile, even if later calibration raises the prediction. */
     editingPlan(ready?: (plan: GraphPlan) => boolean): GraphPlan | undefined {
-        if (planner.tier !== 'auto' || !this.interpreterAvailable || this.base.structures.some(g => !this.program(g))) return undefined;
+        if (this.serving?.fixed || planner.tier !== 'auto' || !this.interpreterAvailable || this.base.structures.some(g => !this.program(g))) return undefined;
         const shape = this.universalShape();
         const ms = this.compileMs(shape);
         const ceiling = this.policy.maxUpgradeCompileMs * (this.calibration.backend === 'd3d12' ? 3 : 1);
@@ -781,10 +780,7 @@ export class MaterialGraphState {
             if(proposal)buffer.set(proposal,i*MATERIAL_FLOAT_COUNT+emissionOffset);
             if (('opacity' in graph.terminal || 'shadowOpacity' in graph.terminal) && this.materials[i].alphaMode === 'auto' && this.materials[i].alphaCutoff <= 0) buffer[i * MATERIAL_FLOAT_COUNT + alphaModeOffset] = 2;
             const generated = generateGraph(graph);
-            const params: [
-                unknown,
-                ...unknown[]
-            ] = [this.materials[i].emissionColor, this.materials[i].emissionLuminance, ...generated.parameters];
+            const params: unknown[] = [this.materials[i].emissionColor, this.materials[i].emissionLuminance, ...generated.parameters];
             if (this.active.programs?.has(graph.key)) interpreted.push([i, graph.key, chunks.length]);
             else buffer[i * MATERIAL_FLOAT_COUNT + padding] = (this.active.specialized ?? this.active.structures).findIndex(g => g.key === graph.key) + 1;
             buffer[i * MATERIAL_FLOAT_COUNT + padding + 1] = buffer.length / MATERIAL_FLOAT_COUNT + chunks.length;

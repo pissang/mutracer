@@ -1,8 +1,11 @@
+import {largeSurfaceGraph} from '../fixtures/largeSurfaceGraph';
+import {normalizeGraph} from '../../src/renderer/materialGraph/normalize';
+import {flattenGraph} from '../../src/renderer/materialGraph/flatten';
 import {AUTO_LIGHT_TREE_MIN_COUNT} from '../../src/renderer/lightConstants';
 import {volumeTarget} from '../../native/src/volume-target';
 import {expect, it, vi} from 'vitest';
 import {configureSceneParameters, retainedSceneParameters, sceneLightParameters, sceneMaterialParameters, sceneLightListParameters, acceptSceneLighting, releaseSceneParameters, sceneTargetParameters} from '../../native/src/scene-core';
-import {HEADER as H, GEOMETRY as G, MESH as M, MATERIAL as MAT, CAMERA as C, LIGHT as L, VERSION, SETTINGS as S, EXTENSION as E} from '../../native/src/layout';
+import {GRAPH, VOLUME_TABLE, HEADER as H, GEOMETRY as G, MESH as M, MATERIAL as MAT, CAMERA as C, LIGHT as L, VERSION, SETTINGS as S, EXTENSION as E} from '../../native/src/layout';
 import * as shaderSource from '../../src/renderer/wgpuShaderSource';
 import {MATERIAL_SHADER_CAPABILITIES, LIGHT_SHADER_CAPABILITIES} from '../../src/renderer/shaderCapabilities';
 import {PACKET_ENTRY as PE, PACKET_HEADER as PH, WRITE_ENTRY as WE, RESOURCE, LIGHT_SAMPLING, RAY_UNIFORM, CONTINUATION} from '../../native/src/layout';
@@ -228,4 +231,37 @@ it('keeps the spatial MIS origin out of compact native continuation records', ()
       hasAnisotropyDirections: false, hasCoatNormals: false, blasLayoutMask: 1}, 6, false, true);
   expect(request(false)).toBe(CONTINUATION.SURFACE);
   expect(request(true)).toBe(0);
+});
+
+it('rebuilds queued shaders before introducing a new analytic light type', () => {
+  const base = triangleScene(), ir = flattenGraph(normalizeGraph(largeSurfaceGraph(19)));
+  const volume = base.byteLength / 4, graph = volume + VOLUME_TABLE.WORDS;
+  const nodes = graph + GRAPH.WORDS, inputs = nodes + ir.nodes.length;
+  const terminals = inputs + ir.inputs.length, parameters = terminals + ir.terminal.length;
+  const light = parameters + ir.parameters.length;
+  const scene = new Uint8Array((light + L.WORDS) * 4);
+  scene.set(base);
+  const u = new Uint32Array(scene.buffer), f = new Float32Array(scene.buffer);
+  u[H.LENGTH] = scene.length;
+  u[H.VOLUMES] = volume;
+  u[volume + VOLUME_TABLE.COUNT] = 1;
+  f.set([-1,-1,-1,1,1,1,1,1,1,0.2], volume + VOLUME_TABLE.DATA);
+  u[u[H.MATERIAL_OFFSET] + MAT.GRAPH] = graph;
+  u.set([ir.version, ir.nodes.length / 5, nodes, ir.inputs.length / 5, inputs,
+    ir.terminal.length / 3, terminals, ir.parameters.length / 4, parameters], graph);
+  u.set(ir.nodes, nodes); u.set(ir.inputs, inputs); u.set(ir.terminal, terminals); f.set(ir.parameters, parameters);
+  u[H.LIGHT_COUNT] = 1; u[H.LIGHT_OFFSET] = light;
+  u[light + L.TYPE] = 1;
+  f.set([1,1,1], light + L.COLOR); f[light + L.INTENSITY] = 1; f[light + 5] = 1;
+  f.set([1,0,0,0,0,1,0,0,0,0,1,0,0,0,3,1], light + L.TRANSFORM);
+  const token = 4811;
+  try {
+    expect(new Uint32Array(retainedSceneParameters(scene, token).buffer)[0]).toBe(1);
+    f[light + L.INTENSITY] = 2;
+    expect(new Uint32Array(sceneLightListParameters(scene, token).buffer)[0]).toBe(VERSION.RESOURCE_WRITES);
+    u[light + L.TYPE] = 2;
+    expect(Array.from(new Uint32Array(sceneLightListParameters(scene, token).buffer))).toEqual([2,2,0,0]);
+    expect(new Uint32Array(retainedSceneParameters(scene, token).buffer)[0]).toBe(1);
+    expect(new Uint32Array(sceneLightListParameters(scene, token).buffer)[0]).toBe(VERSION.RESOURCE_WRITES);
+  } finally {releaseSceneParameters(token);}
 });

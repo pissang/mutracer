@@ -430,7 +430,7 @@ ${lighting ? `  let counter = hashedCounter;
 export function createVolumeIntegratorWgsl(
   deterministicPrimaryAlpha: boolean, mode: VolumeMode = 'analytic', maxPathEvents = MAX_PATH_EVENTS_NATIVE,
   sharePrefix = false, materialHooks: MaterialShaderHooks = {}, primaryInput = '', radianceOutputs = false,
-  diagnostics = false, continuation?: import('../../continuationLayout.js').PathContinuation, lighting = false
+  diagnostics = false, continuation?: import('../../continuationLayout.js').PathContinuation, lighting = false, hasShadowCatcher = true
 ) {
   const checkpoint = !!materialHooks.deferred && mode === 'analytic' && lighting && !!materialHooks.graph?.precomputed;
   const packFlags = tail.pathFlags(false);
@@ -562,7 +562,7 @@ ${sharePrefix ? '    }\n' : ''}    var collided = false;
       }
       if (event == 0) { isOpaque = ma.transmissionWeight < 0.001 && ma.subsurfaceWeight < 0.001 && ma.alpha > 0.99; }
       first = false;
-      if (path.fromEye && si.hit && ma.materialType == SHADOW_CATCHER) {
+      if (${hasShadowCatcher ? 'path.fromEye && si.hit && ma.materialType == SHADOW_CATCHER' : 'false'}) {
         (*outAux).isShadowCatcher = true;
         (*outAux).shadowCounts = sampleShadowCatcher(si, 0, &path);
         path.li = vec3f(1.0); path.alpha = 1.0; path.abort = true;
@@ -630,7 +630,7 @@ ${primaryInput}  if (si.hit && (ma.materialType == STANDARD || ma.materialType =
     si.albedoSampled = ma.transmissionWeight > 0.5;
     resetMetalGuide(outAux);
   }
-  if (si.hit && ma.materialType == SHADOW_CATCHER) {
+  if (${hasShadowCatcher ? 'si.hit && ma.materialType == SHADOW_CATCHER' : 'false'}) {
     (*outAux).albedo = vec3f(1.0);
     (*outAux).normal = select(si.normal, -si.normal, dot(si.normal, ray.d) > 0.0);
     si.albedoSampled = true;
@@ -661,7 +661,7 @@ ${checkpoint ? `
   var color = vec3f(0.0); var alpha = 0.0; var guides = vec3f(0.0); var normals = vec3f(0.0);
   var allBlank = true;
   for (var channel = 0; channel < count; channel++) {
-    var wavelengthSi = si; var wavelengthMa = ma; var aux = originalAux;
+    var wavelengthSi = si; var wavelengthMa = ma;
     s0 = rng; hashedCounter = counter; samplingBounce = 0u;
     if (SPECTRAL && (!single || dispersive)) {
       let hero = min(i32(wavelengthSample * 3.0), 2);
@@ -671,20 +671,30 @@ ${sharePrefix ? /* wgsl */ `      spBegin(wavelengthSi.spectralChannel, waveleng
       if (spActive) { wavelengthSi.spectralChannel = 0; }
 ` : ''}      wavelengthMa.specularIor = sampling_cauchy_ior(wavelengthSi.wavelength, ma.specularIor, ma.transmissionDispersionScale, ma.dispersionAbbeNumber);
     }
-    let result = integrateVolumePath(uv, ray, wavelengthSi, wavelengthMa, true${spanArgument}, &aux);
-${materialHooks.deferred ? `    if (graphSuspended) { return vec4f(0); }\n` : ''}${resume && tracking ? '    if (suspended) { return vec4f(0.0); }\n' : ''}${radianceOutputs ? '    (*outAux).specularRadiance += aux.specularRadiance * select(1.0, 3.0, SPECTRAL && single && dispersive);\n' : ''}    if (guideTr < 1.0) {
-      if (replayGuides) {
-        let endRng = s0; let endCounter = hashedCounter;
-        s0 = rng; hashedCounter = counter; samplingBounce = 0u;
-        var guideAux = originalAux;
-        let ignored = integrateVolumePath(uv, ray, wavelengthSi, wavelengthMa, false${spanArgument}, &guideAux);
-        aux.albedo = guideAux.albedo; aux.normal = guideAux.normal;
+    // Keep a single integration site. A replay contributes only the guide pair,
+    // and must leave the radiance path's random stream intact.
+    var traceVolume = true;
+    var endRng = rng; var endCounter = counter;
+    loop {
+      var aux = originalAux;
+      let result = integrateVolumePath(uv, ray, wavelengthSi, wavelengthMa, traceVolume${spanArgument}, &aux);
+      if (!traceVolume) {
+        guides += aux.albedo; normals += aux.normal;
         s0 = endRng; hashedCounter = endCounter;
-      } else { aux.albedo = originalAux.albedo; aux.normal = originalAux.normal; }
+        break;
+      }
+${materialHooks.deferred ? `      if (graphSuspended) { return vec4f(0); }\n` : ''}${resume && tracking ? '      if (suspended) { return vec4f(0.0); }\n' : ''}${radianceOutputs ? '      (*outAux).specularRadiance += aux.specularRadiance * select(1.0, 3.0, SPECTRAL && single && dispersive);\n' : ''}      color += result.rgb * select(1.0, 3.0, SPECTRAL && single && dispersive);
+      alpha = max(alpha, result.a); allBlank = allBlank && aux.isBlank;
+      (*outAux).isShadowCatcher = aux.isShadowCatcher; (*outAux).shadowCounts = aux.shadowCounts;
+      if (!replayGuides) {
+        guides += select(aux.albedo, originalAux.albedo, guideTr < 1.0);
+        normals += select(aux.normal, originalAux.normal, guideTr < 1.0);
+        break;
+      }
+      endRng = s0; endCounter = hashedCounter;
+      s0 = rng; hashedCounter = counter; samplingBounce = 0u;
+      traceVolume = false;
     }
-    color += result.rgb * select(1.0, 3.0, SPECTRAL && single && dispersive);
-    alpha = max(alpha, result.a); guides += aux.albedo; normals += aux.normal; allBlank = allBlank && aux.isBlank;
-    (*outAux).isShadowCatcher = aux.isShadowCatcher; (*outAux).shadowCounts = aux.shadowCounts;
   }
   (*outAux).albedo = guides / f32(count); (*outAux).normal = normals / f32(count);
   (*outAux).isBlank = allBlank;

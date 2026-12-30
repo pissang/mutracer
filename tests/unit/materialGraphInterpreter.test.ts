@@ -4,7 +4,7 @@ import {normalizeGraph, type NormalizedGraph} from '../../src/renderer/materialG
 import {flattenGraph} from '../../src/renderer/materialGraph/flatten.js';
 import {generateGraph} from '../../src/renderer/materialGraph/codegen.js';
 import {evaluateGraph, evaluateNode, numeric, type GraphContext} from '../../src/renderer/materialGraph/evaluate.js';
-import {buildGraphProgram, decodeOperand, GraphOp, GRAPH_INSTRUCTION_FLOATS, GRAPH_INTERPRETER_REGISTERS, OperandKind, runGraphProgram, type GraphProgramEntry} from '../../src/renderer/materialGraph/interpreter.js';
+import {buildGraphProgram, graphEntryOperations, graphInstructions, decodeOperand, GraphOp, GRAPH_INSTRUCTION_FLOATS, GRAPH_INTERPRETER_REGISTERS, OperandKind, runGraphProgram, type GraphProgramEntry} from '../../src/renderer/materialGraph/interpreter.js';
 import type {GraphType} from '../../src/renderer/materialGraph/types.js';
 import {materialGraphFixtures} from '../../native/validation/material-graph-fixtures.js';
 import {MaterialGraphState, setMaterialGraphPlanner} from '../../src/renderer/materialGraph/state.js';
@@ -105,6 +105,22 @@ describe('material graph interpreter programs', () => {
             expectClose(run(graph, program.surface), surface, label);
             if ('opacity' in expected) expectClose(run(graph, program.opacity), {opacity: expected.opacity}, label);
         }
+    });
+
+    it('keeps per-entry noise operations across all fixed material programs', () => {
+        const program = (coverage: 'cellnoise3d' | 'worleynoise3d') => {
+            const graph = normalizeGraph(new MaterialGraph({nodes: [
+                {id: 'p', category: 'position', type: 'vector3'},
+                {id: 'alpha', category: coverage, type: 'float', inputs: {position: {connection: {node: 'p'}}}},
+                {id: 'energy', category: 'fractal3d', type: 'float', inputs: {position: {connection: {node: 'p'}}}}
+            ], terminal: {opacity: {node: 'alpha'}, emissionLuminance: {node: 'energy'}}}));
+            return buildGraphProgram(flattenGraph(graph)).program;
+        };
+        const programs = [program('cellnoise3d'), undefined, program('worleynoise3d')];
+        const opacity = graphEntryOperations(programs, 'opacity');
+        const emission = graphEntryOperations(programs, 'emission');
+        expect(opacity.get(GraphOp.Noise)).toEqual(new Set([graphInstructions.cellnoise3d.sub, graphInstructions.worleynoise3d.sub]));
+        expect(emission.get(GraphOp.Noise)).toEqual(new Set([graphInstructions.fractal3d.sub]));
     });
 
     it('prunes entries and folds uniform subtrees into the codegen parameter slots', () => {

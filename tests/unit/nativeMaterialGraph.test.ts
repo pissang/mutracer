@@ -1,3 +1,4 @@
+import {largeSurfaceGraph} from '../fixtures/largeSurfaceGraph.js';
 import {describe,it,expect} from 'vitest';
 import {graphTerminalMask} from '../../src/renderer/materialGraph/interpreter.js';
 import MaterialGraph from '../../src/scene/MaterialGraph.js';
@@ -29,6 +30,19 @@ describe('native material graph preparation',()=>{
             expect(native.graphDiagnostics,label).toEqual([]);
             expect(packNativeGraphs(a,[native],[]),label).toEqual(state.pack(b,[]));
         }
+    });
+    it('matches Web packing and queues a wide surface without any specialized graph',()=>{
+        const graph=largeSurfaceGraph(19),native=raw(normalizeGraph(graph),false);
+        const plan=nativeGraphPlan([native]);
+        expect(plan.specialized).toHaveLength(0);
+        expect(deferredCandidate(plan)).toBe(true);
+        const web=new OpenPBRMaterial({graph}),state=new MaterialGraphState();
+        state.interpreterAvailable=true;
+        state.request([web]);
+        expect(state.installShader(state.requested.shaderKey!)).toBe(true);
+        const base=new Float32Array(MATERIAL_FLOAT_COUNT);
+        expect(packNativeGraphs(base.slice(),[native],[],false,plan)).toEqual(state.pack(base.slice(),[]));
+        expect(nativeGraphPlan([raw(normalizeGraph(largeSurfaceGraph(34)),false)]).specialized).toHaveLength(1);
     });
     it('only hints at deferred compilation for a mixed plan with a large eligible surface',()=>{
         const nodes = Array.from({length:600}, (_,i) => ({

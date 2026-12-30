@@ -1,3 +1,4 @@
+import {largeSurfaceGraph} from '../fixtures/largeSurfaceGraph.js';
 import {afterEach, describe, expect, it, vi} from 'vitest';
 import MaterialGraph from '../../src/scene/MaterialGraph.js';
 import OpenPBRMaterial from '../../src/scene/OpenPBRMaterial.js';
@@ -58,5 +59,35 @@ describe('browser interpreter bytecode installation', () => {
         expect(state.installShader(graphShaderKey(editing))).toBe(true);
         expect(state.pack(base, [])).toEqual(packed);
         expect(programs.flatMap(p => [p.surface, p.opacity, p.emission].flatMap(e => e.instructions))).toEqual(saved);
+    });
+});
+
+describe('large surface graphs', () => {
+    const chain = (count: number, scale = 1) => new OpenPBRMaterial({graph: largeSurfaceGraph(count, scale)});
+
+    it('retains high register bits, reuses parameter edits and falls back on overflow', () => {
+        const state = new MaterialGraphState();
+        state.interpreterAvailable = true;
+        state.request([chain(19)]);
+        const key = graphShaderKey(state.requested);
+        const [program] = state.requested.programs!.values();
+        expect(program.registers).toBeGreaterThan(GRAPH_INTERPRETER_REGISTERS);
+        expect(state.installShader(key)).toBe(true);
+        const base = new Float32Array(MATERIAL_FLOAT_COUNT);
+        const buffer = state.pack(base, []);
+        const header = -buffer[materialLayoutFields().find(f => f.name === '_padding1')!.offset / 4];
+        const code = program.surface.instructions;
+        expect(buffer[header * MATERIAL_FLOAT_COUNT]).toBe(code.length / GRAPH_INSTRUCTION_FLOATS);
+        for (let pc = 0; pc < code.length / GRAPH_INSTRUCTION_FLOATS; pc++) {
+            const offset = (header + 1 + Math.floor(pc / 2)) * MATERIAL_FLOAT_COUNT + (pc % 2) * 4;
+            const bits = buffer[offset];
+            expect([bits >> 11 & 31, bits >> 16]).toEqual(code.slice(pc * GRAPH_INSTRUCTION_FLOATS + 2, pc * GRAPH_INSTRUCTION_FLOATS + 4));
+        }
+        state.request([chain(19, 2)]);
+        expect(graphShaderKey(state.requested)).toBe(key);
+        expect(state.pack(base, [])).not.toEqual(buffer);
+        state.request([chain(34)]);
+        expect(graphShaderKey(state.requested)).not.toBe(key);
+        expect(state.requested.specialized).toHaveLength(1);
     });
 });

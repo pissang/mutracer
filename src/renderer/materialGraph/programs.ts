@@ -1,3 +1,4 @@
+import {extendedProgram} from './fixed.js';
 import {MATERIAL_FLOAT_COUNT} from '../materialLayoutSchema.js';
 import {graphCategories, graphTerminals, type GraphIR} from './ir.js';
 import {terminalTypes} from './nodes.js';
@@ -6,7 +7,7 @@ import type {GraphCompileModel} from './planner.js';
 import {graphMathShaderIR} from './specialize.js';
 import {graphInterpreterHelpers, graphInterpreterShader, graphProgramFamilies, GraphOp, lowerBrowserGeometryOperands, graphTerminalMask, GRAPH_INSTRUCTION_FLOATS, type GraphProgram} from './interpreter.js';
 import {optimizeEntry, alphaTerminal, shadowTerminal} from './optimize.js';
-import {LANES, packInstruction} from './bytecode.js';
+import {DEFAULT_REGISTERS, EXTENDED_REGISTERS, LANES, packInstruction} from './bytecode.js';
 
 /** Categories that pull shared helper libraries into specialized code. */
 const graphHelperCategories: Record<string, string[]> = {
@@ -43,7 +44,9 @@ export function interpreterConfig(programs: (GraphProgram | undefined)[], allFam
         if (program.emission.instructions.length) graphProgramFamilies(program, emission ??= new Set(), ['emission']);
         if (program.opacity.instructions.length) graphProgramFamilies(program, opacity ??= new Set(), ['opacity']);
     }
-    return {terminals: Object.keys(terminalTypes).filter(t => terminals.has(t)), families, emission, opacity, directOperands};
+    // A universal editing interpreter may receive new sub-operations without
+    // recompilation. Only a closed program set can specialize individual cases.
+    return {fixedPrograms: allFamilies ? undefined : programs, terminals: Object.keys(terminalTypes).filter(t => terminals.has(t)), families, emission, opacity, directOperands};
 }
 
 export interface InterpreterConfig {
@@ -86,6 +89,7 @@ export function appendGraphPrograms(chunks: (number[] | Float32Array)[], base: n
     }
     // normalMapScale.x in the program header groups hits by program, independent
     // of parameter values and the variable number of instruction records.
+    const extended = [...programs.values()].some(extendedProgram);
     let programIndex = 0;
     for (const [key, program] of programs) {
         headers.set(key, base + chunks.length);
@@ -113,8 +117,8 @@ export function appendGraphPrograms(chunks: (number[] | Float32Array)[], base: n
                 chunks.push(record);
             }
             const instruction = instructions.slice(at, at + GRAPH_INSTRUCTION_FLOATS);
-            if (geometryRegisters) lowerBrowserGeometryOperands(instruction);
-            packInstruction(record, lane, instruction);
+            if (geometryRegisters) lowerBrowserGeometryOperands(instruction, extended ? EXTENDED_REGISTERS : DEFAULT_REGISTERS);
+            packInstruction(record, lane, instruction, extended);
             lane = (lane + 1) % LANES;
         }
         // Keep buffer sizes and subsequent headers stable across edits. Only
@@ -122,4 +126,11 @@ export function appendGraphPrograms(chunks: (number[] | Float32Array)[], base: n
         while (chunks.length < end) chunks.push(new Float32Array(MATERIAL_FLOAT_COUNT));
     }
     return headers;
+}
+
+const GRAPH_INTERPRETER_KEY = 'mx-interpreter-1';
+export function graphTierKey(specialized: readonly {key: string}[], interpreter: InterpreterConfig | undefined, salt: number) {
+    const list = (families?: ReadonlySet<GraphOp>) => families ? [...families].sort((a, b) => a - b).join('.') : '-';
+    const familyKey = interpreter ? `${list(interpreter.families)}:${list(interpreter.emission)}:${list(interpreter.opacity)}${interpreter.directOperands ? ':direct' : ''}` : '';
+    return [...specialized.map(g => g.key), ...(interpreter ? [`${GRAPH_INTERPRETER_KEY}:${interpreter.terminals.join(',')}:${familyKey}:${salt}`] : [])].join('\n');
 }

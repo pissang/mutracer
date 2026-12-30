@@ -212,7 +212,7 @@ fn graphLane(g: vec3u) -> u32 {
 fn graphBin(index: u32) -> u32 {
   let id = i32(materialsBuffer[graphQ.paths[index].material]._padding1);
   if (id < 0) {
-    return (${ids[ids.length - 1]}u + u32(materialsBuffer[-id].normalMapScale.x)) % ${graphBins}u;
+    return (${ids[ids.length - 1] ?? 0}u + u32(materialsBuffer[-id].normalMapScale.x)) % ${graphBins}u;
   }
   return u32(id) % ${graphBins}u;
 }
@@ -251,12 +251,14 @@ fn graphPass(@builtin(global_invocation_id) g: vec3u) {
   let h = &graphQ.paths[index];
   let id = i32(materialsBuffer[(*h).material]._padding1);
   let base = i32(materialsBuffer[(*h).material]._padding2)+2;
-  if (id >= 0 && !(${ids.map(i=>`id == ${i}`).join(' || ')})) { atomicAdd(&graphQ.mismatch, 1u); return; }
+  if (id >= 0 && !(${ids.map(i=>`id == ${i}`).join(' || ') || 'false'})) { atomicAdd(&graphQ.mismatch, 1u); return; }
   let instance = (*h).path.instance;
   var r: MXResult;
   if(id < 0) {
-    let len = i32(materialsBuffer[-id].color.x);
-    mx_run((1-id)*${lanes},len,base,MXContext((*h).uv.xy,(*h).uv.zw,(*h).position,instance,(*h).normal,normalize((*h).geomT),normalize((*h).geomB)),&r);
+    // The ordinary opacity entry immediately follows the surface entry.
+    // Only shadow rays need to evaluate coverage in the tracing kernel.
+    let lengths = vec2i(materialsBuffer[-id].color.xy);
+    mx_run((1-id)*${lanes},lengths.x + lengths.y,base,MXContext((*h).uv.xy,(*h).uv.zw,(*h).position,instance,(*h).normal,normalize((*h).geomT),normalize((*h).geomB)),lengths.x,&r);
   }
   ${ids.map(id=>`if (id == ${id}) { r = mx_eval_${id}(base,(*h).uv.xy,(*h).uv.zw,(*h).position,(*h).normal,normalize((*h).geomT),normalize((*h).geomB),mx_w2l(instance),mx_l2w(instance),r); }`).join('\n  ')}
   // Packed members keep every component in f32. Only mutually exclusive
