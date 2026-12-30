@@ -194,6 +194,8 @@ pub mod terminal {
     pub const EMISSION_COLOR: u32 = 24;
     pub const EMISSION_LUMINANCE: u32 = 25;
     pub const NORMAL: u32 = 26;
+    pub const COAT_NORMAL: u32 = 27;
+    pub const SHADOW_OPACITY: u32 = 28;
 }
 pub mod output {
     pub const OUT: u32 = 0;

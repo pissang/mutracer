@@ -77,7 +77,7 @@ ${env}
 ${sampling}
 ${spectrumWgsl}
 ${createOpenPbrBsdfWgsl(frames, coat, materialHooks)}
-${createSampleLightWgsl(emissiveInstanceIndices)}
+${createSampleLightWgsl(emissiveInstanceIndices, false, false, false, !!materialHooks.environment)}
 ${background.replace(
   /\b(?:USE_BACKGROUND|USE_BACKGROUND_MAP|USE_GROUNDED_BACKGROUND)\b/g,
   (name) =>

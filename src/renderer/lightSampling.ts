@@ -1,3 +1,4 @@
+import {EMITTER_TEXELS, EMITTER_GRAPH_TEXELS, EMITTER_INDEX_BIAS} from './lightConstants.js';
 import {matrixStorage} from '../math/storage.js';
 import { pixelLength, pixelValue } from '../scene/texturePixels.js';
 import { materialEmission } from './materialEmission.js';
@@ -35,6 +36,8 @@ export interface EmissiveTriangle {
   materialIndex: number;
   /** Source mesh instance ordinal; remapped to a GPU slot by the browser. */
   instanceIndex?: number;
+  vertices?: number[];
+  vertexOffset?: number;
   area: number;
   samplingLuminance: number;
   selectionPmf: number;
@@ -45,6 +48,7 @@ export interface EmissiveMeshBinding {
   geometry: Geometry;
   materialIndices: number[];
   instanceSlots?: number[];
+  vertexOffset?: number;
 }
 
 export interface LightChoiceInput {
@@ -322,6 +326,7 @@ export function collectEmissiveTriangles(
           secondaryUv2: triangleSecondaryUvs[2],
           materialIndex,
           instanceIndex: instance,
+          vertices: triangleIndices,
           area,
           samplingLuminance,
           selectionPmf: 0
@@ -338,9 +343,11 @@ function packEmissivePoint(data: Float32Array, offset: number, point: Float32Arr
   data[offset] = point[0]; data[offset + 1] = point[1]; data[offset + 2] = point[2];
 }
 export function packEmissiveTriangles(triangles: EmissiveTriangle[], data?: Float32Array, instanceIndices = false) {
-  const packed = data ?? new Float32Array(Math.max(triangles.length, 1) * (instanceIndices ? 28 : 24));
+  const stride = (instanceIndices ? EMITTER_GRAPH_TEXELS : EMITTER_TEXELS) * 4;
+  const packed = data ?? new Float32Array(Math.max(triangles.length, 1) * stride);
+  const words = new Uint32Array(packed.buffer, packed.byteOffset, packed.length);
   triangles.forEach((triangle, index) => {
-    const offset = index * (instanceIndices ? 28 : 24);
+    const offset = index * stride;
     packEmissivePoint(packed, offset, triangle.p0);
     packed[offset + 3] = triangle.selectionPmf;
     packEmissivePoint(packed, offset + 4, triangle.p1);
@@ -353,7 +360,12 @@ export function packEmissiveTriangles(triangles: EmissiveTriangle[], data?: Floa
     packed[offset + 18] = triangle.secondaryUv0[0]; packed[offset + 19] = triangle.secondaryUv0[1];
     packed[offset + 20] = triangle.secondaryUv1[0]; packed[offset + 21] = triangle.secondaryUv1[1];
     packed[offset + 22] = triangle.secondaryUv2[0]; packed[offset + 23] = triangle.secondaryUv2[1];
-    if(instanceIndices)packed[offset+24]=triangle.instanceIndex ?? -1;
+    if (instanceIndices) {
+      const tail = offset + EMITTER_TEXELS * 4;
+      packed[tail] = triangle.instanceIndex ?? -1;
+      for (let corner = 0; corner < 3; corner++)
+        words[tail + 1 + corner] = EMITTER_INDEX_BIAS + (triangle.vertexOffset ?? 0) + (triangle.vertices?.[corner] ?? 0);
+    }
   });
   return packed;
 }
@@ -400,6 +412,7 @@ export class EmissiveTriangleCache {
       }
       for (let i=0;i<cached.triangles.length;i++) {
         const triangle=cached.triangles[i],local=cached.localInstances[i];
+        triangle.vertexOffset=binding.vertexOffset;
         triangle.instanceIndex=binding.instanceSlots ? binding.instanceSlots[local] ?? -1 : local;
         if(binding.instanceSlots && triangle.instanceIndex<0)continue;
         this._triangles.push(triangle);

@@ -1,4 +1,4 @@
-export default /* wgsl */ `fn groundedSurfaceDistance(point: vec3f, height: f32, radius: f32) -> f32 {
+export function backgroundShader(environment = false) { return /* wgsl */ `fn groundedSurfaceDistance(point: vec3f, height: f32, radius: f32) -> f32 {
   let pointLength = length(point);
   if (pointLength < 0.00001) {
     return -radius;
@@ -93,9 +93,10 @@ fn sampleSceneBackground(ray: Ray) -> vec4f {
     bg = rtUniform.backgroundColor;
   }
   else if (USE_ENVMAP) {
-    bg = textureLinear(envMap, environmentUv(ray.d));
+    bg = textureLinear(envMap, environmentUv(ray.d));${environment ? '\n    bg = vec4f(bg.rgb * mx_camera(transpose(environmentOrientation()) * ray.d), bg.a);' : ''}
   }
   return bg;
 }
 
-`;
+`; }
+export default backgroundShader();

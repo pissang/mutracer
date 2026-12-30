@@ -174,8 +174,8 @@ ${hasAnisotropyDirections ? /* wgsl */ `
   uv: vec2f,
   uv1: vec2f,
   instanceIndex: i32,
-  vertexColor: vec3f${materialHooks.graph ? ", mx_si: SurfaceInteraction" : ""}${name === 'getMaterialPrecomputed' ? ', mx_pre: MXResult' : ''}
-)${materialHooks.graph ? " -> vec3f" : ""} {${materialHooks.graph ? "\n  var mx_normal = mx_si.normal;" : ""}
+  vertexColor: vec3f${materialHooks.graph?.coatNormal ? ", mx_target: ptr<function, SurfaceInteraction>" : materialHooks.graph ? ", mx_si: SurfaceInteraction" : ""}${name === 'getMaterialPrecomputed' ? ', mx_pre: MXResult' : ''}
+)${materialHooks.graph ? " -> vec3f" : ""} {${materialHooks.graph?.coatNormal ? "\n  let mx_si = *mx_target;" : ""}${materialHooks.graph ? "\n  var mx_normal = mx_si.normal;" : ""}
   let matData = materialsBuffer[materialIndex];
 
   (*ma).baseColor = matData.color;
@@ -195,7 +195,7 @@ ${hasAnisotropyDirections ? /* wgsl */ `
   (*ma).mediumScattering = max(matData.mediumScattering, vec3f(0.0));
   (*ma).mediumAnisotropy = clamp(matData.mediumAnisotropy, -1.0, 1.0);
   (*ma).mediumType = select(0, 1, max(max((*ma).mediumExtinction.x, (*ma).mediumExtinction.y), (*ma).mediumExtinction.z) > 0.0);
-  ${materialHooks.graph?.opacity ? `(*ma).alpha = ${name === 'getMaterialPrecomputed' && materialHooks.graph.precomputedOpacity ? materialHooks.graph.precomputedOpacity : 'mx_opacity(materialIndex,uv,uv1,mx_si.position,instanceIndex,matData.alpha)'};` : "(*ma).alpha = matData.alpha;"}
+  ${materialHooks.graph?.opacity ? `(*ma).alpha = ${name === 'getMaterialPrecomputed' && materialHooks.graph.precomputedOpacity ? materialHooks.graph.precomputedOpacity : 'mx_opacity(materialIndex,uv,uv1,mx_si.position,instanceIndex,matData.alpha,false)'};` : "(*ma).alpha = matData.alpha;"}
   ${alphaModeAssignment}
 
   (*ma).thinFilmThickness = matData.thinFilmThickness * 1000.0;
@@ -373,7 +373,7 @@ fn getInstanceColor(instanceIndex: i32) -> vec3f {
   return instancesBuffer[instanceIndex * ${INSTANCE_VEC4_STRIDE} + 9].xyz;
 }
 
-${materialHooks.materialXNormals ? materialXNormalDeclarations() + '\n' : ''}${materialHooks.graph ? materialHooks.graph.declarations + '\n' : ''}${materialFunction('getMaterial', materialHooks.graph?.evaluate ?? '')}${materialHooks.graph?.precomputed !== undefined ? '\n' + materialFunction('getMaterialPrecomputed', materialHooks.graph.precomputed) : ''}
+${materialHooks.environment ?? ''}${materialHooks.materialXNormals ? materialXNormalDeclarations() + '\n' : ''}${materialHooks.graph ? materialHooks.graph.declarations + '\n' : ''}${materialFunction('getMaterial', materialHooks.graph?.evaluate ?? '')}${materialHooks.graph?.precomputed !== undefined ? '\n' + materialFunction('getMaterialPrecomputed', materialHooks.graph.precomputed) : ''}
 fn getMatNormal(materialIndex: i32, uv: vec2f, normal: vec3f, dp1: vec3f, dp2: vec3f, duv1: vec2f, duv2: vec2f) -> vec3f {
   let matData = materialsBuffer[materialIndex];
   let normalMapIndex = i32(matData.normalMapIndex);

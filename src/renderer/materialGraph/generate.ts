@@ -16,8 +16,8 @@ function outputValue(value: Numeric, output: string): Numeric {
     if (output === 'outcolor') return value.slice(0,3);
     return output === 'out' ? value : [value['xyzwrgba'.indexOf(output.slice(3)) % 4]];
 }
-/** Shared deterministic emitter. Parameters are runtime data, never shader literals. */
-export function generateGraphIR(graph: GraphIR, name = 'mx_eval'): GeneratedGraphIR {
+/** Shared deterministic emitter. Surface parameters are dynamic. Directional environment graphs specialize their constants. */
+export function generateGraphIR(graph: GraphIR, name = 'mx_eval', directional = false): GeneratedGraphIR {
     const diagnostics=validateGraphIR(graph);
     if(diagnostics.length) throw new Error(diagnostics.map(d=>`${d.code} node=${d.node} port=${d.port}: ${d.message}`).join('\n'));
     const parameters = graph.parameters.slice();
@@ -26,7 +26,7 @@ export function generateGraphIR(graph: GraphIR, name = 'mx_eval'): GeneratedGrap
     const refs: string[] = [], uniform: Numeric[] = [], lines: string[] = [], keys: string[] = [], expressions: string[] = [];
     let foldedNodes = 0, commonExpressions = 0;
     const foldedWidths: number[] = [];
-    const param = (slot: number, type: Type) => `mx_parameter(base, ${slot})${width(type) === 4 ? '' : `.${'xyzw'.slice(0, width(type))}`}`;
+    const param = (slot: number, type: Type) => `${directional ? `world_parameters_${name}[${slot}]` : `mx_parameter(base, ${slot})`}${width(type) === 4 ? '' : `.${'xyzw'.slice(0, width(type))}`}`;
     const ref = (i: number, output: string) => output === 'out' ? refs[i] : `(${refs[i]}).${(output === 'outcolor' ? 'rgb' : output.slice(3)).replace('r', 'x').replace('g', 'y').replace('b', 'z').replace('a', 'w')}`;
     for (let i=0; i<graph.nodes.length/5; i++) {
         const at=i*5;
@@ -220,6 +220,24 @@ export function generateGraphIR(graph: GraphIR, name = 'mx_eval'): GeneratedGrap
         refs[i] = `mx_n${i}`;
         keys.push(key); expressions.push(refs[i]);
         lines.push(`  let ${refs[i]} = ${expr};`);
+    }
+    if (directional) {
+        if (graph.terminal.length !== 3 || graphTerminals[graph.terminal[0]] !== 'emissionColor')
+            throw Error('An environment graph needs a single emissionColor output');
+        const constants: string[] = [];
+        for (let i = 0; i < parameters.length; i += 4) {
+            const values = parameters.slice(i,i+4);
+            if (!values.every(Number.isFinite)) throw Error('Nonfinite environment parameter');
+            constants.push(`vec4f(${values.join(',')})`);
+        }
+        const table = constants.length ? `const world_parameters_${name} = array(${constants.join(',')});\n` : '';
+        const source = `${table}fn ${name}(mx_position:vec3f) -> vec3f {
+  let mx_w2l = mat4x4f(vec4f(1,0,0,0),vec4f(0,1,0,0),vec4f(0,0,1,0),vec4f(0,0,0,1));
+  let mx_l2w = mx_w2l;
+${lines.join('\n')}
+  return ${ref(graph.terminal[1],graphOutputs[graph.terminal[2]])};
+}\n`;
+        return {source,parameters,foldedNodes,commonExpressions,foldedWidths};
     }
     for(let i=0;i<graph.terminal.length;i+=3) lines.push(`  result.${graphTerminals[graph.terminal[i]]} = ${ref(graph.terminal[i+1],graphOutputs[graph.terminal[i+2]])};`);
     const source = `fn ${name}(base: i32, uv: vec2f, uv1: vec2f, mx_position: vec3f, mx_normal: vec3f, mx_tangent: vec3f, mx_bitangent: vec3f, mx_w2l: mat4x4f, mx_l2w: mat4x4f, initial: MXResult) -> MXResult {\n  var result = initial;\n${lines.join('\n')}\n  return result;\n}`;

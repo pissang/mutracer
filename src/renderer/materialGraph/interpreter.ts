@@ -191,7 +191,8 @@ export function buildGraphProgram(graph: GraphIR, maxRegisters = GRAPH_INTERPRET
         }
         return {instructions, terminals: roots.map(t => t.name)};
     };
-    const surface = entry(name => name !== 'opacity'), opacity = entry(name => name === 'opacity'), emission = entry(name => emissionTerminals.includes(name));
+    const coverage = (name: string) => name === 'opacity' || name === 'shadowOpacity';
+    const surface = entry(name => !coverage(name)), opacity = entry(coverage), emission = entry(name => emissionTerminals.includes(name));
     for (const e of [surface, opacity, emission]) if (typeof e === 'string') return {reason: e};
     const programs = [surface, opacity, emission] as GraphProgramEntry[];
     const registers = Math.max(0, ...programs.flatMap(p => {

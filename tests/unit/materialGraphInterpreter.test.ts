@@ -39,6 +39,21 @@ function expectClose(actual: Record<string, number[]>, expected: Record<string, 
 }
 
 describe('material graph interpreter programs', () => {
+    it('shares a perturbed normal while keeping ray coverage and light entries separate', () => {
+        const graph = normalizeGraph(new MaterialGraph({nodes: [
+            {id:'n',category:'normal',type:'vector3',inputs:{space:{value:'world'}}},
+            {id:'c',category:'convert',type:'color3',inputs:{in:{type:'vector3',connection:{node:'n'}}}},
+            {id:'uv',category:'texcoord',type:'vector2'},
+            {id:'channels',category:'separate2',type:'vector2',inputs:{in:{type:'vector2',connection:{node:'uv'}}}}
+        ], terminal: {
+            normal:{node:'n'},coatNormal:{node:'n'},emissionColor:{node:'c'},
+            opacity:{node:'channels',output:'outx'},shadowOpacity:{node:'channels',output:'outy'}
+        }}));
+        const {program} = buildGraphProgram(flattenGraph(graph));
+        expectClose(run(graph,program!.opacity),{opacity:[.3],shadowOpacity:[.7]},'coverage');
+        expectClose(run(graph,program!.surface),{normal:context.normal!,coatNormal:context.normal!,emissionColor:context.normal!},'layers');
+        expectClose(run(graph,program!.emission),{emissionColor:context.normal!},'light');
+    });
     it('matches evaluateGraph for every supported category/type combination', () => {
         const fixtures = materialGraphFixtures();
         expect(fixtures.length).toBeGreaterThan(150);

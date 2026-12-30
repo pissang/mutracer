@@ -1,3 +1,4 @@
+import {graphEmissionProposal} from '../materialEmission.js';
 import {createMaterialBufferData} from '../materialParams.js';
 import {packMaterialBuffer} from '../materialLayout.js';
 import {MATERIAL_TEXTURE_SLOTS} from '../materialTextureSlots.js';
@@ -9,9 +10,8 @@ import {terminalTypes} from './nodes.js';
 import {DEFAULT_GRAPH_COMPILE_MODEL, DEFAULT_GRAPH_TIER_BUDGET, interpreterCompileMs, planGraphTiers, type GraphCompileModel, type GraphTierBudget, type GraphTierCandidate} from './planner.js';
 import {GRAPH_COMPILE_COEFFICIENTS, GRAPH_FREE_MS_PER_KB, GraphCompileCalibration, GraphUpgradeVerifier, graphCompileReferenceMs, graphCompilerBackend, graphUpgradeGain, graphUpgradeGate, type GraphCompileCoefficients, type GraphCompileObservation, type GraphCompileRole, type GraphCompilerBackend, type GraphUpgradeGate, type GraphVerifyDecision} from './tierPolicy.js';
 import {materialGraphConstants} from './features.js';
-import {generateGraphIR} from './generate.js';
-import {graphMathShaderIR} from './specialize.js';
-import {graphInterpreterHelpers, graphInterpreterShader, graphProgramFamilies, GraphOp, buildGraphProgram, lowerBrowserGeometryOperands, graphTerminalMask, GRAPH_INSTRUCTION_FLOATS, type GraphProgram, type GraphProgramResult} from './interpreter.js';
+import {appendGraphPrograms, graphInterpreterBytes, graphSourceEstimate, interpreterConfig, instructionCount} from './programs.js';
+import {graphProgramFamilies, GraphOp, buildGraphProgram, type GraphProgram, type GraphProgramResult} from './interpreter.js';
 import type OpenPBRMaterial from '../../scene/OpenPBRMaterial.js';
 import Texture from '../../scene/Texture.js';
 import type { MaterialGraphDiagnostic } from '../../scene/MaterialGraph.js';
@@ -21,8 +21,6 @@ import { MATERIAL_FLOAT_COUNT, materialLayoutFields } from '../materialLayoutSch
 const alphaModeOffset = materialLayoutFields().find(field => field.name === 'alphaMode')!.offset / 4;
 const emissionOffset = materialLayoutFields().find(field => field.name === 'emission')!.offset / 4;
 const padding = materialLayoutFields().find(field => field.name === '_padding1')!.offset / 4;
-// Interpreter records: a header vec4 and three operand vec4 rows (the first four rows of a material record).
-const programRows = ['color', 'roughness', 'metallic', 'emission'].map(name => materialLayoutFields().find(field => field.name === name)!.offset / 4);
 /** Internal tier selection. `auto` lets the planner choose per structure;
  * `specialized`/`interpreter` force one tier for A/B measurement. */
 export type MaterialGraphTier = 'auto' | 'specialized' | 'interpreter';
@@ -108,11 +106,6 @@ export function setMaterialGraphPlanner(options: MaterialGraphPlannerOptions = {
 let policyFrozen = false;
 /** Measurement only: stops upgrade decisions (and verification switches) without replanning. */
 export function freezeMaterialGraphPolicy(frozen: boolean) { policyFrozen = frozen; }
-/** Categories that pull shared helper libraries into specialized code. */
-const graphHelperCategories: Record<string, string[]> = {
-    noise: ['noise2d', 'noise3d', 'fractal3d', 'cellnoise2d', 'cellnoise3d', 'worleynoise2d', 'worleynoise3d'],
-    hsv: ['rgbtohsv', 'hsvtorgb', 'hsvadjust'], rotate3d: ['rotate3d']
-};
 /** Terminals that change neither pipeline constants nor shared hooks: an editing
  * interpreter carries all of them, so a graph connecting another one needs no compile. */
 const PLAIN_TERMINALS = ['baseWeight', 'baseColor', 'baseDiffuseRoughness', 'specularWeight', 'specularColor', 'specularRoughness', 'specularIor',
@@ -282,8 +275,7 @@ export class MaterialGraphState {
             specializedBytes: shape.specializedBytes, interpreterBytes: shape.interpreterBytes});
     }
     private interpreterBytes(config: NonNullable<GraphTierShape['interpreter']>) {
-        const runners = {...(config.emission ? {emission: {fields: config.terminals, families: config.emission}} : {}), ...(config.opacity ? {opacity: {fields: ['opacity'], families: config.opacity}} : {})};
-        return graphInterpreterShader(config.terminals, 0, config.families, runners, graphCompilerBackend() === 'd3d12').length + graphMathShaderIR([], false, graphInterpreterHelpers(config.families)).length;
+        return graphInterpreterBytes(config, graphCompilerBackend() === 'd3d12');
     }
     private shape(specialized: NormalizedGraph[], interpreter: GraphTierShape['interpreter'], features: NormalizedGraph[], coverage?: number): GraphTierShape {
         const list = (families?: ReadonlySet<GraphOp>) => families ? [...families].sort((a, b) => a - b).join('.') : '-';
@@ -296,18 +288,7 @@ export class MaterialGraphState {
         return {shaderKey, specialized, interpreter, features, specializedBytes, interpreterBytes: interpreter ? this.interpreterBytes(interpreter) : 0, coverage};
     }
     private interpreterConfig(structures: readonly NormalizedGraph[], full = false): NonNullable<GraphTierShape['interpreter']> {
-        const families = new Set<GraphOp>(full ? ALL_FAMILIES : []), terminals = new Set<string>(full ? this.seenTerminals : []);
-        // Emission and opacity loops cover only the current structures: they are inlined
-        // at several call sites, so even the editing interpreter keeps them small.
-        let emission: Set<GraphOp> | undefined, opacity: Set<GraphOp> | undefined;
-        for (const g of structures) {
-            const program = this.program(g);
-            if (!program) continue;
-            graphProgramFamilies(program, families); for (const t in g.terminal) terminals.add(t);
-            if (program.emission.instructions.length) graphProgramFamilies(program, emission ??= new Set(), ['emission']);
-            if (program.opacity.instructions.length) graphProgramFamilies(program, opacity ??= new Set(), ['opacity']);
-        }
-        return {terminals: Object.keys(terminalTypes).filter(t => terminals.has(t)), families, emission, opacity};
+        return interpreterConfig(structures.map(g => this.program(g)), full ? ALL_FAMILIES : undefined, full ? this.seenTerminals : undefined);
     }
     /** Plans the final tiers of a structure set within the device's budgets. */
     private decideTiers(key: string, structures: NormalizedGraph[], materials: OpenPBRMaterial[], graphs: (NormalizedGraph | undefined)[]) {
@@ -324,7 +305,7 @@ export class MaterialGraphState {
             const candidates = structures.map(g => {
                 const program = this.program(g);
                 return {key: g.key, usage: usage.get(g.key) ?? 0, ...this.source(g),
-                    instructions: program ? [program.surface, program.opacity, program.emission].reduce((n, e) => n + e.instructions.length / GRAPH_INSTRUCTION_FLOATS, 0) : undefined};
+                    instructions: instructionCount(program)};
             });
             // Charge the interpreter for the opcode families of every interpretable
             // structure (an upper bound for the ones left on it).
@@ -341,12 +322,7 @@ export class MaterialGraphState {
     private source(graph: NormalizedGraph) {
         let result = this.sourceCache.get(graph.key);
         if (!result) {
-            const ir = flattenGraphUnchecked(graph), categories = new Set(graph.nodes.map(n => n.category)), terminals = Object.keys(graph.terminal);
-            const helpers = Object.entries(graphHelperCategories).filter(([, names]) => names.some(n => categories.has(n))).map(([name]) => name);
-            const dispatch = 320 + 60 * terminals.length + ('opacity' in graph.terminal ? 260 : 0) + (terminals.some(t => ['emissionColor', 'emissionLuminance', 'coatWeight', 'coatColor'].includes(t)) ? 360 : 0);
-            // Calibrated on viewer MaterialX samples: specialized code inlines the noise lattice at every noise node.
-            const noiseNodes = graph.nodes.filter(n => graphHelperCategories.noise.includes(n.category)).length;
-            this.sourceCache.set(graph.key, result = {sourceBytes: generateGraphIR(ir, 'mx_eval_1').source.length + dispatch + noiseNodes * (planner.model.noiseNodeBytes ?? 0), helpers});
+            this.sourceCache.set(graph.key, result = graphSourceEstimate(flattenGraphUnchecked(graph), planner.model));
         }
         return result;
     }
@@ -772,8 +748,7 @@ export class MaterialGraphState {
         const graph=this.active.graphs[i];
         if(!graph || !['emissionColor','emissionLuminance','coatColor','coatWeight'].some(p=>p in graph.terminal))return;
         if(!('emissionColor' in graph.terminal || 'emissionLuminance' in graph.terminal) && material.emissionLuminance<=0)return;
-        const rgb=material.emissionColor.map(c=>Math.max(c*material.emissionLuminance,0));
-        return rgb[0]*.2126+rgb[1]*.7152+rgb[2]*.0722>1e-8 ? rgb : [1,1,1];
+        return graphEmissionProposal(material);
     }
     pack(buffer: Float32Array, textures: readonly Texture[]) {
         if (this.hasSlotHistory) {
@@ -794,7 +769,7 @@ export class MaterialGraphState {
         }
         if (!this.active.key)
             return buffer;
-        const chunks: ArrayLike<number>[] = [];
+        const chunks: (number[] | Float32Array)[] = [];
         const interpreted: [number, string][] = [];
         const activeGraphs = new Map((this.active.materials ?? []).map((m,i) => [m,this.active.graphs[i]]));
         for (let i = 0; i < this.materials.length; i++) {
@@ -804,7 +779,7 @@ export class MaterialGraphState {
                 continue;
             const proposal=this.emissionProposal(this.materials[i]);
             if(proposal)buffer.set(proposal,i*MATERIAL_FLOAT_COUNT+emissionOffset);
-            if ('opacity' in graph.terminal && this.materials[i].alphaMode === 'auto' && this.materials[i].alphaCutoff <= 0) buffer[i * MATERIAL_FLOAT_COUNT + alphaModeOffset] = 2;
+            if (('opacity' in graph.terminal || 'shadowOpacity' in graph.terminal) && this.materials[i].alphaMode === 'auto' && this.materials[i].alphaCutoff <= 0) buffer[i * MATERIAL_FLOAT_COUNT + alphaModeOffset] = 2;
             const generated = generateGraph(graph);
             const params: [
                 unknown,
@@ -818,28 +793,8 @@ export class MaterialGraphState {
                 chunks.push(values as number[]);
             }
         }
-        // Programs follow the parameter records; materials address their structure's
-        // header record with a negative topology ID.
-        const headers = new Map<string, number>();
-        const geometryRegisters = !!this.active.shape?.universal && graphCompilerBackend() === 'd3d12';
-        for (const [key, program] of this.active.programs ?? []) {
-            headers.set(key, buffer.length / MATERIAL_FLOAT_COUNT + chunks.length);
-            const entries = [program.surface, program.opacity, program.emission];
-            const header = new Float32Array(MATERIAL_FLOAT_COUNT), [low, high] = graphTerminalMask(program.surface.terminals);
-            header.set([...entries.map(e => e.instructions.length / GRAPH_INSTRUCTION_FLOATS), low], programRows[0]);
-            header[programRows[1]] = high;
-            chunks.push(header);
-            for (const entry of entries) for (let at = 0; at < entry.instructions.length; at += GRAPH_INSTRUCTION_FLOATS) {
-                const record = new Float32Array(MATERIAL_FLOAT_COUNT);
-                const instruction = geometryRegisters ? entry.instructions.slice(at, at + GRAPH_INSTRUCTION_FLOATS) : entry.instructions;
-                const offset = geometryRegisters ? 0 : at;
-                // installShader stages this buffer with the installed shape. Keep
-                // cached logical programs portable when switching back to lean.
-                if (geometryRegisters) lowerBrowserGeometryOperands(instruction);
-                programRows.forEach((row, r) => record.set(instruction.slice(offset + r * 4, offset + r * 4 + 4), row));
-                chunks.push(record);
-            }
-        }
+        const headers = appendGraphPrograms(chunks, buffer.length / MATERIAL_FLOAT_COUNT, this.active.programs ?? new Map(),
+            !!this.active.shape?.universal && graphCompilerBackend() === 'd3d12');
         for (const [i, key] of interpreted) buffer[i * MATERIAL_FLOAT_COUNT + padding] = -headers.get(key)!;
         const packed = new Float32Array(buffer.length + chunks.length * MATERIAL_FLOAT_COUNT);
         packed.set(buffer);

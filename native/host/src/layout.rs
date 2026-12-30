@@ -50,7 +50,9 @@ pub mod header {
     pub const ENVIRONMENT_SETTINGS: usize = 26;
     pub const GROUNDED_BACKGROUND: usize = 27;
     pub const VOLUMES: usize = 28;
-    pub const RESERVED_END: usize = 29;
+    pub const ENVIRONMENT_GRAPH: usize = 29;
+    pub const CAMERA_GRAPH: usize = 30;
+    pub const RESERVED_END: usize = 31;
     pub const WORDS: usize = 32;
 }
 pub mod volume_light {

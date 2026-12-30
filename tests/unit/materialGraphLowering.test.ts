@@ -112,7 +112,7 @@ describe('library graph slot lowering',()=>{
     });
     it('does not retain direct slots when an emission context forces constant fallback',()=>{
         const {material,graph}=fixture(),state=new MaterialGraphState();state.request([material]);
-        material.emissionLuminance=1;graph.setNode({id:'frame',category:'normal',type:'vector3'}).setNode({id:'scalar',category:'extract',type:'float',inputs:{in:{type:'vector3',connection:{node:'frame'}}}}).setTerminal({emissionLuminance:{node:'scalar'}});state.request([material]);
+        material.emissionLuminance=1;graph.setNode({id:'frame',category:'tangent',type:'vector3'}).setNode({id:'scalar',category:'extract',type:'float',inputs:{in:{type:'vector3',connection:{node:'frame'}}}}).setTerminal({emissionLuminance:{node:'scalar'}});state.request([material]);
         expect(state.status).toBe('failed');expect(state.renderMaterials([material])[0]).toBe(material);
     });
     it('lowers zero-bias image blends with uniform weights',()=>{

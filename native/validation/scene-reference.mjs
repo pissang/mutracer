@@ -141,11 +141,11 @@ export async function referenceScene(bytes, sourceRoot) {
     const {LightHitTree} = await load('renderer/lightHitTree.js');
     const {estimateEnvironmentPower} = await load('renderer/lightSampling.js');
     const {makeRayTraceUniform} = await load('renderer/wgpuSceneUniform.js');
-    // The Web light table carries an extra texel per triangle for graph-emission
-    // instance IDs. Native uses the six-texel record and a 4096-pixel edge cap.
+    // Both tracers retain instance and vertex references for sampled emitters.
+    const emissiveInstanceIndices = true;
     const hitTree = new LightHitTree(lightSampling);
     const lighting = prepareSceneLightSampling(pass._analyticLights, pass._emissiveTriangles,
-        estimateEnvironmentPower(pass._envImageSource), 4096, undefined, undefined, undefined, false, hitTree);
+        estimateEnvironmentPower(pass._envImageSource), 4096, undefined, undefined, undefined, emissiveInstanceIndices, hitTree);
     const analytic = packSceneAnalyticLights(pass._analyticLights, pass._materialData.getLightTexturesIndices(),
         lighting.analyticPmfs, i => lighting.profiles.offsets[i]);
     const {buffer, views} = makeRayTraceUniform();
@@ -168,7 +168,7 @@ export async function referenceScene(bytes, sourceRoot) {
         LIGHT_CAPABILITIES: ALL_LIGHT_SHADER_CAPABILITIES};
     updateSceneShaderCapabilities(constants);
     constants.SCENE_CAPABILITIES = retainedShaderCapabilities(constants).SCENE_CAPABILITIES;
-    const nativeShader = wgpuShaderSource(constants, {sampleIndexedRandomJitter:true, transmissionDenoisingGuides:true, pairedTransmissionGuides:true, transparentShadows:true, channelIndependentRis:Boolean(constants.SPECTRAL),
+    const nativeShader = wgpuShaderSource(constants, {emissiveInstanceIndices, sampleIndexedRandomJitter:true, transmissionDenoisingGuides:true, pairedTransmissionGuides:true, transparentShadows:true, channelIndependentRis:Boolean(constants.SPECTRAL),
         shareSpectralPrefix:Boolean(constants.SPECTRAL)&&!!(flags&2),compactVertices:true, hasDisplacement:pass._hasDisplacement, hasAlpha:false,
         hasSceneAlpha:Boolean(constants.HAS_ALPHA),hasAnisotropyDirections:Boolean(constants.USE_ANISOTROPY_DIRECTIONS),
         hasCoatNormals:Boolean(constants.USE_COAT_NORMAL_FRAMES),analyticLightStorage:true,lightTree:hitTree.spatial,blasLayoutMask:1}, true);

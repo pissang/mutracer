@@ -328,6 +328,18 @@ export class NativeSceneEncoder {
                     batches.u[o + 2] = w.append(data.colors, true, true, !changes?.colors.includes(mesh as never));
             } });
         }
+        const appendGraph = (graph: NonNullable<typeof graphData[number]>) => {
+            const record = w.reserve(GRAPH.WORDS), u = record.u, ir = graph.ir;
+            u[GRAPH.VERSION] = ir.version;
+            for (const [data, count, offset, stride, floats] of [[ir.nodes, GRAPH.NODE_COUNT, GRAPH.NODES, 5, false], [ir.inputs, GRAPH.INPUT_COUNT, GRAPH.INPUTS, 5, false], [ir.terminal, GRAPH.TERMINAL_COUNT, GRAPH.TERMINALS, 3, false], [ir.parameters, GRAPH.PARAMETER_COUNT, GRAPH.PARAMETERS, 4, true], [graph.slots, GRAPH.TEXTURE_COUNT, GRAPH.TEXTURES, 1, false]] as const) {
+                u[count] = data.length / stride;
+                u[offset] = data.length ? w.append(data, floats) : 0;
+            }
+            const ids = w.reserve(graph.normalized.nodes.length * 2);
+            u[GRAPH.AUTHOR_IDS] = ids.at;
+            graph.normalized.nodes.forEach((node, j) => { const text = new TextEncoder().encode(node.id); ids.u[j * 2] = w.bytes(text); ids.u[j * 2 + 1] = text.length; });
+            return record.at;
+        };
         materials.forEach((material, i) => {
             const start = w.length;
             const old = previous?.materialRanges[i];
@@ -361,18 +373,7 @@ export class NativeSceneEncoder {
                     extensions.f.set(p.key === 'displacementStepSize' && value === 0 ? [Math.abs(material.displacementScale) > 1e-6 ? Math.abs(material.displacementScale) / 32 : .01] : typeof value === 'number' ? [value] : value as number[], at + 1);
             });
             const graph = graphData[i];
-            if (graph) {
-                const record = w.reserve(GRAPH.WORDS), u = record.u, ir = graph.ir;
-                mats.u[o + M.GRAPH] = record.at;
-                u[GRAPH.VERSION] = ir.version;
-                for (const [data, count, offset, stride, floats] of [[ir.nodes, GRAPH.NODE_COUNT, GRAPH.NODES, 5, false], [ir.inputs, GRAPH.INPUT_COUNT, GRAPH.INPUTS, 5, false], [ir.terminal, GRAPH.TERMINAL_COUNT, GRAPH.TERMINALS, 3, false], [ir.parameters, GRAPH.PARAMETER_COUNT, GRAPH.PARAMETERS, 4, true], [graph.slots, GRAPH.TEXTURE_COUNT, GRAPH.TEXTURES, 1, false]] as const) {
-                    u[count] = data.length / stride;
-                    u[offset] = w.append(data, floats);
-                }
-                const ids = w.reserve(graph.normalized.nodes.length * 2);
-                u[GRAPH.AUTHOR_IDS] = ids.at;
-                graph.normalized.nodes.forEach((node, j) => { const text = new TextEncoder().encode(node.id); ids.u[j * 2] = w.bytes(text); ids.u[j * 2 + 1] = text.length; });
-            }
+            if (graph) mats.u[o + M.GRAPH] = appendGraph(graph);
             w.recordMaterial(start,firstChunk);
         });
         const pixelOffsets = new Map<Uint8Array | Float32Array, number>();
@@ -417,6 +418,18 @@ export class NativeSceneEncoder {
         h[H.BACKGROUND_TEXTURE] = Array.isArray(background) ? 0 : backgroundId + 1;
         header.f.set(Array.isArray(background) ? background : [0, 0, 0, 1], H.BACKGROUND_COLOR);
         const envLight = scene.lights.find(light => light.type === 'EnvironmentLight');
+        if (envLight?.type === 'EnvironmentLight') {
+            if (envLight.cameraGraph && !envLight.radianceGraph) throw Error('cameraGraph requires radianceGraph');
+            for (const [port, graph] of [[H.ENVIRONMENT_GRAPH, envLight.radianceGraph], [H.CAMERA_GRAPH, envLight.cameraGraph]] as const) {
+                if (!graph) continue;
+                const normalized = normalizeGraph(graph);
+                h[port] = appendGraph({normalized, ir: flattenGraph(normalized), slots: []});
+            }
+            if (envLight.radianceGraph && background === undefined) {
+                h[H.BACKGROUND_TEXTURE] = 0;
+                h[H.QUALITY_FLAGS] |= 4;
+            }
+        }
         const transform = envLight?.type === 'EnvironmentLight' ? envLight.transform : undefined;
         const yaw = transform ? Math.atan2(transform[8], transform[10]) : 0;
         const described = background && !Array.isArray(background) && 'type' in background ? background : undefined;
