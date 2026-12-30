@@ -1,11 +1,11 @@
-//! Group short Metal HWRT dispatches without adding a normal CPU wait. Each
+//! Group short HWRT dispatches without adding a normal CPU wait. Each
 //! dispatch reads its own uniform range; uploads are ordered before its buffer.
 //! Callers retire the whole flight before submitting another sample.
 mod direct;
 pub(crate) mod dispatch;
 mod encode;
-use crate::gpu_schedule::{FLIGHT_MS, GROWTH_MS, Governor, WorkloadKind};
-use crate::{GpuDevice, GpuScene, Mutex, Result, Target, layout, native_completion, profiling};
+use crate::gpu_schedule::{COMPUTE_TARGET_MS, Governor, WorkloadKind};
+use crate::{GpuDevice, GpuScene, Result, Target, layout, native_completion, profiling};
 pub(super) use encode::Commands;
 const DEFAULT_DISPATCHES: u32 = 4;
 
@@ -58,9 +58,9 @@ impl Pending {
     }
 }
 
-pub(super) fn for_target(gpu: &GpuDevice, hardware: bool, trace: &[u8]) -> Option<Mutex<State>> {
-    (hardware && gpu.info.backend == wgpu::Backend::Metal).then(|| Mutex::new(State::new(trace)))
-}
+const FRAGMENT_FLIGHT_MS: f64 = 16.;
+const BATCH_GROWTH_FRACTION: f64 = 0.75;
+const CONTINUOUS_MARGIN_MS: f64 = 0.5;
 
 pub(super) struct State {
     pub(super) continuation: Option<crate::continuation::Usage>,
@@ -69,13 +69,14 @@ pub(super) struct State {
     standby: Option<Bindings>,
     limit: u32,
     adaptive: bool,
+    flight_ms: f64,
     sample_ms: Option<f64>,
     upshift_streak: u8,
     pub(super) mirror_pending: bool,
     continuous: bool,
 }
 impl State {
-    fn new(trace: &[u8]) -> Self {
+    fn new(trace: &[u8], fragment: bool) -> Self {
         Self {
             continuation: None,
             trace: trace.to_vec(),
@@ -83,6 +84,11 @@ impl State {
             standby: None,
             limit: DEFAULT_DISPATCHES,
             adaptive: true,
+            flight_ms: if fragment {
+                FRAGMENT_FLIGHT_MS
+            } else {
+                COMPUTE_TARGET_MS
+            },
             sample_ms: None,
             upshift_streak: 0,
             mirror_pending: false,
@@ -104,7 +110,7 @@ impl State {
     }
     pub(super) fn long_flight(&self) -> bool {
         self.sample_ms
-            .is_some_and(|ms| ms * f64::from(DEFAULT_DISPATCHES) > FLIGHT_MS)
+            .is_some_and(|ms| ms * f64::from(DEFAULT_DISPATCHES) > self.flight_ms)
     }
     pub(super) fn limit(&self) -> u32 {
         self.limit
@@ -125,9 +131,9 @@ impl State {
             }
             let governed_strips =
                 target.sample_strips(dispatch::Sweep::Rays(governed)).len() as u32;
-            let timed_strips = self
-                .sample_ms
-                .map_or(governed_strips, |ms| (ms / GROWTH_MS).ceil() as u32);
+            let timed_strips = self.sample_ms.map_or(governed_strips, |ms| {
+                (ms / (self.flight_ms * BATCH_GROWTH_FRACTION)).ceil() as u32
+            });
             return dispatch::Sweep::Timed(timed_strips.max(governed_strips).max(1));
         }
         let rays = if self.long_flight() {
@@ -140,7 +146,7 @@ impl State {
     fn direct_limit(&self) -> u32 {
         // Measure one sample before queuing a burst, even for tiny rasters.
         self.sample_ms.map_or(1, |ms| {
-            ((FLIGHT_MS / ms) as u32).clamp(1, DEFAULT_DISPATCHES)
+            ((self.flight_ms / ms) as u32).clamp(1, DEFAULT_DISPATCHES)
         })
     }
     pub(super) fn flight_limit(&self, gpu: &GpuDevice, target: &Target) -> u32 {
@@ -253,12 +259,13 @@ impl State {
                 None
             }
         };
-        let safe = stable_cap(FLIGHT_MS).unwrap_or_else(|| tier(FLIGHT_MS));
+        let safe = stable_cap(self.flight_ms).unwrap_or_else(|| tier(self.flight_ms));
         if safe < self.limit {
             self.limit = safe;
             self.upshift_streak = 0;
         } else {
-            let higher = stable_cap(15.5).unwrap_or_else(|| tier(GROWTH_MS));
+            let higher = stable_cap(self.flight_ms - CONTINUOUS_MARGIN_MS)
+                .unwrap_or_else(|| tier(self.flight_ms * BATCH_GROWTH_FRACTION));
             if higher > self.limit {
                 self.upshift_streak = self.upshift_streak.saturating_add(1);
                 if self.upshift_streak >= 2 {
@@ -655,7 +662,15 @@ impl GpuScene {
         count: u32,
         terminal: bool,
     ) -> Option<Prepared> {
-        if start == 0 || count == 0 || !target.batched() {
+        if start == 0
+            || count == 0
+            || !target.batched()
+            || !self
+                .gpu
+                .device
+                .features()
+                .contains(wgpu::Features::MAPPABLE_PRIMARY_BUFFERS)
+        {
             return None;
         }
         let mut state = target.sampling_batch.as_ref()?.lock().unwrap();
@@ -727,7 +742,7 @@ impl GpuScene {
         let mut state = target.sampling_batch.as_ref().unwrap().lock().unwrap();
         state.mirror_pending = false;
         if additional > state.flight_limit(&self.gpu, target) {
-            return Err("Sampling flight exceeds the Metal dispatch limit".into());
+            return Err("Sampling flight exceeds the dispatch limit".into());
         }
         let sweep = state.sweep(&self.gpu, target);
         let capacity = state.capacity(&self.gpu, target, additional);

@@ -4,6 +4,7 @@
 #[cfg(not(target_endian = "little"))]
 compile_error!("Native byte conversions require a little-endian target");
 
+use sampling_batch::dispatch::Raster;
 use serde_json::json;
 use std::{
     borrow::Cow,
@@ -654,7 +655,7 @@ struct Target {
     pixel_list: Option<wgpu::Buffer>,
     reflected_radiance: Option<wgpu::Buffer>,
     scene_id: u64,
-    raster: sampling_batch::dispatch::Raster,
+    raster: Raster,
     caustic_sequence_offset: u32,
     caustics: Option<caustics::State>,
     aov_shader: wgpu::ShaderModule,
@@ -1067,18 +1068,18 @@ impl GpuScene {
                 .into_iter()
                 .filter_map(|id| buffers.remove(&id).map(|b| (id, b)))
                 .collect();
+            let raster = Raster::new(
+                [scene.width, scene.height],
+                layout::continuation::EDGE as u32,
+            )
+            .with_fragment(pipeline.fragment());
             Some(Target {
                 probe,
                 continuation: None,
                 sample_targets: None,
                 pixel_list: None,
                 scene_id,
-                raster: sampling_batch::dispatch::Raster::new(
-                    gpu.info.backend,
-                    [scene.width, scene.height],
-                    layout::continuation::EDGE as u32,
-                )
-                .with_fragment(pipeline.fragment()),
+                raster,
                 caustic_sequence_offset: 0,
                 caustics: None,
                 aov_shader: depth_shader.clone(),
@@ -1093,7 +1094,7 @@ impl GpuScene {
                 ],
                 samples: 0,
                 frame: runtime::FrameTemplate::new(None, options.bounces, options.seed)?,
-                sampling_batch: sampling_batch::for_target(&gpu, use_hwrt, &display_trace),
+                sampling_batch: raster.sampling_batch(use_hwrt, &display_trace),
                 frame_inputs: None,
                 reflected_radiance: None,
             })
@@ -1373,7 +1374,8 @@ impl GpuScene {
         let offset = layout::ray_uniform::SAMPLE_SEQUENCE_OFFSET;
         let caustic_sequence_offset =
             u32::from_le_bytes(packet.trace[offset..offset + 4].try_into().unwrap());
-        let sampling_batch = sampling_batch::for_target(&self.gpu, self.hwrt_shader, &packet.trace);
+        let raster = Raster::new(size, workgroup_size)
+            .with_fragment(pipeline.as_ref().unwrap_or(&self.pipeline).fragment());
         Ok(Target {
             probe,
             continuation,
@@ -1381,12 +1383,7 @@ impl GpuScene {
             pixel_list,
             reflected_radiance,
             scene_id: self.id,
-            raster: sampling_batch::dispatch::Raster::new(
-                self.gpu.info.backend,
-                size,
-                workgroup_size,
-            )
-            .with_fragment(pipeline.as_ref().unwrap_or(&self.pipeline).fragment()),
+            raster,
             caustic_sequence_offset,
             caustics,
             aov_shader,
@@ -1397,7 +1394,7 @@ impl GpuScene {
             pipeline,
             groups: [frame, output],
             samples: 0,
-            sampling_batch,
+            sampling_batch: raster.sampling_batch(self.hwrt_shader, &packet.trace),
             frame: packet.frame,
             frame_inputs,
         })

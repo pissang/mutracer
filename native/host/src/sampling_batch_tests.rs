@@ -1,11 +1,22 @@
 use super::*;
 
 fn automatic() -> State {
-    let mut state = State::new(&[]);
+    let mut state = State::new(&[], false);
     state.adaptive = true;
     state.reset_adaptation();
     state
 }
+#[test]
+fn compute_and_fragment_use_their_own_flight_targets() {
+    for (fragment, expected) in [(false, 32), (true, 4)] {
+        let mut state = State::new(&[], fragment);
+        for _ in 0..2 {
+            state.observe(4, Some(9.), None);
+        }
+        assert_eq!(state.limit(), expected);
+    }
+}
+
 #[test]
 fn automatic_batches_calibrate_then_bound_growth_and_back_off_on_slow_work() {
     let mut state = automatic();
@@ -13,9 +24,9 @@ fn automatic_batches_calibrate_then_bound_growth_and_back_off_on_slow_work() {
     assert_eq!(state.limit(), 4);
     state.observe(4, Some(0.4), None);
     assert_eq!(state.limit(), 32);
-    state.observe(32, Some(32.), None);
+    state.observe(32, Some(2. * COMPUTE_TARGET_MS), None);
     assert_eq!(state.limit(), 8);
-    state.observe(8, Some(160.), None);
+    state.observe(8, Some(2. * COMPUTE_TARGET_MS), None);
     assert_eq!(state.limit(), 4);
 }
 #[test]
@@ -35,7 +46,7 @@ fn missing_timestamps_use_completed_wall_time() {
 fn hysteresis_and_explicit_caps_keep_submission_sizes_stable() {
     let mut state = automatic();
     for _ in 0..8 {
-        state.observe(4, Some(1.6), None);
+        state.observe(4, Some(COMPUTE_TARGET_MS / 10.), None);
     }
     assert_eq!(
         state.limit(),
@@ -57,9 +68,6 @@ fn adaptive_large_flight_and_partial_tail_preserve_all_accumulations() {
     let _test = crate::abi_test_lock();
     let _entry = crate::entry_lock();
     let gpu = GpuDevice::with_backend(1).unwrap();
-    if gpu.info.backend != wgpu::Backend::Metal {
-        return;
-    }
     let (mut scene, mut assets, _) =
         crate::scene::prepare_retained(&crate::scene::tests::translated_camera_input(), true)
             .unwrap();
@@ -139,8 +147,11 @@ fn batch_uniform_updates_and_slot_reuse_match_unbatched_outputs() {
         .unwrap();
         renderer.retained = Some(retained);
         // Exercise the encoder on Software too, independently of its
-        // production eligibility (Metal hardware ray queries only).
-        target.sampling_batch = Some(Mutex::new(State::new(&renderer.display_trace)));
+        // production eligibility (hardware ray queries only).
+        target.sampling_batch = Some(crate::Mutex::new(State::new(
+            &renderer.display_trace,
+            target.raster.fragment,
+        )));
         let read = |renderer: &GpuScene, target: &Target| {
             (0..3)
                 .map(|kind| renderer.read_target(target, kind).unwrap())
@@ -238,9 +249,9 @@ fn direct_sample_limit_calibrates_and_backs_off_with_cost() {
     assert_eq!(state.direct_limit(), 1);
     state.observe(1, Some(0.25), None);
     assert_eq!(state.direct_limit(), DEFAULT_DISPATCHES);
-    state.observe(4, Some(4. * FLIGHT_MS / 2.), None);
+    state.observe(4, Some(4. * COMPUTE_TARGET_MS / 2.), None);
     assert_eq!(state.direct_limit(), 2);
-    state.observe(2, Some(3. * FLIGHT_MS), None);
+    state.observe(2, Some(3. * COMPUTE_TARGET_MS), None);
     assert_eq!(state.direct_limit(), 1);
     state.reset_accumulation();
     assert_eq!(state.direct_limit(), 1);

@@ -656,11 +656,7 @@ fn metal_first_surface_splits_independent_trace_without_losing_tail_rows() {
     let commands = batch.compute_timings().collect::<Vec<_>>();
     let (resolve, traces) = commands.split_last().unwrap();
     assert_ne!(resolve.0, Some(TEMPORAL_BEAUTY));
-    let raster = sampling_batch::dispatch::Raster::new(
-        gpu.info.backend,
-        size,
-        layout::continuation::EDGE as u32,
-    );
+    let raster = sampling_batch::dispatch::Raster::new(size, layout::continuation::EDGE as u32);
     let (mut y, mut rays) = (0, FINE_RAYS);
     for &(stage, timing) in traces {
         assert_eq!(stage, Some(TEMPORAL_BEAUTY));

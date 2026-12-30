@@ -90,7 +90,7 @@ impl SamplePass<'_> {
             }
             // When beauty is split into strips, tile merged AOV onto the same
             // strip grid in its own bounded command buffer so neither pass can
-            // exceed the Metal per-command-buffer ray budget.
+            // exceed the per-command-buffer ray budget.
             if let Some(aov) = self.inline_aov {
                 commands.split();
                 aov.encode_strip(&mut commands.encoder, &strip_frames[0], grid);

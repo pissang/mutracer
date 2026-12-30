@@ -44,7 +44,7 @@ impl Dispatch {
             // Slow strips already backed off during retirement. Only grow
             // once, after the whole frame has been verified.
             if let Some(ms) = peak
-                && ms <= crate::gpu_schedule::STRIP_BACKOFF_MS
+                && ms <= crate::gpu_schedule::COMPUTE_TARGET_MS
                 && stats.peak_rays != 0
             {
                 gpu.schedule
@@ -94,7 +94,7 @@ impl<'a> FrameStrips<'a> {
     }
 
     pub fn streaming(&self) -> bool {
-        self.scene.gpu.info.backend == wgpu::Backend::Metal
+        self.scene.gpu.queue.observed.available()
     }
 
     fn pace(&mut self, limit: usize) -> bool {
@@ -107,7 +107,7 @@ impl<'a> FrameStrips<'a> {
                     stats.peak_ms = ms;
                     stats.peak_rays = rays;
                 }
-                if ms > crate::gpu_schedule::STRIP_BACKOFF_MS {
+                if ms > crate::gpu_schedule::COMPUTE_TARGET_MS {
                     scene
                         .gpu
                         .schedule

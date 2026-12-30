@@ -153,7 +153,6 @@ impl Query {
         let mut cached = self.pipelines.lock().unwrap_or_else(|e| e.into_inner());
         let checked = self.probe.is_some();
         let fragment = self.fragment;
-        let tile_offset = f64::from(u8::from(self.gpu.info.backend == wgpu::Backend::Metal));
         if !layout.display {
             let index = usize::from(layout.primary);
             if let Some(pipelines) = &cached.default[index] {
@@ -168,7 +167,7 @@ impl Query {
                 &[
                     ("DEPTH_QUERY_MODE", 1.),
                     ("AOV_PRIMARY", f64::from(u8::from(layout.primary))),
-                    ("AOV_TILE_OFFSET", tile_offset),
+                    ("AOV_TILE_OFFSET", 1.),
                 ],
             )?);
             cached.default[index] = Some(pipelines.clone());
@@ -243,7 +242,7 @@ impl Query {
                                 ("AOV_DISPLAY", 1.),
                                 ("AOV_COMPACT", f64::from(u8::from(compact))),
                                 ("AOV_PRIMARY", f64::from(u8::from(primary))),
-                                ("AOV_TILE_OFFSET", tile_offset),
+                                ("AOV_TILE_OFFSET", 1.),
                             ],
                         )
                         .map(Arc::new)

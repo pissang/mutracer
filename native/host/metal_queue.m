@@ -4,6 +4,7 @@
 #import <Metal/Metal.h>
 #import <objc/runtime.h>
 #import <objc/message.h>
+#import <time.h>
 
 typedef void (*MuTracerRecord)(void *buffer, const char *stage, bool compute);
 
@@ -123,6 +124,12 @@ void *mt_native_observe_metal_queue(void *queue, MuTracerRecord record) {
 __attribute__((visibility("hidden")))
 bool mt_native_is_observed_metal_queue(void *queue) {
     return [(__bridge id)queue isKindOfClass:[MuTracerObservedQueue class]];
+}
+
+// Same uptime clock as MTLCommandBuffer.GPUStartTime, in seconds.
+__attribute__((visibility("hidden")))
+double mt_native_uptime(void) {
+    return (double)clock_gettime_nsec_np(CLOCK_UPTIME_RAW) * 1e-9;
 }
 
 // Called by the commit observer before Metal commit. The block owns the notice

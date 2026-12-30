@@ -707,7 +707,7 @@ fn metal_aov_strips_match_merged_and_recover_from_hang() {
         reflections: false,
     };
     let mut output = Output::new(&query, 1, &words, None, layout).unwrap();
-    let raster = crate::sampling_batch::dispatch::Raster::new(gpu.info.backend, size, 8)
+    let raster = crate::sampling_batch::dispatch::Raster::new(size, 8)
         .with_fragment(gpu.fragment_target.is_some());
     let sweep = || raster.sweep(gpu, WorkloadKind::SurfaceAov, query.scene_id, false);
     let cold_strips = raster.strips(sweep()).len();

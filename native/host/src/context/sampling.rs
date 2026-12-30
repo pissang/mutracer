@@ -273,7 +273,7 @@ fn submit_flight(scene: &GpuScene, t: &Target, job: &mut RenderJob, budget: u32)
             Ok(slot) => slot,
             Err(std::sync::TryLockError::WouldBlock) => return Ok(()),
             Err(std::sync::TryLockError::Poisoned(_)) => {
-                return Err("Metal sampling admission is poisoned".into());
+                return Err("Sampling admission is poisoned".into());
             }
         };
         if let Some(batch) = slot.as_ref().filter(|batch| !batch.is_retired()) {

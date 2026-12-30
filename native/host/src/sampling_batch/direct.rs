@@ -26,7 +26,7 @@ impl GpuScene {
                     .schedule
                     .flight
                     .lock()
-                    .map_err(|_| "Metal sampling admission is poisoned")?,
+                    .map_err(|_| "Sampling admission is poisoned")?,
             )
         } else {
             None
@@ -50,7 +50,7 @@ impl GpuScene {
                 .and_then(|slot| slot.as_ref())
                 .is_some_and(|batch| !batch.is_retired())
             {
-                return Err("Previous Metal sampling buffer did not retire after GPU wait".into());
+                return Err("Previous sampling buffer did not retire after GPU wait".into());
             }
         }
         let timer =
@@ -146,7 +146,13 @@ impl GpuScene {
                     let used = tiles.append_photons(trace.len(), used, emission_plan);
                     uploads.write(&tiles.uniform, 0, &tiles.bytes[..used]);
                 } else {
-                    tiles.copy_frame(&self.gpu, target, sweep, &mut commands.encoder);
+                    tiles.copy_frame(
+                        &self.gpu,
+                        target,
+                        sweep,
+                        emission_plan,
+                        &mut commands.encoder,
+                    );
                 }
                 &tiles.groups[..slots]
             };
@@ -240,7 +246,7 @@ impl PhotonPlan {
         let width = caustics.and_then(|c| c.emission_workgroup_size);
         let photons = caustics.map_or(0, |c| c.max_photons());
         let step = match width {
-            Some(width) if gpu.info.backend == wgpu::Backend::Metal => {
+            Some(width) => {
                 if target.raster.fragment {
                     let cap = gpu.schedule.fragment_budget(
                         crate::gpu_schedule::WorkloadKind::CausticEmission,
@@ -300,18 +306,23 @@ impl Bindings {
         gpu: &GpuDevice,
         target: &Target,
         sweep: dispatch::Sweep,
+        plan: PhotonPlan,
         encoder: &mut wgpu::CommandEncoder,
     ) {
         let original = &target.buffers[&layout::resource::TRACE_UNIFORM];
-        for (i, (y, _)) in target.sample_strips(sweep).enumerate() {
+        let rows = target
+            .sample_strips(sweep)
+            .map(|(y, _)| (dispatch::STRIP_Y, y));
+        let photons = (1..=plan.extra).map(|i| (dispatch::PHOTON_X, i * plan.step));
+        for (i, (field, start)) in rows.chain(photons).enumerate() {
             let offset = (i * self.stride) as u64;
             encoder.copy_buffer_to_buffer(original, 0, &self.uniform, offset, original.size());
-            if y != 0 {
+            if start != 0 {
                 gpu.stage_copy(
                     encoder,
                     &self.uniform,
-                    offset + dispatch::STRIP_Y as u64,
-                    &(y as f32).to_le_bytes(),
+                    offset + field as u64,
+                    &(start as f32).to_le_bytes(),
                 );
             }
         }

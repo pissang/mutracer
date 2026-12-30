@@ -93,7 +93,7 @@ impl TileFrames {
         let recording = native_completion::Recording::new();
         gpu.queue.submit([encoder.finish()]);
         let mut batch = recording.finish();
-        if gpu.info.backend == wgpu::Backend::Metal && gpu.queue.observed.available() {
+        if gpu.queue.observed.available() {
             batch.verify_stage(gpu, "surface AOV tile setup")?;
         }
         Ok(())
@@ -215,7 +215,7 @@ impl Output {
         self.gpu.loss.check()?;
         let center_only = mask & 31 == 0 || mask & (1 << 31) != 0;
         let single_sample = center_only || samples <= self.samples + 1;
-        let raster = Raster::new(self.gpu.info.backend, self.size, 8).with_fragment(query.fragment);
+        let raster = Raster::new(self.size, 8).with_fragment(query.fragment);
         let sweep = raster.sweep(
             &self.gpu,
             WorkloadKind::SurfaceAov,

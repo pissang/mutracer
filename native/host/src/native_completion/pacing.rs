@@ -10,14 +10,14 @@ use std::{
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct StripTiming {
     pub gpu_ms: Option<f64>,
-    pub wall_ms: Option<f64>,
+    pub queue_ms: Option<f64>,
 }
 
 #[cfg(target_os = "macos")]
 #[derive(Clone)]
 pub(super) struct Compute {
     pub label: Option<Box<str>>,
-    clock: Option<(Instant, Arc<OnceLock<Instant>>)>,
+    clock: Option<(Instant, Arc<OnceLock<Instant>>, f64)>,
 }
 
 #[cfg(target_os = "macos")]
@@ -31,6 +31,7 @@ impl Compute {
         )
         .then(|| {
             unsafe extern "C" {
+                fn mt_native_uptime() -> f64;
                 fn mt_native_on_complete(
                     buffer: *mut c_void,
                     notice: *mut c_void,
@@ -51,7 +52,7 @@ impl Compute {
                     finish,
                 );
             }
-            (Instant::now(), done)
+            (Instant::now(), done, unsafe { mt_native_uptime() })
         });
         Self {
             label: label.map(Into::into),
@@ -59,17 +60,54 @@ impl Compute {
         }
     }
 
-    pub(super) fn timing(&self, cb: &MetalBuffer) -> StripTiming {
-        StripTiming {
-            gpu_ms: gpu_ms(cb),
-            wall_ms: self.wall_ms(),
-        }
+    pub(super) fn timing(
+        &self,
+        cb: &MetalBuffer,
+        previous: &mut Option<(f64, f64)>,
+    ) -> StripTiming {
+        let interval = gpu_interval(cb);
+        let prior = std::mem::replace(previous, interval);
+        let gpu_ms = interval.map(|(start, end)| (end - start) * 1000.);
+        let queue_ms = interval.and_then(|(start, end)| {
+            let submitted = self.clock.as_ref()?.2;
+            let wall = self.wall_ms();
+            // Fall back to the original conservative estimate if the
+            // device timestamps don't fit the observed host interval.
+            if submitted <= 0.
+                || start < submitted
+                || wall.is_some_and(|ms| (end - submitted) * 1000. > ms)
+            {
+                return Some((wall? - gpu_ms?).max(0.));
+            }
+            Some(queue_delay_ms(submitted, start, prior))
+        });
+        StripTiming { gpu_ms, queue_ms }
     }
 
     pub(super) fn wall_ms(&self) -> Option<f64> {
-        let (submitted, done) = self.clock.as_ref()?;
+        let (submitted, done, _) = self.clock.as_ref()?;
         Some(done.get()?.duration_since(*submitted).as_secs_f64() * 1000.)
     }
+}
+
+// At most two compute strips are in flight. Only discount time the
+// preceding strip actually ran inside this strip's wait interval. Gaps
+// before and after it still count. Callback latency never enters the gap.
+#[cfg(any(target_os = "macos", test))]
+fn queue_delay_ms(submitted: f64, start: f64, prior: Option<(f64, f64)>) -> f64 {
+    let busy = prior.map_or(0., |(a, b)| (b.min(start) - a.max(submitted)).max(0.));
+    (start - submitted - busy).max(0.) * 1000.
+}
+
+#[test]
+fn queue_delay_excludes_only_overlapping_local_work() {
+    let delay = |prior| queue_delay_ms(1., 1.125, prior);
+    assert_eq!(delay(None), 125.);
+    assert_eq!(delay(Some((0.5, 1.))), 125.);
+    assert_eq!(delay(Some((0.5, 1.125))), 0.);
+    assert_eq!(delay(Some((1.03125, 1.09375))), 62.5);
+    assert_eq!(delay(Some((1.0625, 1.25))), 62.5);
+    assert_eq!(delay(Some((1.25, 1.5))), 125.);
 }
 
 #[cfg(target_os = "macos")]
@@ -125,7 +163,7 @@ pub(crate) fn pace_current_recording(_limit: usize, mut _retired: impl FnMut(Str
                 if let Some(compute) = compute
                     && compute.clock.is_some()
                 {
-                    _retired(compute.timing(cb));
+                    _retired(compute.timing(cb, &mut batch.previous_strip));
                 }
             }
             false

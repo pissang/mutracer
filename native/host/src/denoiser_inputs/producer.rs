@@ -388,7 +388,7 @@ impl FrameProducer {
         } else {
             vec![0; 52]
         };
-        let raster = Raster::new(gpu.info.backend, size, layout::continuation::EDGE as u32)
+        let raster = Raster::new(size, layout::continuation::EDGE as u32)
             .with_fragment(self.trace.pipeline.fragment());
         let mut tile_uniforms = Vec::new();
         // Both grids address the same raster. Share immutable uniforms whenever

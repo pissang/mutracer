@@ -34,8 +34,8 @@ impl Wake {
     }
     pub(crate) fn wait(&self, budget: std::time::Duration) {
         let state = self.state.lock().unwrap_or_else(|e| e.into_inner());
-        // Short flights keep the original fallback. Once a native CB exceeds
-        // two 16 ms batch budgets, let its completion handler wake this caller.
+        // Switch to callback-driven waits for long-running commands. This
+        // polling threshold is independent of the GPU scheduling target.
         // The bounded timeout still services loss, cancellation and deadlines.
         let budget = if state
             .submitted
@@ -64,6 +64,8 @@ pub(crate) struct Batch {
     buffers: Vec<(MetalBuffer, Option<Compute>)>,
     #[cfg(target_os = "macos")]
     paced: usize,
+    #[cfg(target_os = "macos")]
+    previous_strip: Option<(f64, f64)>,
     #[cfg(test)]
     pub(crate) injected_error: Option<String>,
     pub(crate) deadline: Option<std::time::Instant>,
@@ -73,9 +75,13 @@ pub(crate) struct Batch {
 impl Batch {
     #[cfg(all(test, target_os = "macos"))]
     pub(crate) fn compute_timings(&self) -> impl Iterator<Item = (Option<&str>, StripTiming)> {
-        self.buffers.iter().filter_map(|(buffer, compute)| {
+        let mut previous = None;
+        self.buffers.iter().filter_map(move |(buffer, compute)| {
             let compute = compute.as_ref()?;
-            Some((compute.label.as_deref(), compute.timing(buffer)))
+            Some((
+                compute.label.as_deref(),
+                compute.timing(buffer, &mut previous),
+            ))
         })
     }
 }
@@ -414,7 +420,7 @@ impl Batch {
         {
             return Err(crate::status::fail(
                 crate::Status::ContextFailed,
-                "Metal sampling flight exceeded its 30 second completion deadline",
+                "Sampling flight exceeded its 30 second completion deadline",
             ));
         }
         Ok(())

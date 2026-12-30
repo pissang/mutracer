@@ -47,18 +47,24 @@ pub(super) fn photon_step(photons: u32, max_photons: u32, width: u32) -> u32 {
 pub(crate) struct Raster {
     size: [u32; 2],
     edge: u32,
-    backend: wgpu::Backend,
     pub(crate) fragment: bool,
 }
 
 impl Raster {
-    pub(crate) fn new(backend: wgpu::Backend, size: [u32; 2], edge: u32) -> Self {
+    pub(crate) fn new(size: [u32; 2], edge: u32) -> Self {
         Self {
             size,
             edge,
-            backend,
             fragment: false,
         }
+    }
+
+    pub(crate) fn sampling_batch(
+        self,
+        hardware: bool,
+        trace: &[u8],
+    ) -> Option<crate::Mutex<super::State>> {
+        hardware.then(|| crate::Mutex::new(super::State::new(trace, self.fragment)))
     }
 
     pub(crate) fn ahead(self) -> usize {
@@ -102,10 +108,8 @@ impl Raster {
         }
         let step = if self.fragment {
             self.fragment_rows(height - start, rays)
-        } else if self.backend == wgpu::Backend::Metal {
-            self.aligned_rows(rays)
         } else {
-            height
+            self.aligned_rows(rays)
         };
         let rows = step.min(height - start);
         *y += rows;
@@ -143,15 +147,8 @@ impl Raster {
     }
 
     fn rows(self, sweep: Sweep, compact: bool) -> impl ExactSizeIterator<Item = (u32, Grid)> {
-        let Self {
-            size,
-            edge,
-            backend,
-            ..
-        } = self;
-        // Keep strip boundaries on whole workgroups. Every Metal workload
-        // honors its ray budget without silently collapsing to full frame.
-        let [width, height] = size;
+        let [width, height] = self.size;
+        let edge = self.edge;
         let rows = |pixels| self.aligned_rows(pixels);
         let beauty = rows(BEAUTY_RAYS);
         // Limit the number of encoders built before a single queue submit.
@@ -161,7 +158,7 @@ impl Raster {
             rows(pixels).max(minimum).min(beauty)
         };
         let step = match sweep {
-            _ if compact || backend != wgpu::Backend::Metal => height,
+            _ if compact => height,
             Sweep::Rays(pixels) if self.fragment => self.fragment_rows(height, pixels),
             Sweep::Beauty => beauty,
             Sweep::Rays(rays) => {
@@ -312,20 +309,14 @@ mod tests {
                     Sweep::Timed(80),
                 ] {
                     let full = Grid::full(size, edge);
-                    assert_eq!(
-                        Raster::new(wgpu::Backend::Vulkan, size, edge)
-                            .strips(sweep)
-                            .collect::<Vec<_>>(),
-                        [(0, full)]
-                    );
-                    let raster = Raster::new(wgpu::Backend::Metal, size, edge);
+                    let raster = Raster::new(size, edge);
                     let limit = raster
                         .strips(Sweep::Beauty)
                         .len()
                         .max(REPLAY_STRIPS as usize);
                     assert!(raster.strips(sweep).len() <= limit);
                     let mut next = 0;
-                    for (y, grid) in Raster::new(wgpu::Backend::Metal, size, edge).strips(sweep) {
+                    for (y, grid) in raster.strips(sweep) {
                         assert_eq!(y, next);
                         assert_eq!(grid.x, full.x);
                         assert!(grid.y > 0);
@@ -338,8 +329,30 @@ mod tests {
     }
 
     #[test]
+    fn streaming_and_prepared_sweeps_use_the_same_raster_offsets() {
+        for size in [[63, 17], [961, 541], [1920, 1081]] {
+            let raster = Raster::new(size, 8);
+            let sweep = Sweep::Rays(FINE_RAYS);
+            let mut y = 0;
+            for (row, grid) in raster.strips(sweep) {
+                let rays = grid.extent[0] * grid.extent[1];
+                assert_eq!(
+                    raster.next_strip(&mut y, FINE_RAYS),
+                    Some((row, grid, rays))
+                );
+            }
+            assert_eq!(y, size[1]);
+            assert_eq!(raster.next_strip(&mut y, FINE_RAYS), None);
+            assert_eq!(
+                raster.rows(sweep, true).collect::<Vec<_>>(),
+                [(0, Grid::full(size, 8))]
+            );
+        }
+    }
+
+    #[test]
     fn slow_caustic_samples_can_split_below_fine_granularity() {
-        let raster = Raster::new(wgpu::Backend::Metal, [956, 795], 8);
+        let raster = Raster::new([956, 795], 8);
         let initial = raster.strips(Sweep::Rays(FINE_RAYS)).len();
         let timed = raster.strips(Sweep::Timed(16)).len();
         let replay = raster.strips(Sweep::Rays(REPLAY_RAYS)).len();
@@ -356,8 +369,7 @@ mod tests {
     #[test]
     fn conservative_fine_sweep_bounds_medium_rasters_without_changing_beauty() {
         let counts = |size| {
-            [Sweep::Beauty, Sweep::Rays(FINE_RAYS)]
-                .map(|s| Raster::new(wgpu::Backend::Metal, size, 8).strips(s).count())
+            [Sweep::Beauty, Sweep::Rays(FINE_RAYS)].map(|s| Raster::new(size, 8).strips(s).count())
         };
         assert_eq!(counts([640, 360]), [1, 3]);
         assert_eq!(counts([1280, 720]), [4, 12]);
@@ -365,7 +377,7 @@ mod tests {
         assert_eq!(counts([3840, 2160]), [34, 34]);
         assert_eq!(counts([16384, 16384]), [1024, 1024]);
         assert_eq!(
-            Raster::new(wgpu::Backend::Metal, [1280, 720], 8)
+            Raster::new([1280, 720], 8)
                 .strips(Sweep::Beauty)
                 .map(|(y, _)| y)
                 .collect::<Vec<_>>(),
@@ -382,7 +394,7 @@ mod tests {
             (1920, 1080, 1048576, vec![544, 536]),
             (3840, 97, MIN_RAYS, vec![32, 32, 32, 1]),
         ] {
-            let raster = Raster::new(wgpu::Backend::Metal, [width, height], 8).with_fragment(true);
+            let raster = Raster::new([width, height], 8).with_fragment(true);
             let mut next = 0;
             let strips = raster.strips(Sweep::Rays(budget));
             assert_eq!(strips.len(), expected.len());
