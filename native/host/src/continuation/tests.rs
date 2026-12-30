@@ -288,7 +288,7 @@ fn make_renderer(
 fn fog_queue_accumulates_a_nonzero_prefix_and_reuses_scratch() {
     let _test = crate::abi_test_lock();
     let _entry = crate::entry_lock();
-    let gpu = GpuDevice::with_backend(1).unwrap();
+    let gpu = GpuDevice::with_fragment_request(1, false).unwrap();
     if gpu.info.backend != wgpu::Backend::Metal {
         return;
     }
@@ -300,7 +300,7 @@ fn fog_queue_accumulates_a_nonzero_prefix_and_reuses_scratch() {
 fn tracked_queue_preserves_camera_guides_and_scattering() {
     let _test = crate::abi_test_lock();
     let _entry = crate::entry_lock();
-    let gpu = GpuDevice::with_backend(1).unwrap();
+    let gpu = GpuDevice::with_fragment_request(1, false).unwrap();
     if gpu.info.backend != wgpu::Backend::Metal {
         return;
     }
@@ -326,7 +326,7 @@ fn tracked_fog() -> (Vec<u8>, usize) {
 fn surface_accumulates_a_nonzero_prefix_and_reuses_scratch() {
     let _test = crate::abi_test_lock();
     let _entry = crate::entry_lock();
-    let gpu = GpuDevice::with_backend(1).unwrap();
+    let gpu = GpuDevice::with_fragment_request(1, false).unwrap();
     if gpu.info.backend != wgpu::Backend::Metal {
         return;
     }
@@ -518,15 +518,27 @@ fn check_queue(gpu: &GpuDevice, target: &Target, layout: (usize, usize, usize)) 
     let size = q.paths.size() as usize;
     let capacity = (size - start) / stride;
     assert_eq!(size, start + capacity * stride);
-    assert_eq!(Some(size), allocation(&gpu.device.limits(), budget_mib()));
+    assert_eq!(capacity, TEST_SLOTS);
     assert_eq!(valid, attempted.min(capacity));
     eprintln!("queue bytes={size} capacity={capacity} attempts={attempted} valid={valid}");
     if q.mode == wire::COUNT {
         assert_eq!(head[5] as usize, valid);
     }
-    let args: Vec<u32> =
-        bytemuck::pod_collect_to_vec(&read(&q.dispatch().unwrap().args, wire::ARGS));
-    assert_eq!(args, [valid.div_ceil(wire::EDGE * wire::EDGE) as u32, 1, 1]);
+    let args: Vec<u32> = bytemuck::pod_collect_to_vec(&read(
+        &q.dispatch().unwrap().args,
+        argument_bytes(target.raster.fragment),
+    ));
+    if target.raster.fragment {
+        assert_eq!(head[1], wire::RESUME_WIDTH as u32);
+        let rows = valid.div_ceil(wire::RESUME_WIDTH) as u32;
+        let height = capacity.div_ceil(wire::RESUME_WIDTH) as u32;
+        assert_eq!(
+            args,
+            [6, u32::from(valid > 0), ((height << 16) | rows) * 6, 0]
+        );
+    } else {
+        assert_eq!(args, [valid.div_ceil(wire::EDGE * wire::EDGE) as u32, 1, 1]);
+    }
     let mut seen = vec![false; (target.width * target.height) as usize];
     let data = read(&q.paths, start + valid * stride);
     for slot in data[start..].chunks_exact(stride) {
@@ -540,13 +552,45 @@ fn check_queue(gpu: &GpuDevice, target: &Target, layout: (usize, usize, usize)) 
     (valid, attempted)
 }
 
-// Use a field large enough to overflow even the selected budget.
-fn overflow_size() -> [u32; 2] {
-    if budget_mib() == wire::DEFAULT_MIB {
-        [1281, 801]
-    } else {
-        [3201, 1921]
-    }
+// Each strip resets the counter. Inject a small queue so a single strip
+// really overflows, even on the conservative compute budget.
+const TEST_SLOTS: usize = 2049;
+
+fn bounded_target(
+    renderer: &GpuScene,
+    packet: scene::TargetPacket,
+    size: [u32; 2],
+    previous: Option<Target>,
+) -> Target {
+    let config = Config {
+        mode: packet.volume,
+        budget: budget_mib(),
+    };
+    let request = plan(
+        config,
+        renderer,
+        &Default::default(),
+        false,
+        previous.as_ref(),
+        size,
+        &[0; 128],
+    );
+    let packet = std::cell::RefCell::new(Some(packet));
+    let prepared = request
+        .try_packet(
+            |_| Ok(packet.borrow_mut().take().unwrap()),
+            |plan, mode| {
+                Ok(Queue::new(
+                    &plan.device,
+                    mode,
+                    wire::HEADER + TEST_SLOTS * wire::STRIDE,
+                    plan.controls.as_ref(),
+                    plan.fragment,
+                ))
+            },
+        )
+        .unwrap();
+    renderer.target(prepared, size, previous).unwrap()
 }
 
 #[test]
@@ -554,16 +598,21 @@ fn overflow_size() -> [u32; 2] {
 fn overflow_and_sparse_tail_finish_each_pixel_once() {
     let _test = crate::abi_test_lock();
     let _entry = crate::entry_lock();
-    let gpu = GpuDevice::with_backend(1).unwrap();
+    for fragment in [false, true] {
+        check_fog_overflow(fragment);
+    }
+}
+fn check_fog_overflow(fragment: bool) {
+    let gpu = GpuDevice::with_fragment_request(1, fragment).unwrap();
     if gpu.info.backend != wgpu::Backend::Metal {
         return;
     }
     let (renderer, retained, camera) = make_renderer(&gpu, fog(&[1.0]));
     let packet = |size, mode| target(&retained, &camera, size, mode, 0);
-    let size = overflow_size();
+    let size = [257, 153];
     let dense = packet(size, wire::COUNT);
     let layout = queue_layout(dense.shader.as_ref().unwrap());
-    let mut queued = make_target(&renderer, dense, size, None).unwrap();
+    let mut queued = bounded_target(&renderer, dense, size, None);
     renderer.add_samples(&mut queued, 1).unwrap();
     let (count, attempted) = check_queue(&gpu, &queued, layout);
     assert!(attempted > count, "dense fog must saturate the queue");
@@ -589,7 +638,7 @@ fn overflow_and_sparse_tail_finish_each_pixel_once() {
         }
     }
     let size = [9, 5];
-    let mut sparse = make_target(&renderer, packet(size, wire::COUNT), size, Some(queued)).unwrap();
+    let mut sparse = bounded_target(&renderer, packet(size, wire::COUNT), size, Some(queued));
     let tiles = [0, 3, 2, 1, 1, 0];
     renderer.set_sample_tiles(&mut sparse, &tiles, 4).unwrap();
     renderer.add_samples(&mut sparse, 3).unwrap();
@@ -661,18 +710,23 @@ fn compare_surface(kind: usize, actual: &[u8], reference: &[u8], samples: u32) {
 fn surface_overflow_resizes_and_disables_cleanly() {
     let _test = crate::abi_test_lock();
     let _entry = crate::entry_lock();
-    let gpu = GpuDevice::with_backend(1).unwrap();
+    for fragment in [false, true] {
+        check_surface_overflow(fragment);
+    }
+}
+fn check_surface_overflow(fragment: bool) {
+    let gpu = GpuDevice::with_fragment_request(1, fragment).unwrap();
     if gpu.info.backend != wgpu::Backend::Metal {
         return;
     }
     let (renderer, retained, camera) = make_renderer(&gpu, room());
     let mut previous = None;
-    let dense = overflow_size();
-    for (size, spp) in [(dense, 1), ([73, 39], 8)] {
+    let dense = [257, 153];
+    for (size, spp) in [(dense, 1), ([33, 29], 8)] {
         let packet = |mode| target(&retained, &camera, size, mode, 0);
         let x = packet(wire::SURFACE);
         let layout = queue_layout(x.shader.as_ref().unwrap());
-        let mut queued = make_target(&renderer, x, size, previous.take()).unwrap();
+        let mut queued = bounded_target(&renderer, x, size, previous.take());
         let mut control = make_target(&renderer, packet(0), size, None).unwrap();
         assert!(control.continuation.is_none());
         renderer.add_samples(&mut queued, spp).unwrap();
@@ -731,4 +785,57 @@ fn budget_uses_the_tightest_binding_buffer_or_dispatch_limit() {
     assert_eq!(allocation(&limits, 512), Some(wire::BYTES));
     limits.max_storage_buffer_binding_size -= 1;
     assert_eq!(allocation(&limits, 512), None);
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+#[ignore = "requires a Metal ray query device"]
+fn metal_indirect_resume_matches_compute_on_odd_and_even_rasters() {
+    let _test = crate::abi_test_lock();
+    let _entry = crate::entry_lock();
+    let compute = GpuDevice::with_fragment_request(1, false).unwrap();
+    let raster = GpuDevice::with_fragment_request(1, true).unwrap();
+    for (input, mode) in [
+        (room(), wire::SURFACE),
+        (fog(&[0.3]), wire::COUNT),
+        (tracked_fog(), wire::COUNT),
+    ] {
+        let run = |gpu: &GpuDevice, fragment: bool| {
+            let (renderer, retained, camera) = make_renderer(gpu, input.clone());
+            let mut previous = None;
+            let mut images = vec![];
+            for size in [[256, 128], [257, 131], [65, 37], [769, 701]] {
+                let packet = target(&retained, &camera, size, mode, 0);
+                let mut t = make_target(&renderer, packet, size, previous.take()).unwrap();
+                assert_eq!(t.raster.fragment, fragment);
+                renderer.add_samples(&mut t, 1).unwrap();
+                renderer.add_samples(&mut t, 3).unwrap();
+                let queue = t.continuation.as_ref().unwrap();
+                let head: Vec<u32> = bytemuck::pod_collect_to_vec(
+                    &gpu.queue
+                        .read_buffer(&gpu.device, queue.paths.slice(..24))
+                        .unwrap(),
+                );
+                assert!(head[0] > 0);
+                if mode == wire::COUNT {
+                    assert_eq!(head[0], head[5]);
+                }
+                for kind in 0..4 {
+                    images.push(
+                        gpu.queue
+                            .read_buffer(&gpu.device, t.output(kind).unwrap().slice(..))
+                            .unwrap(),
+                    );
+                }
+                previous = Some(t);
+            }
+            images
+        };
+        let expected = run(&compute, false);
+        for (i, (a, b)) in run(&raster, true).iter().zip(expected).enumerate() {
+            assert_eq!(a.len(), b.len());
+            let mismatch = a.iter().zip(&b).position(|(x, y)| x != y);
+            assert_eq!(mismatch, None, "mode {mode}, plane {i}");
+        }
+    }
 }

@@ -45,7 +45,8 @@ export function causticLightCompute(
   analyticLightStorage = false,
   materialHooks: MaterialShaderHooks = {},
   emissiveInstanceIndices = false,
-  samplingEntry?: string
+  samplingEntry?: string,
+  cameraOutput: 'atomic' | 'record' = 'atomic'
 ) {
   const hasVolumes = !!constants.HAS_VOLUMES;
   const frames = !!constants.USE_ANISOTROPY_DIRECTIONS || !!constants.USE_COAT_NORMAL_FRAMES,
@@ -305,9 +306,11 @@ ${
   let value=flux*transmittance*response*causticAdjoint(-incoming.d,direction,normal,si.faceNormal)*importance/f32(caustic.photonCount);
   let pixel=vec2u(film*rtUniform.outputSize);
   let index=(pixel.x+pixel.y*u32(rtUniform.outputSize.x))*3u;
-  causticAtomicAdd(index,value.x);
+${cameraOutput === 'record'
+    ? '  mtLightRecord = vec4u(index,bitcast<vec3u>(value));'
+    : `  causticAtomicAdd(index,value.x);
   causticAtomicAdd(index+1u,value.y);
-  causticAtomicAdd(index+2u,value.z);
+  causticAtomicAdd(index+2u,value.z);`}
 }
 `
     : ''

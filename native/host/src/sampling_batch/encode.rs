@@ -48,31 +48,46 @@ impl SamplePass<'_> {
         let mut aov_merged = false;
         for (i, (_, grid)) in strips.enumerate() {
             let last = i + 1 == n;
-            let timestamp_writes = self
-                .timer
-                .and_then(|(t, pair)| t.segment(pair, i == 0, last));
-            let mut pass = commands
-                .encoder
-                .begin_compute_pass(&wgpu::ComputePassDescriptor {
-                    label: Some(if batched {
-                        "MuTracer batched path trace"
-                    } else {
-                        "MuTracer path trace"
-                    }),
-                    timestamp_writes,
-                });
+            let label = if batched {
+                "MuTracer batched path trace"
+            } else {
+                "MuTracer path trace"
+            };
             let strip_frames = &self.frames[i * count..(i + 1) * count];
-            self.trace.encode(&mut pass, grid, strip_frames);
-            if n == 1 {
-                aov_merged = ScheduledAov::try_encode_in_pass(
-                    self.inline_aov,
-                    &mut pass,
-                    self.timer.is_none(),
-                );
-                drop(pass);
-                return aov_merged;
+            if let crate::RayPipeline::Fragment(pipeline) = self.trace.pipeline {
+                // Separate passes order storage accumulation between samples.
+                for (j, frame) in strip_frames.iter().enumerate() {
+                    let writes = self.timer.and_then(|(t, pair)| {
+                        t.segment(pair, i == 0 && j == 0, last && j + 1 == count)
+                    });
+                    pipeline.trace(
+                        &mut commands.encoder,
+                        self.trace.groups(frame),
+                        grid.extent,
+                        label,
+                        writes,
+                        self.trace.queue,
+                    );
+                }
+            } else {
+                let timestamp_writes = self
+                    .timer
+                    .and_then(|(t, pair)| t.segment(pair, i == 0, last));
+                let mut pass = commands
+                    .encoder
+                    .begin_compute_pass(&wgpu::ComputePassDescriptor {
+                        label: Some(label),
+                        timestamp_writes,
+                    });
+                self.trace.encode(&mut pass, grid, strip_frames);
+                if n == 1 {
+                    return ScheduledAov::try_encode_in_pass(
+                        self.inline_aov,
+                        &mut pass,
+                        self.timer.is_none(),
+                    );
+                }
             }
-            drop(pass);
             // When beauty is split into strips, tile merged AOV onto the same
             // strip grid in its own bounded command buffer so neither pass can
             // exceed the Metal per-command-buffer ray budget.

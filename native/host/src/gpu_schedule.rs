@@ -9,6 +9,7 @@ use std::sync::{
 /// Maximum rays or photons in one Metal dispatch once measurements prove the
 /// scene fast. Multiple of the 64-lane emission workgroup and 8x8 raster tile.
 pub(crate) const BEAUTY_RAYS: u32 = 256 * 1024;
+pub(crate) const FRAGMENT_MIN: u32 = 256 * 1024;
 /// Conservative cold-start ray/photon cap used before reliable GPU timing
 /// exists for a scene and workload class.
 pub(crate) const FINE_RAYS: u32 = 80 * 1024;
@@ -240,6 +241,33 @@ impl Governor {
         recovering: bool,
     ) -> sampling_batch::dispatch::Sweep {
         sampling_batch::dispatch::Sweep::Rays(self.ray_budget(kind, scene_id, recovering))
+    }
+
+    // Start with enough work for a full 540p raster. Expensive passes can
+    // back off below the cold budget without changing the recovery floor.
+    pub(crate) fn fragment_budget(
+        &self,
+        kind: WorkloadKind,
+        scene_id: u64,
+        recovering: bool,
+    ) -> u32 {
+        let profile = self.profile_copy(kind, scene_id);
+        if recovering || profile.hangs > 0 {
+            return MIN_RAYS;
+        }
+        const COLD: u32 = 512 * 1024;
+        const MAX: u32 = 2 * COLD;
+        const TARGET_MS: f64 = 44.;
+        let cold = if kind == WorkloadKind::SurfaceAov {
+            MAX
+        } else {
+            COLD
+        };
+        profile.ms_per_mray.map_or(cold, |ms| {
+            let pixels = (TARGET_MS * 1e6 / ms) as u32;
+            // Quantize to keep prepared batches reusable under timing noise.
+            pixels.clamp(FRAGMENT_MIN, MAX).next_multiple_of(COLD / 4)
+        })
     }
 
     pub(crate) fn temporal_budget(

@@ -6,6 +6,7 @@ use crate::{GpuScene, Target, continuation, layout};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) struct Grid {
+    pub(crate) extent: [u32; 2],
     x: u32,
     y: u32,
 }
@@ -14,8 +15,9 @@ impl Grid {
     pub(crate) fn dispatch(self, pass: &mut wgpu::ComputePass<'_>) {
         pass.dispatch_workgroups(self.x, self.y, 1);
     }
-    fn full(size: [u32; 2], edge: u32) -> Self {
+    pub(crate) fn full(size: [u32; 2], edge: u32) -> Self {
         Self {
+            extent: size,
             x: size[0].div_ceil(edge),
             y: size[1].div_ceil(edge),
         }
@@ -46,6 +48,7 @@ pub(crate) struct Raster {
     size: [u32; 2],
     edge: u32,
     backend: wgpu::Backend,
+    pub(crate) fragment: bool,
 }
 
 impl Raster {
@@ -54,6 +57,34 @@ impl Raster {
             size,
             edge,
             backend,
+            fragment: false,
+        }
+    }
+
+    pub(crate) fn ahead(self) -> usize {
+        if self.fragment {
+            1
+        } else {
+            crate::gpu_schedule::STRIPS_AHEAD
+        }
+    }
+
+    pub(crate) fn with_fragment(mut self, fragment: bool) -> Self {
+        self.fragment = fragment;
+        self
+    }
+
+    pub(crate) fn sweep(
+        self,
+        gpu: &crate::GpuDevice,
+        kind: crate::gpu_schedule::WorkloadKind,
+        scene: u64,
+        recovering: bool,
+    ) -> Sweep {
+        if self.fragment {
+            Sweep::Rays(gpu.schedule.fragment_budget(kind, scene, recovering))
+        } else {
+            gpu.schedule.sweep(kind, scene, recovering)
         }
     }
 
@@ -69,7 +100,9 @@ impl Raster {
         if start >= height {
             return None;
         }
-        let step = if self.backend == wgpu::Backend::Metal {
+        let step = if self.fragment {
+            self.fragment_rows(height - start, rays)
+        } else if self.backend == wgpu::Backend::Metal {
             self.aligned_rows(rays)
         } else {
             height
@@ -81,6 +114,17 @@ impl Raster {
             Grid::full([width, rows], self.edge),
             width.saturating_mul(rows),
         ))
+    }
+
+    // Round the soft budget to the nearest tile row, then distribute
+    // whole tile rows as evenly as possible. Replanning the remaining
+    // height gives the same partition unless the budget changes mid-sweep.
+    fn fragment_rows(self, height: u32, pixels: u32) -> u32 {
+        use crate::fragment_hwrt::TILE;
+        let tiles = height.div_ceil(TILE);
+        let limit = (pixels / self.size[0].max(1)).saturating_add(TILE / 2) / TILE;
+        let strips = tiles.div_ceil(limit.max(1));
+        tiles.div_ceil(strips) * TILE
     }
 
     fn aligned_rows(self, pixels: u32) -> u32 {
@@ -103,6 +147,7 @@ impl Raster {
             size,
             edge,
             backend,
+            ..
         } = self;
         // Keep strip boundaries on whole workgroups. Every Metal workload
         // honors its ray budget without silently collapsing to full frame.
@@ -117,6 +162,7 @@ impl Raster {
         };
         let step = match sweep {
             _ if compact || backend != wgpu::Backend::Metal => height,
+            Sweep::Rays(pixels) if self.fragment => self.fragment_rows(height, pixels),
             Sweep::Beauty => beauty,
             Sweep::Rays(rays) => {
                 let rays = rays.clamp(MIN_RAYS, BEAUTY_RAYS);
@@ -134,9 +180,23 @@ impl Raster {
                 balanced.clamp(bounded(MIN_RAYS, REPLAY_STRIPS), beauty)
             }
         };
-        (0..height)
-            .step_by(step as usize)
-            .map(move |y| (y, Grid::full([width, (height - y).min(step)], edge)))
+        let mut y = 0;
+        (0..height.div_ceil(step)).map(move |_| {
+            let start = y;
+            let rows = match sweep {
+                Sweep::Rays(pixels) if self.fragment && !compact => {
+                    self.fragment_rows(height - y, pixels)
+                }
+                _ => step,
+            };
+            y += rows.min(height - y);
+            let mut grid = Grid::full([width, y - start], edge);
+            // Compact lists index every lane, including workgroup padding.
+            if compact && self.fragment {
+                grid.extent = [grid.x * edge, grid.y * edge];
+            }
+            (start, grid)
+        })
     }
 }
 
@@ -155,7 +215,7 @@ pub(crate) fn set_strip_y(trace: &mut [u8], y: u32) {
 
 #[derive(Clone, Copy)]
 pub(crate) struct Trace<'a> {
-    pub pipeline: &'a wgpu::ComputePipeline,
+    pub pipeline: &'a crate::RayPipeline,
     pub scene: &'a wgpu::BindGroup,
     pub textures: &'a wgpu::BindGroup,
     pub output: &'a wgpu::BindGroup,
@@ -177,8 +237,15 @@ impl<'a> Trace<'a> {
         }
     }
 
+    pub fn groups(&self, frame: &'a wgpu::BindGroup) -> [&'a wgpu::BindGroup; 4] {
+        [self.scene, self.textures, frame, self.output]
+    }
+
     fn bind(&self, pass: &mut wgpu::ComputePass<'_>) {
-        pass.set_pipeline(self.pipeline);
+        let crate::RayPipeline::Compute(pipeline) = self.pipeline else {
+            unreachable!()
+        };
+        pass.set_pipeline(pipeline);
         pass.set_bind_group(layout::group::SCENE as u32, self.scene, &[]);
         pass.set_bind_group(layout::group::TEXTURES as u32, self.textures, &[]);
         pass.set_bind_group(layout::group::OUTPUT as u32, self.output, &[]);
@@ -304,5 +371,28 @@ mod tests {
                 .collect::<Vec<_>>(),
             [0, 200, 400, 600]
         );
+    }
+
+    #[test]
+    fn fragment_strips_align_to_tiles_and_clip_only_the_tail() {
+        for (width, height, budget, expected) in [
+            (961, 541, 524288, vec![541]),
+            (960, 540, 262144, vec![288, 252]),
+            (1920, 1080, 524288, vec![288, 288, 256, 248]),
+            (1920, 1080, 1048576, vec![544, 536]),
+            (3840, 97, MIN_RAYS, vec![32, 32, 32, 1]),
+        ] {
+            let raster = Raster::new(wgpu::Backend::Metal, [width, height], 8).with_fragment(true);
+            let mut next = 0;
+            let strips = raster.strips(Sweep::Rays(budget));
+            assert_eq!(strips.len(), expected.len());
+            for ((y, grid), rows) in strips.zip(expected) {
+                assert_eq!(y, next);
+                assert_eq!(grid.extent, [width, rows]);
+                let (_, streamed, _) = raster.next_strip(&mut next, budget).unwrap();
+                assert_eq!(streamed, grid);
+            }
+            assert_eq!(next, height);
+        }
     }
 }

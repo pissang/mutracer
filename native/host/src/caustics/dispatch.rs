@@ -35,25 +35,42 @@ fn emit(
         if index != 0 {
             commands.split();
         }
-        let mut pass = commands
-            .encoder
-            .begin_compute_pass(&wgpu::ComputePassDescriptor {
-                label: Some(EMISSION_LABEL),
-                timestamp_writes: timer
-                    .and_then(|t| t.segment(pair, index == 0, index + 1 == chunks)),
-                ..Default::default()
-            });
-        pass.set_pipeline(&emission.pipeline);
-        pass.set_bind_group(0, groups[0], &[]);
-        pass.set_bind_group(1, groups[1], &[]);
+        let writes = timer.and_then(|t| t.segment(pair, index == 0, index + 1 == chunks));
         let frame = if index == 0 {
             groups[2]
         } else {
             &frames.offsets[index as usize - 1]
         };
-        pass.set_bind_group(2, frame, &[]);
-        pass.set_bind_group(3, &emission.group, &[]);
         let count = (emission.count - index * frames.step).min(frames.step);
+        let pipeline = match &emission.pipeline {
+            RayPipeline::Fragment(pipeline) => {
+                // Non-final chunks end on a whole row. mtSample bounds the
+                // last row against the total photon count after the X offset.
+                let width = fragment_hwrt::PHOTON_WIDTH;
+                pipeline.draw(
+                    &mut commands.encoder,
+                    [groups[0], groups[1], frame, &emission.group],
+                    [width, count.div_ceil(width)],
+                    EMISSION_LABEL,
+                    writes,
+                );
+                continue;
+            }
+            RayPipeline::Compute(pipeline) => pipeline,
+        };
+        let mut pass = commands
+            .encoder
+            .begin_compute_pass(&wgpu::ComputePassDescriptor {
+                label: Some(EMISSION_LABEL),
+                timestamp_writes: writes,
+            });
+        pass.set_pipeline(pipeline);
+        for (i, group) in [groups[0], groups[1], frame, &emission.group]
+            .into_iter()
+            .enumerate()
+        {
+            pass.set_bind_group(i as u32, group, &[]);
+        }
         let groups = count.div_ceil(frames.workgroup_size);
         pass.dispatch_workgroups(groups.min(65535), groups.div_ceil(65535), 1);
     }
@@ -202,6 +219,17 @@ impl State {
             timer,
             pair,
         );
+        if let Some(scatter) = &light.scatter {
+            let mut pass = commands
+                .encoder
+                .begin_compute_pass(&wgpu::ComputePassDescriptor {
+                    label: Some("MuTracer path trace caustic scatter"),
+                    ..Default::default()
+                });
+            pass.set_pipeline(&scatter.pipeline);
+            pass.set_bind_group(0, &scatter.group, &[]);
+            pass.dispatch_workgroups(scatter.workgroups, 1, 1);
+        }
         for (i, (pipeline, group)) in [
             (&light.resolve, &light.resolve_group),
             (&light.compose, &light.compose_group),

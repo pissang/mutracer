@@ -1,7 +1,9 @@
 mod dispatch;
+mod scatter;
 use super::*;
 use crate::pipeline_cache::{CausticPipeline, caustic_pipeline as pipeline};
 pub(crate) use dispatch::{EMISSION_LABEL, EmissionFrames};
+use scatter::Scatter;
 #[derive(serde::Deserialize, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct Metadata {
@@ -36,12 +38,14 @@ pub(super) fn emission_batch(sample: f32, sequence_offset: u32) -> u32 {
 }
 
 struct Emission {
-    pipeline: wgpu::ComputePipeline,
+    pipeline: RayPipeline,
     group: wgpu::BindGroup,
     uniform: wgpu::Buffer,
     count: u32,
 }
+pub(crate) const LIGHT_RECORDS: &str = "mtLightRecords";
 struct Light {
+    scatter: Option<Scatter>,
     emit: Emission,
     splats: wgpu::Buffer,
     accumulation: wgpu::Buffer,
@@ -244,11 +248,18 @@ fn emitter(
     }
     if probe.is_some() {
         layout_entries.extend(probe::layout_entries());
+        if gpu.fragment_target.is_some() {
+            for entry in &mut layout_entries {
+                entry.visibility |= wgpu::ShaderStages::FRAGMENT;
+            }
+        }
     }
     let CausticPipeline { pipeline, layout } = pipeline(
         gpu,
         source,
-        if probe.is_some() {
+        if probe.is_some() && storage.is_some() && gpu.fragment_target.is_some() {
+            LIGHT_RECORDS
+        } else if probe.is_some() {
             probe::ENTRY
         } else {
             "main"
@@ -498,7 +509,10 @@ impl State {
                 .layout
                 .clone()
                 .expect("explicit photon grid layout");
-            let pipelines = compiled.into_iter().map(|c| c.pipeline).collect();
+            let pipelines = compiled
+                .into_iter()
+                .map(|c| c.pipeline.into_compute())
+                .collect();
             let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some("Photon grid"),
                 layout: &layout,
@@ -650,14 +664,16 @@ impl State {
                 None,
                 "Caustic resolve",
             )
-            .pipeline;
+            .pipeline
+            .into_compute();
             let resolve_group = buffer_group(
                 device,
                 &resolve.get_bind_group_layout(0),
                 &[&splats, &accumulation],
             );
-            let compose =
-                pipeline(gpu, &m.compose_shader, "main", &[], None, "Caustic compose").pipeline;
+            let compose = pipeline(gpu, &m.compose_shader, "main", &[], None, "Caustic compose")
+                .pipeline
+                .into_compute();
             let compose_group = buffer_group(
                 device,
                 &compose.get_bind_group_layout(0),
@@ -668,18 +684,21 @@ impl State {
                     &target_buffers[&layout::resource::COLOR],
                 ],
             );
+            let count = m.light_photons.min(4_194_240);
+            let scatter = Scatter::new(gpu, &m, &splats, count, probe.is_some())?;
             Some(Light {
                 emit: emitter(
                     gpu,
                     &m.light_shader,
                     layouts,
                     &distribution,
-                    Some(&splats),
+                    Some(scatter.as_ref().map_or(&splats, |s| &s.records)),
                     None,
                     None,
-                    m.light_photons.min(4_194_240),
+                    count,
                     probe,
                 ),
+                scatter,
                 splats,
                 accumulation,
                 resolve,

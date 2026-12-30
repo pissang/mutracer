@@ -111,6 +111,11 @@ impl State {
     }
     pub(super) fn sweep(&self, gpu: &GpuDevice, target: &Target) -> dispatch::Sweep {
         let kind = target.workload_kind();
+        if target.raster.fragment {
+            return target
+                .raster
+                .sweep(gpu, kind, target.scene_id, target.recovering());
+        }
         let governed = gpu
             .schedule
             .ray_budget(kind, target.scene_id, target.recovering());
@@ -288,9 +293,9 @@ pub(super) fn completed(
     if samples > 0 {
         let pixels = u64::from(target.width) * u64::from(target.height);
         let kind = target.workload_kind();
-        let sweep = gpu
-            .schedule
-            .sweep(kind, target.scene_id, target.recovering());
+        let sweep = target
+            .raster
+            .sweep(gpu, kind, target.scene_id, target.recovering());
         let strips = target.sample_strips(sweep).len();
         let strip_rays = u64::from(target.raster.max_strip_rays(sweep));
         let (_, peak_trace_ms) = batch.sampling_peak_gpu_ms();
@@ -593,7 +598,7 @@ impl Prepared {
         target: &Target,
     ) -> (native_completion::Batch, Option<profiling::GpuTimer>) {
         let begun = std::time::Instant::now();
-        let completion = native_completion::Recording::new();
+        let completion = native_completion::Recording::sampling(target.raster.fragment);
         let mut state = target.sampling_batch.as_ref().unwrap().lock().unwrap();
         let State {
             bindings, standby, ..
@@ -736,7 +741,7 @@ impl GpuScene {
             *bindings = Some(Bindings::new(self, target, capacity, false));
         }
         let bindings = bindings.as_mut().unwrap();
-        let completion = native_completion::Recording::new();
+        let completion = native_completion::Recording::sampling(target.raster.fragment);
         // Preserve the original uniform's post-flight metadata for AOV/producer
         // passes. Sampling itself reads the immutable per-dispatch ranges below.
         let mut uploads = Uploads::new(&self.gpu, target);

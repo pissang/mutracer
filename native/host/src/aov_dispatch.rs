@@ -1,6 +1,6 @@
 //! Unified strip-tiled AOV dispatch, completion verification, and recovery.
 use super::{Output, Query, counters};
-use crate::gpu_schedule::{STRIPS_AHEAD, WorkloadKind, submit_paced_strips};
+use crate::gpu_schedule::{WorkloadKind, submit_paced_strips};
 use crate::sampling_batch::dispatch::{Grid, Raster, STRIP_Y};
 use crate::{GpuDevice, Result, layout, native_completion};
 use wgpu::util::DeviceExt;
@@ -109,7 +109,7 @@ struct DispatchReport {
 fn encode_pass(
     gpu: &GpuDevice,
     query: &Query,
-    pipeline: &wgpu::ComputePipeline,
+    pipeline: &crate::RayPipeline,
     outputs: &wgpu::BindGroup,
     strips: &[(u32, Grid)],
     tile_frames: Option<&TileFrames>,
@@ -129,19 +129,13 @@ fn encode_pass(
         } else {
             &tile_frames.expect("AOV tile frames").groups[index - 1]
         };
-        {
-            let mut pass = crate::profiling::viewer::named_pass(
-                encoder,
-                crate::profiling::viewer::Stage::Auxiliary,
-                Some("MuTracer AOV trace"),
-            );
-            pass.set_pipeline(pipeline);
-            pass.set_bind_group(0, &query.groups[0], &[]);
-            pass.set_bind_group(1, &query.groups[1], &[]);
-            pass.set_bind_group(2, frame_group, &[]);
-            pass.set_bind_group(3, outputs, &[]);
-            grid.dispatch(&mut pass);
-        }
+        pipeline.encode(
+            encoder,
+            [&query.groups[0], &query.groups[1], frame_group, outputs],
+            grid,
+            crate::profiling::viewer::Stage::Auxiliary,
+            "MuTracer AOV trace",
+        );
         if let Some(encoder) = local_encoder {
             commands.push(encoder.finish());
         }
@@ -209,9 +203,8 @@ impl Output {
         result.map(|_| ())
     }
 
-    /// Populate tile uniforms in their own verified recording (so setup copies
-    /// cannot become InnocentVictims in the compute recording), then submit
-    /// pure-compute strip command buffers into the caller's active recording.
+    /// Verify tile uploads separately so a trace failure cannot discard
+    /// them as InnocentVictims and invalidate the replay.
     fn dispatch(
         &mut self,
         query: &Query,
@@ -222,11 +215,13 @@ impl Output {
         self.gpu.loss.check()?;
         let center_only = mask & 31 == 0 || mask & (1 << 31) != 0;
         let single_sample = center_only || samples <= self.samples + 1;
-        let raster = Raster::new(self.gpu.info.backend, self.size, 8);
-        let sweep = self
-            .gpu
-            .schedule
-            .sweep(WorkloadKind::SurfaceAov, query.scene_id, recovering);
+        let raster = Raster::new(self.gpu.info.backend, self.size, 8).with_fragment(query.fragment);
+        let sweep = raster.sweep(
+            &self.gpu,
+            WorkloadKind::SurfaceAov,
+            query.scene_id,
+            recovering,
+        );
         let strips: Vec<(u32, Grid)> = raster.strips(sweep).collect();
         let strip_rays = raster.max_strip_rays(sweep);
         let tiled = strips.len() > 1;
@@ -314,7 +309,7 @@ impl Output {
         }
         self.mask = mask;
         if !commands.is_empty() {
-            submit_paced_strips(&gpu, commands, STRIPS_AHEAD);
+            submit_paced_strips(&gpu, commands, raster.ahead());
             counters::record_aov_submit();
         }
         Ok(DispatchReport {

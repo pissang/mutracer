@@ -343,7 +343,7 @@ fn interrupted_strip_preserves_the_last_complete_sample_when_moving() {
     engine.set_camera(Some(camera)).unwrap();
     engine.update().unwrap();
     let gpu = &engine.inner.gpu;
-    let render = Render::new(&engine, RenderSettings::fixed(724, 743)).unwrap();
+    let render = Render::new(&engine, RenderSettings::fixed(1152, 961)).unwrap();
     render.converge(ConvergeOptions::new(27)).unwrap();
     let handle = render.test_context_id().unwrap();
     let images = || [0, 1, 2].map(|kind| context::read_pixels(handle, kind).unwrap());
@@ -411,11 +411,17 @@ fn camera_update_retires_an_interrupted_view_without_replaying_it() {
     engine.set_camera(Some(camera)).unwrap();
     engine.update().unwrap();
     let gpu = &engine.inner.gpu;
-    let render = Render::new(&engine, RenderSettings::fixed(724, 743)).unwrap();
+    let render = Render::new(&engine, RenderSettings::fixed(1152, 961)).unwrap();
     render.converge(ConvergeOptions::new(1)).unwrap();
     let hook = &gpu.completion_test;
     let previous = hook.lock().unwrap().submissions;
-    hook.lock().unwrap().hangs.push_back("second trace");
+    // A Fragment preview admits only one strip before the next poll.
+    let fault = if gpu.fragment_target.is_some() {
+        "sampling"
+    } else {
+        "second trace"
+    };
+    hook.lock().unwrap().hangs.push_back(fault);
     render.refine().unwrap();
     assert!(hook.lock().unwrap().hangs.is_empty());
     camera.world_matrix[12] += 0.25;
@@ -512,7 +518,7 @@ fn reported_hang_rearms_recovery_only_once_after_verified_progress() {
 #[test]
 #[ignore = "requires real Metal ray queries"]
 fn metal_raster_strips_preserve_caustics_and_replay_as_one_sample() {
-    caustic_replay([724, 743], [4096; 2], "second trace");
+    caustic_replay([1152, 961], [4096; 2], "second trace");
 }
 
 #[cfg(target_os = "macos")]
@@ -521,7 +527,7 @@ fn metal_raster_strips_preserve_caustics_and_replay_as_one_sample() {
 fn metal_photon_chunks_preserve_sequence_and_replay_without_double_credit() {
     // A small raster cannot split the camera pass. Both emission counts
     // straddle workgroup boundaries and use different tail lengths.
-    caustic_replay([64, 48], [262177, 350003], "second emission");
+    caustic_replay([64, 48], [1048609, 1100003], "second emission");
 }
 
 #[cfg(target_os = "macos")]
@@ -601,7 +607,7 @@ fn interrupted_caustic_gather_discards_unsubmitted_strips() {
         RenderSettings {
             size: RenderSize::Fixed {
                 width: 1024,
-                height: 960,
+                height: 1120,
             },
             max_samples: 2,
             caustics: CausticSettings {
@@ -674,7 +680,7 @@ fn metal_aov_strips_match_merged_and_recover_from_hang() {
     let gpu = &engine.inner.gpu;
     let offset = crate::layout::header::CAMERA_OFFSET * 4;
     let start = u32::from_le_bytes(scene[offset..offset + 4].try_into().unwrap()) as usize * 4;
-    // 640x360 exceeds FINE_RAYS (80k) and splits into 3 strips on cold start.
+    // The same small AOV needs several cold compute strips or one render pass.
     let render = Render::new(
         &engine,
         RenderSettings {
@@ -701,16 +707,15 @@ fn metal_aov_strips_match_merged_and_recover_from_hang() {
         reflections: false,
     };
     let mut output = Output::new(&query, 1, &words, None, layout).unwrap();
-    let cold_sweep = gpu
-        .schedule
-        .sweep(WorkloadKind::SurfaceAov, query.scene_id, false);
-    let cold_strips = crate::sampling_batch::dispatch::Raster::new(gpu.info.backend, size, 8)
-        .strips(cold_sweep)
-        .len();
-    assert!(
-        cold_strips >= 3,
-        "expected conservative tiled strips on Metal cold start, got {cold_strips}"
-    );
+    let raster = crate::sampling_batch::dispatch::Raster::new(gpu.info.backend, size, 8)
+        .with_fragment(gpu.fragment_target.is_some());
+    let sweep = || raster.sweep(gpu, WorkloadKind::SurfaceAov, query.scene_id, false);
+    let cold_strips = raster.strips(sweep()).len();
+    if raster.fragment {
+        assert_eq!(cold_strips, 1);
+    } else {
+        assert!(cold_strips >= 3);
+    }
     output.render(&query, 1, 1 | 2 | 4 | 8 | 16).unwrap();
     let baseline_center = output.read_center_records().unwrap();
     // Merged AOV during converge must produce identical center records.
@@ -737,11 +742,14 @@ fn metal_aov_strips_match_merged_and_recover_from_hang() {
     let mut recovered = Output::new(&query, 2, &words, None, layout).unwrap();
     recovered.render(&query, 1, 1 | 2 | 4 | 8 | 16).unwrap();
     assert!(gpu.completion_test.lock().unwrap().hangs.is_empty());
-    assert!(
-        gpu.schedule
-            .ray_budget(WorkloadKind::SurfaceAov, query.scene_id, false)
-            <= REPLAY_RAYS
-    );
+    if raster.fragment {
+        assert_eq!(
+            raster.max_strip_rays(sweep()),
+            size[0] * crate::fragment_hwrt::TILE
+        );
+    } else {
+        assert!(raster.max_strip_rays(sweep()) <= REPLAY_RAYS);
+    }
     assert_eq!(recovered.read_center_records().unwrap(), baseline_center);
 
     // Second AOV fault must fail cleanly as ContextFailed without infinite retry.

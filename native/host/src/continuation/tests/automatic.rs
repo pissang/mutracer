@@ -54,7 +54,7 @@ fn generic_requests_use_the_right_integrator_and_preserve_the_frame() {
 fn automatic_survey_selects_reuses_and_falls_back() {
     let _test = crate::abi_test_lock();
     let _entry = crate::entry_lock();
-    let gpu = GpuDevice::with_backend(1).unwrap();
+    let gpu = GpuDevice::with_fragment_request(1, false).unwrap();
     if gpu.info.backend != wgpu::Backend::Metal {
         return;
     }
@@ -198,7 +198,7 @@ fn automatic_survey_selects_reuses_and_falls_back() {
 fn refresh_keeps_dispatch_and_counts_each_credited_target_once() {
     let _test = crate::abi_test_lock();
     let _entry = crate::entry_lock();
-    let gpu = GpuDevice::with_backend(1).unwrap();
+    let gpu = GpuDevice::with_fragment_request(1, false).unwrap();
     if gpu.info.backend != wgpu::Backend::Metal {
         return;
     }

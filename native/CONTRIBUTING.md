@@ -734,18 +734,23 @@ path for same-binary performance comparisons.
 
 ### Metal HWRT path continuation
 
-Set `MUTRACER_NATIVE_VOLUME_CONTINUATION` before starting the process.
-The host defaults to `auto` for Metal HWRT RGB Sobol beauty and viewport
-targets. CLI workers inherit overrides. Automatic and forced modes support
-surface paths with at least six bounces, without deterministic alpha blending
-or unified editing queries. Ordinary targets also support six-bounce fog with
-a single uniform axis-aligned box or an active volume with noise or edge fade.
+For Metal HWRT RGB Sobol beauty and viewport targets,
+`MUTRACER_NATIVE_VOLUME_CONTINUATION` defaults to `auto` on both the
+default fragment path and the compute fallback (`MUTRACER_METAL_FRAGMENT_HWRT=0`).
+Set overrides before startup. CLI workers inherit them.
+Automatic and forced modes support surface paths with at least six bounces,
+without deterministic alpha blending or unified editing queries. Ordinary
+targets also support six-bounce fog with a single uniform axis-aligned box
+or an active volume with noise or edge fade.
 
 - `auto` surveys the first sample of a new view when the raster can meet
   the minimum savings threshold. A later target or convergence restart can
   compact after depth 2. Reusing a target during progressive accumulation
-  never switches its pipeline. The survey uses two 32 KiB buffers. The
-  survey and first compact frame can each incur pipeline compilation.
+  never switches its pipeline. The fragment path skips compaction when
+  at least one third of surveyed lanes would enter the queue. It resumes
+  compacted paths with an indirect draw. An empty queue draws no instances.
+  The survey uses two 32 KiB buffers. The survey and first compact
+  frame can each incur pipeline compilation.
 - `on` requests compaction immediately, with a 64 MiB default. `fixed` requires
   an explicit tier. Set `MUTRACER_NATIVE_CONTINUATION_MIB` to 64, 128, 256 or
   512 for a fixed tier, or use it as the queue ceiling for `auto` (default 512).
@@ -767,9 +772,10 @@ sampling and additional batches do not advance the interval.
 
 Every 16 rendered targets, Auto retries a disabled view or checks queue demand
 asynchronously while continuing to compact. The latter uses a 32-byte readback
-of the first batch's last sample. Viewport dispatches repeat the full
-survey because each strip resets the header. A failed check or a change of more than 20%
-from the surveyed demand calls for a new survey. Queue counts alone cannot
+of the first batch's last sample. Viewports and fragment targets above
+262,144 pixels repeat the full survey because each strip resets the header.
+A failed check or a change of more than 20% from the surveyed demand calls
+for a new survey. Queue counts alone cannot
 measure the benefit of compaction, so Auto repeats the full survey after at
 most three header checks. Animated parameters can make predictions stale in
 the meantime. While a measurement is pending, another context can take over
@@ -810,10 +816,12 @@ across consecutive dispatches while the command buffers report success.
 This has also occurred in a standalone Metal test with a single static
 triangle on an M4 Max. The cause is unknown.
 
-The Metal HWRT sampling entry probes an independent triangle before and
-after each workgroup. Beauty and caustic emission share one sticky flag per
-target. A short miss between probes can escape detection. Surface AOVs,
-picking and independent frame guides do not run this probe.
+The Metal sampling kernels probe an independent triangle before and after
+tracing. Compute uses one lane per workgroup with barriers. Fragment uses
+a 128×128 pixel grid starting at the origin of each draw, without barriers.
+Beauty, caustic emission and surface AOVs share a sticky flag per target.
+A short miss between probes can escape detection. Picking and independent
+frame guides do not run this probe.
 
 Check the flag before crediting the batch. On observed queues, copy the
 committed sums at submission so a prepared batch cannot snapshot an unfinished
@@ -821,6 +829,8 @@ one. Restore these sums and retry through normal sampling with the original
 frame records.
 Run `a_missed_workgroup_retries_only_the_failed_batch_once` to exercise
 the normal and caustic paths with a temporarily hidden probe triangle.
+Run `metal_fragment_hwrt_matches_compute_pixel_by_pixel` for a same-device
+comparison of both paths at even and odd sizes, including strip boundaries.
 
 Run `changed_blas_and_tlas_are_ready_after_interleaved_retained_edits` to
 compare HDR, normal and albedo after each edit with a fresh scene. The test
@@ -830,10 +840,12 @@ For native Metal command-buffer status, set
 `MUTRACER_NATIVE_COMMAND_STATUS=1`. SDK-created devices and `Engine::on_metal`
 record status, NSError domain/code/description and the context/job/flight range
 for sampling submissions; retained raw TLAS updates are also checked. Status 4
-means Completed and 5 means Error. The option enables JSON status records;
-execution checks run regardless. This adds no GPU markers
-or readback, but logging and retaining buffers can perturb timing. It does not
-prove every pixel's correctness. `Engine::on_device` retains observation for
+means Completed and 5 means Error. The JSON field `gpuInterval` gives
+the Metal start and end times in seconds when available. Merge overlapping
+intervals before totaling trace time. Execution checks run regardless of
+logging. This adds no GPU markers or readback, but logging and retaining
+buffers can perturb timing. A successful status cannot verify every pixel.
+`Engine::on_device` retains observation for
 queues created by `viewer_support::request_device`; other host-owned wgpu queues
 report unavailable coverage.
 

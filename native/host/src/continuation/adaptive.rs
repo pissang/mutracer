@@ -17,12 +17,14 @@ pub(super) const BYTES: u64 = (wire::PROBE_GROUPS * wire::PROBE_WORDS * size_of:
 pub(super) struct View {
     size: [u32; 2],
     camera: [f32; cam::WORDS],
+    fragment: bool,
 }
 impl View {
-    pub fn new(size: [u32; 2], camera: &[u8; 128]) -> Self {
+    pub fn new(size: [u32; 2], camera: &[u8; 128], fragment: bool) -> Self {
         Self {
             size,
             camera: bytemuck::pod_read_unaligned(camera),
+            fragment,
         }
     }
 
@@ -31,7 +33,10 @@ impl View {
     fn nearby(&self, other: &Self) -> bool {
         let a = &self.camera;
         let b = &other.camera;
-        if self.size != other.size || a[cam::PROJECTION] != b[cam::PROJECTION] {
+        if self.fragment != other.fragment
+            || self.size != other.size
+            || a[cam::PROJECTION] != b[cam::PROJECTION]
+        {
             return false;
         }
         for i in [
@@ -129,6 +134,15 @@ impl History {
                         0
                     };
                     let mib = s.choose(previous, tiers);
+                    if crate::native_completion::command_status() {
+                        eprintln!(
+                            "NATIVE_SURVEY {}",
+                            serde_json::json!({
+                                "sampled": s.sampled, "eligible": s.eligible, "clear":s.clear, "tail":s.tail,
+                                "mib":mib,
+                            })
+                        );
+                    }
                     if h.receipt.uses.load(Ordering::Acquire) + 1 < REFRESH {
                         return (
                             if mib == 0 { wire::BOX } else { wire::ON },
@@ -205,6 +219,7 @@ impl History {
             staging,
             check: self.check,
             size: self.view.size,
+            fragment: self.view.fragment,
             receipt: self.receipt.clone(),
         }
     }
@@ -221,6 +236,7 @@ impl Usage {
 
 pub(super) struct Probe {
     staging: wgpu::Buffer,
+    fragment: bool,
     check: Option<Survey>,
     size: [u32; 2],
     receipt: Arc<Receipt>,
@@ -273,6 +289,7 @@ impl Probe {
         let capacity = (paths.size() as usize - wire::HEADER) / wire::STRIDE;
         let buffer = self.staging.clone();
         let size = self.size;
+        let fragment = self.fragment;
         let mapping = Mapping(self.receipt.clone());
         encoder.map_buffer_on_submit(&self.staging, wgpu::MapMode::Read, .., move |result| {
             let receipt = &mapping.0;
@@ -281,7 +298,7 @@ impl Probe {
                     let words = bytemuck::cast_slice(&data);
                     match check {
                         Some(s) => s.update(words, capacity, size),
-                        None => Survey::read(size, words),
+                        None => Survey::read(size, words).map(|s| Survey { fragment, ..s }),
                     }
                 });
                 buffer.unmap();
@@ -299,6 +316,7 @@ mod tests {
         View {
             size,
             camera: [0.; cam::WORDS],
+            fragment: false,
         }
     }
     fn measured() -> Survey {
@@ -504,6 +522,7 @@ mod tests {
         let mut view = View {
             size: [960, 540],
             camera: [0.; cam::WORDS],
+            fragment: false,
         };
         view.camera[cam::FOCUS_DISTANCE] = 4.;
         let tiers = [(64, wire::CAPACITY)];

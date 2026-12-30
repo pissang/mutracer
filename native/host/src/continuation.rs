@@ -106,6 +106,7 @@ struct Controls {
 struct Reservation {
     controls: Option<Controls>,
     device: wgpu::Device,
+    fragment: bool,
     size: usize,
     reuse: Option<Queue>,
 }
@@ -133,7 +134,13 @@ impl Request {
                         return Ok(Queue::probe(device, history.unwrap()));
                     }
                     let mut queue = plan.reuse.clone().unwrap_or_else(|| {
-                        Queue::new(device, mode, plan.size, plan.controls.as_ref())
+                        Queue::new(
+                            device,
+                            mode,
+                            plan.size,
+                            plan.controls.as_ref(),
+                            plan.fragment,
+                        )
                     });
                     queue.probe = check.map(|h| Arc::new(h.probe(device)));
                     Ok(queue)
@@ -159,6 +166,16 @@ impl Request {
                     return build(0);
                 }
             }
+        }
+        if self.mode != 0 && crate::native_completion::command_status() {
+            eprintln!(
+                "NATIVE_CONTINUATION {}",
+                serde_json::json!({
+                    "requested": self.mode,
+                    "selected": packet.volume,
+                    "bytes": packet.scratch.as_ref().map_or(0, |q| q.paths.size()),
+                })
+            );
         }
         Ok(packet)
     }
@@ -238,7 +255,7 @@ fn plan(
     }
     scene.continuation.reserve(
         config,
-        &scene.gpu.device,
+        &scene.gpu,
         previous.and_then(|t| t.continuation.as_ref()),
         size,
         camera,
@@ -261,12 +278,14 @@ impl Cache {
     fn reserve(
         &self,
         config: Config,
-        device: &wgpu::Device,
+        gpu: &GpuDevice,
         previous: Option<&Queue>,
         size: [u32; 2],
         camera: &[u8; 128],
         strips: bool,
     ) -> Request {
+        let device = &gpu.device;
+        let fragment = gpu.fragment_target.is_some();
         if config.mode == wire::PROBE && !policy::worth_surveying(size) {
             return Request::default();
         }
@@ -288,7 +307,9 @@ impl Cache {
                 break;
             }
             if let Some(bytes) = allocation(&limits, mib) {
-                if bytes + wire::ARGS > available && reuse(queued_mode, bytes).is_none() {
+                if bytes + argument_bytes(fragment) > available
+                    && reuse(queued_mode, bytes).is_none()
+                {
                     continue;
                 }
                 let slots = (bytes - wire::HEADER) / wire::STRIDE;
@@ -301,11 +322,15 @@ impl Cache {
             return Request::default();
         }
         let (mode, mib, history) = if config.mode == wire::PROBE {
-            let view = adaptive::View::new(size, camera);
+            let view = adaptive::View::new(size, camera, fragment);
             let (mut mode, mut h) = self.views.select(view.clone(), &tiers);
             // A strip resets the queue header. Only a full mask survey can
             // refresh an estimate of the whole raster in that case.
-            if strips && h.check.is_some() {
+            if (strips
+                || (fragment
+                    && size[0].saturating_mul(size[1]) > crate::gpu_schedule::FRAGMENT_MIN))
+                && h.check.is_some()
+            {
                 (mode, h) = History::select(None, view, &tiers);
             }
             (mode, h.budget(), Some(h))
@@ -357,7 +382,7 @@ impl Cache {
         } else if mode == wire::PROBE {
             2 * bytes
         } else {
-            bytes + wire::ARGS
+            bytes + argument_bytes(fragment)
         };
         let extra = if transfer.is_none() && history.as_ref().is_some_and(|h| h.check.is_some()) {
             wire::HEADER
@@ -373,6 +398,7 @@ impl Cache {
             reserve: Some(Reservation {
                 controls: self.controls.clone(),
                 device: device.clone(),
+                fragment,
                 size: bytes,
                 reuse,
             }),
@@ -395,14 +421,8 @@ impl Viewport {
         if !matches!(config.mode, wire::ON | wire::SURFACE | wire::PROBE) {
             return Request::default();
         }
-        self.cache.reserve(
-            config,
-            &gpu.device,
-            self.scratch.as_ref(),
-            size,
-            camera,
-            true,
-        )
+        self.cache
+            .reserve(config, gpu, self.scratch.as_ref(), size, camera, true)
     }
 
     pub(crate) fn submitted(&mut self, request: Request, queue: Option<Queue>) {
@@ -500,6 +520,7 @@ pub(super) struct Queue {
 #[derive(Clone)]
 pub(super) struct Dispatch {
     pub(super) args: wgpu::Buffer,
+    pub(super) height: u32,
     reset: Stage,
     prepare: Stage,
 }
@@ -539,7 +560,13 @@ impl Queue {
             p.credit();
         }
     }
-    fn new(device: &wgpu::Device, mode: usize, size: usize, controls: Option<&Controls>) -> Self {
+    fn new(
+        device: &wgpu::Device,
+        mode: usize,
+        size: usize,
+        controls: Option<&Controls>,
+        fragment: bool,
+    ) -> Self {
         let buffer = |label, bytes, extra| {
             let mut usage = wgpu::BufferUsages::STORAGE | extra;
             if mode == wire::COUNT || (cfg!(test) && mode == wire::SURFACE) {
@@ -560,10 +587,12 @@ impl Queue {
         let paths = buffer("Volume continuation", size, usage);
         let args = buffer(
             "Volume continuation arguments",
-            wire::ARGS,
+            argument_bytes(fragment),
             wgpu::BufferUsages::INDIRECT,
         );
-        let controls = controls.cloned().unwrap_or_else(|| Controls::new(device));
+        let controls = controls
+            .cloned()
+            .unwrap_or_else(|| Controls::new(device, fragment));
         let stage = |pipeline: wgpu::ComputePipeline, buffers: &[&wgpu::Buffer]| {
             let entries = buffers
                 .iter()
@@ -588,14 +617,25 @@ impl Queue {
             probe: None,
             dispatch: Some(Dispatch {
                 args,
+                height: ((size - wire::HEADER) / wire::STRIDE).div_ceil(wire::RESUME_WIDTH) as u32,
                 reset,
                 prepare,
             }),
         }
     }
 }
+fn argument_bytes(fragment: bool) -> usize {
+    if fragment {
+        wire::DRAW_ARGS
+    } else {
+        wire::ARGS
+    }
+}
+// The two argument layouts fit the same aligned path capacity.
+const _: () = assert!(wire::HEADER + wire::DRAW_ARGS < wire::STRIDE);
+
 impl Controls {
-    fn new(device: &wgpu::Device) -> Self {
+    fn new(device: &wgpu::Device, fragment: bool) -> Self {
         let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("Volume queue dispatch"),
             source: wgpu::ShaderSource::Wgsl(include_str!("continuation.wgsl").into()),
@@ -612,7 +652,7 @@ impl Controls {
         };
         Self {
             reset: pipeline("reset"),
-            prepare: pipeline("prepare"),
+            prepare: pipeline(if fragment { "prepareDraw" } else { "prepare" }),
         }
     }
 }

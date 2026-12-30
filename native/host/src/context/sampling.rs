@@ -24,6 +24,7 @@ impl JobMode {
 
 pub(super) struct Flight {
     remaining: std::collections::VecDeque<wgpu::CommandBuffer>,
+    ahead: usize,
     start: u32,
     aov_merged: bool,
     pub(super) native: crate::native_completion::Batch,
@@ -46,7 +47,7 @@ impl Flight {
         let Some(pending) = self.native.pending_compute() else {
             return Ok(false);
         };
-        if pending >= crate::gpu_schedule::STRIPS_AHEAD {
+        if pending >= self.ahead {
             return Ok(true);
         }
         let Ok(mut slot) = gpu.schedule.flight.try_lock() else {
@@ -59,10 +60,7 @@ impl Flight {
             other.check_deadline()?;
             return Ok(true);
         }
-        let n = self
-            .remaining
-            .len()
-            .min(crate::gpu_schedule::STRIPS_AHEAD - pending);
+        let n = self.remaining.len().min(self.ahead - pending);
         let recording = native_completion::Recording::resume(std::mem::take(&mut self.native));
         gpu.queue.submit(self.remaining.drain(..n));
         self.native = recording.finish();
@@ -349,6 +347,7 @@ fn submit_flight(scene: &GpuScene, t: &Target, job: &mut RenderJob, budget: u32)
     drop(admission);
     job.submitted = job.submitted.max(end.saturating_sub(job.base));
     job.flight = Some(Flight {
+        ahead: t.raster.ahead(),
         remaining,
         start,
         aov_merged: had_aov,

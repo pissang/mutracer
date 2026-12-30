@@ -1,4 +1,5 @@
-//! A known hit on an independent triangle brackets each Metal HWRT workgroup.
+//! An independent triangle checks Metal ray queries per compute workgroup
+//! or at a sparse grid of fragment pixels.
 use super::*;
 use layout::hwrt_binding as binding;
 use std::sync::atomic::{AtomicBool, Ordering};

@@ -1,18 +1,15 @@
-//! Scheduled single-pass AOV compute dispatches merged onto a beauty submission.
+//! Scheduled single-pass AOV dispatches merged onto a beauty submission.
 
 #[derive(Clone)]
 pub(crate) struct ScheduledPass {
-    pub(crate) pipeline: wgpu::ComputePipeline,
+    pub(crate) pipeline: crate::RayPipeline,
     pub(crate) groups: [wgpu::BindGroup; 4],
-    pub(crate) workgroups: [u32; 2],
+    pub(crate) grid: crate::sampling_batch::dispatch::Grid,
 }
 
 impl ScheduledPass {
     pub(crate) fn encode(&self, encoder: &mut wgpu::CommandEncoder) {
-        let mut pass =
-            crate::profiling::viewer::pass(encoder, crate::profiling::viewer::Stage::Auxiliary);
-        pass.set_bind_group(0, &self.groups[0], &[]);
-        self.encode_shared_scene(&mut pass);
+        self.encode_strip(encoder, &self.groups[2], self.grid);
     }
 
     pub(crate) fn encode_strip(
@@ -21,30 +18,25 @@ impl ScheduledPass {
         frame: &wgpu::BindGroup,
         grid: crate::sampling_batch::dispatch::Grid,
     ) {
-        let mut pass = crate::profiling::viewer::named_pass(
+        self.pipeline.encode(
             encoder,
+            [&self.groups[0], &self.groups[1], frame, &self.groups[3]],
+            grid,
             crate::profiling::viewer::Stage::Auxiliary,
-            Some("MuTracer merged AOV"),
+            "MuTracer merged AOV",
         );
-        pass.set_pipeline(&self.pipeline);
-        pass.set_bind_group(0, &self.groups[0], &[]);
-        pass.set_bind_group(1, &self.groups[1], &[]);
-        pass.set_bind_group(2, frame, &[]);
-        pass.set_bind_group(3, &self.groups[3], &[]);
-        grid.dispatch(&mut pass);
     }
 
     pub(crate) fn encode_in_pass(&self, pass: &mut wgpu::ComputePass<'_>) {
         // Group 0 already holds the scene and TLAS bound by the path-trace pass.
-        self.encode_shared_scene(pass);
-    }
-
-    fn encode_shared_scene(&self, pass: &mut wgpu::ComputePass<'_>) {
-        pass.set_pipeline(&self.pipeline);
+        let crate::RayPipeline::Compute(pipeline) = &self.pipeline else {
+            unreachable!()
+        };
+        pass.set_pipeline(pipeline);
         for (i, group) in self.groups[1..].iter().enumerate() {
             pass.set_bind_group((i + 1) as u32, group, &[]);
         }
-        pass.dispatch_workgroups(self.workgroups[0], self.workgroups[1], 1);
+        self.grid.dispatch(pass);
     }
 }
 

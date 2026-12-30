@@ -106,7 +106,8 @@ impl GpuScene {
         let mut state = target.sampling_batch.as_ref().map(|s| s.lock().unwrap());
         let sweep = state.as_ref().map_or_else(
             || {
-                self.gpu.schedule.sweep(
+                target.raster.sweep(
+                    &self.gpu,
                     target.workload_kind(),
                     target.scene_id,
                     target.recovering(),
@@ -131,7 +132,7 @@ impl GpuScene {
         if slots > 1 && cache.as_ref().is_none_or(|b| b.groups.len() < slots) {
             *cache = Some(Bindings::new(self, target, slots as u32, false));
         }
-        let completion = native_completion::Recording::new();
+        let completion = native_completion::Recording::sampling(target.raster.fragment);
         for sample in start..end {
             let mut uploads = Uploads::new(&self.gpu, target);
             uploads.frame(target, sample);
@@ -188,6 +189,11 @@ impl GpuScene {
                 );
             }
             let mut encoder = commands.encoder;
+            if sample == 0
+                && let Some(queue) = trace.queue
+            {
+                queue.readback(&mut encoder);
+            }
             aov_scheduled::ScheduledAov::finish_unmerged(aov_for_sample, &mut encoder, aov_encoded);
             if sample + 1 == end {
                 if let Some(t) = timer {
@@ -197,15 +203,12 @@ impl GpuScene {
             // A long interactive sample keeps the initial strip window in queue
             // order and retains the rest until there is room, so a superseded
             // camera need not drain the entire raster.
-            if rows >= crate::gpu_schedule::STRIPS_AHEAD * 2
+            let ahead = target.raster.ahead();
+            if rows >= ahead * 2
                 && let Some(tail) = tail.take()
             {
                 debug_assert!(end == start + 1 && timer.is_none());
-                let keep = if target.caustics.is_some() {
-                    1
-                } else {
-                    crate::gpu_schedule::STRIPS_AHEAD
-                };
+                let keep = if target.caustics.is_some() { 1 } else { ahead };
                 tail.extend(commands.finished.drain(before + keep..));
                 tail.push_back(encoder.finish());
                 target.submit_sampling(&self.gpu, sample, uploads.commands(commands.finished));
@@ -238,12 +241,25 @@ impl PhotonPlan {
         let photons = caustics.map_or(0, |c| c.max_photons());
         let step = match width {
             Some(width) if gpu.info.backend == wgpu::Backend::Metal => {
-                let cap = gpu.schedule.ray_budget(
-                    crate::gpu_schedule::WorkloadKind::CausticEmission,
-                    target.scene_id,
-                    target.recovering(),
-                );
-                dispatch::photon_step(photons, cap, width.get())
+                if target.raster.fragment {
+                    let cap = gpu.schedule.fragment_budget(
+                        crate::gpu_schedule::WorkloadKind::CausticEmission,
+                        target.scene_id,
+                        target.recovering(),
+                    );
+                    dispatch::photon_step(
+                        photons,
+                        cap,
+                        crate::fragment_hwrt::PHOTON_WIDTH * crate::fragment_hwrt::TILE,
+                    )
+                } else {
+                    let cap = gpu.schedule.ray_budget(
+                        crate::gpu_schedule::WorkloadKind::CausticEmission,
+                        target.scene_id,
+                        target.recovering(),
+                    );
+                    dispatch::photon_step(photons, cap, width.get())
+                }
             }
             _ => u32::MAX,
         };

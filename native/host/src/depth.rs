@@ -3,12 +3,13 @@ use super::*;
 use std::sync::OnceLock;
 
 pub(crate) struct Pipeline {
-    pipeline: wgpu::ComputePipeline,
+    pipeline: RayPipeline,
     output: wgpu::BindGroupLayout,
 }
 pub(crate) struct Query {
     gpu: GpuDevice,
     shader: wgpu::ShaderModule,
+    fragment: bool,
     layouts: Vec<wgpu::BindGroupLayout>,
     groups: [wgpu::BindGroup; 2],
     frame: [wgpu::Buffer; 2],
@@ -20,6 +21,7 @@ impl Query {
         Self {
             gpu: scene.gpu.clone(),
             shader: scene.depth_shader.clone(),
+            fragment: scene.pipeline.fragment(),
             layouts: scene.layouts[..3].to_vec(),
             groups: [scene.groups[0].clone(), scene.groups[1].clone()],
             frame: [
@@ -74,7 +76,11 @@ impl Query {
                 ]
                 .map(|(binding, ty)| wgpu::BindGroupLayoutEntry {
                     binding,
-                    visibility: wgpu::ShaderStages::COMPUTE,
+                    visibility: if self.fragment {
+                        wgpu::ShaderStages::FRAGMENT
+                    } else {
+                        wgpu::ShaderStages::COMPUTE
+                    },
                     ty: wgpu::BindingType::Buffer {
                         ty,
                         has_dynamic_offset: false,
@@ -93,17 +99,14 @@ impl Query {
                 ],
                 ..Default::default()
             });
-            let pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
-                label: Some("Depth query"),
-                layout: Some(&layout),
-                module: &self.shader,
-                entry_point: Some("depthQuery"),
-                compilation_options: wgpu::PipelineCompilationOptions {
-                    constants: &[("DEPTH_QUERY_MODE", 1.)],
-                    ..Default::default()
-                },
-                cache: gpu.pipeline_cache.as_ref(),
-            });
+            let pipeline = RayPipeline::new(
+                gpu,
+                &layout,
+                &self.shader,
+                "depthQuery",
+                &[("DEPTH_QUERY_MODE", 1.)],
+                self.fragment,
+            );
             Pipeline { pipeline, output }
         });
         let uniform = |label, bytes: &[u8]| {
@@ -146,16 +149,17 @@ impl Query {
                 },
             ],
         });
-        let mut encoder = device.create_command_encoder(&Default::default());
-        {
-            let mut pass = encoder.begin_compute_pass(&Default::default());
-            pass.set_pipeline(&compiled.pipeline);
-            pass.set_bind_group(0, &self.groups[0], &[]);
-            pass.set_bind_group(1, &self.groups[1], &[]);
-            pass.set_bind_group(2, &frame, &[]);
-            pass.set_bind_group(3, &outputs, &[]);
-            pass.dispatch_workgroups(1, 1, 1);
-        }
+        let label = "MuTracer depth query";
+        let mut encoder =
+            device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some(label) });
+        let edge = api::DEPTH_SAMPLE_GRID as u32;
+        compiled.pipeline.encode(
+            &mut encoder,
+            [&self.groups[0], &self.groups[1], &frame, &outputs],
+            sampling_batch::dispatch::Grid::full([edge; 2], edge),
+            profiling::viewer::Stage::Auxiliary,
+            label,
+        );
         gpu.queue.submit([encoder.finish()]);
         let mapped = gpu
             .queue

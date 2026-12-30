@@ -433,6 +433,8 @@ pub(crate) mod continuation {
     pub const BINDING: usize = 15;
     pub const BYTES: usize = 67108768;
     pub const ARGS: usize = 12;
+    pub const DRAW_ARGS: usize = 16;
+    pub const RESUME_WIDTH: usize = 1024;
     pub const STRIDE: usize = 128;
     pub const HEADER: usize = 32;
     pub const DEFAULT_MIB: usize = 64;
