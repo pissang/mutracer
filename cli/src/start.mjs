@@ -20,6 +20,10 @@ export const help = `Usage: mutracer-node COMMAND [options]
   still model.glb -o image.png
   render model.glb --motion turntable --duration 5 --preset balanced -o video.mp4
   validate|still|preview|render|capture SHOT.mjs [-o FILE] [--set NAME=VALUE]
+  still scene.mjs --remote colab --gpu L4 --include exported -o image.png
+  still scene.mjs --remote runpod --gpu 4090 --include exported --max-minutes 120 -o image.png
+  render scene.mjs --remote runpod --pod ID --include exported --preset draft -o clip.mp4
+  render scene.mjs --remote notebook --preset draft -o job.ipynb
 Use --size WxH, --spp N, --fps N or --frames N|A-B (zero-based, inclusive).
 Use --t SECONDS for a still. Use --preset draft|fast|balanced|high|final with
 validate, render or MP4 demo. render and preview accept --png-compression fast|balanced|high|none.
