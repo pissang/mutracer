@@ -430,8 +430,11 @@ ${lighting ? `  let counter = hashedCounter;
 export function createVolumeIntegratorWgsl(
   deterministicPrimaryAlpha: boolean, mode: VolumeMode = 'analytic', maxPathEvents = MAX_PATH_EVENTS_NATIVE,
   sharePrefix = false, materialHooks: MaterialShaderHooks = {}, primaryInput = '', radianceOutputs = false,
-  diagnostics = false, continuation?: import('../../continuationLayout.js').PathContinuation, lighting = false, hasShadowCatcher = true
+  diagnostics = false, continuation?: import('../../continuationLayout.js').PathContinuation, lighting = false, hasShadowCatcher = true, spectral?: boolean
 ) {
+  // Baking RGB removes a loop around the entire path and its guide replay.
+  // Keep the loop when SPECTRAL is an overridable pipeline constant.
+  const channels = spectral === false ? '{\n    let channel = 0;' : 'for (var channel = 0; channel < count; channel++) {';
   const checkpoint = !!materialHooks.deferred && mode === 'analytic' && lighting && !!materialHooks.graph?.precomputed;
   const packFlags = tail.pathFlags(false);
   const resume = continuation !== undefined && !tail.probing(continuation);
@@ -660,7 +663,7 @@ ${checkpoint ? `
   let count = select(1, 3, SPECTRAL && !single);
   var color = vec3f(0.0); var alpha = 0.0; var guides = vec3f(0.0); var normals = vec3f(0.0);
   var allBlank = true;
-  for (var channel = 0; channel < count; channel++) {
+  ${channels}
     var wavelengthSi = si; var wavelengthMa = ma;
     s0 = rng; hashedCounter = counter; samplingBounce = 0u;
     if (SPECTRAL && (!single || dispersive)) {

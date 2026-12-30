@@ -75,8 +75,8 @@ fn shadeVertex(uv: vec2f, p: ptr<function, Path>, d: ptr<function, i32>, si: ptr
 }`;
 
 export async function checkVolumeGuideReplay() {
-  for (const diagnostics of [false, true]) {
-    const shader = createVolumeIntegratorWgsl(true, 'analytic', 18, false, {}, '', false, diagnostics);
+  for (const [diagnostics, spectral] of [[false, undefined], [true, undefined], [false, false]] as const) {
+    const shader = createVolumeIntegratorWgsl(true, 'analytic', 18, false, {}, '', false, diagnostics, undefined, false, true, spectral);
     const values = await runVolumeShader(6, fixture + shader);
     const replay = diagnostics ? 4 : 2;
     const expected = [4, 4, 2, 1, replay, replay, 2, 1, 4, 4, 2, 1, 8, 4, 4, 1,

@@ -177,10 +177,15 @@ ${diagnostic ? `    if (instance == mtWantedInstance && record == mtWantedRecord
 fn mtClosest(ray: Ray, limit: f32, onlyInstance: i32, skipRecord: i32, skipInstance: i32,
     doubleSided: bool, isRefractionRay: bool, resolveCoincident: bool) -> MtHit {
   let queryHash = hashedCounter;
-  var miss: MtHit;
-  let nearest = mtTrace(ray, limit, false, onlyInstance, skipRecord, skipInstance, doubleSided, isRefractionRay, miss, queryHash);
-  if (!resolveCoincident || nearest.kind == RAY_QUERY_INTERSECTION_NONE) { return nearest; }
-  return mtTrace(ray, limit, false, onlyInstance, skipRecord, skipInstance, doubleSided, isRefractionRay, nearest, queryHash);
+  // Keep nearest-hit and bounded tie resolution at one query site. Both
+  // passes use the original seed, including for displaced primitives.
+  var best: MtHit;
+  let passes = select(1, 2, resolveCoincident);
+  for (var passIndex = 0; passIndex < passes; passIndex++) {
+    best = mtTrace(ray, limit, false, onlyInstance, skipRecord, skipInstance, doubleSided, isRefractionRay, best, queryHash);
+    if (best.kind == RAY_QUERY_INTERSECTION_NONE) { break; }
+  }
+  return best;
 }
 fn mtSurfaceMaterial(fallback: i32, index: vec3i, barycentric: vec3f, record: i32) -> i32 {
   let savedHash = hashedCounter;
