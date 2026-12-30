@@ -1,5 +1,9 @@
 use super::*;
 
+pub(super) const MAX_HEADER: usize = 1024 * 1024;
+pub(super) const MAX_PAYLOAD: usize = 512 * 1024 * 1024;
+pub(super) const MAX_DESCRIPTOR: usize = 3 * MAX_PAYLOAD;
+
 pub(super) struct Packet {
     pub(super) header: Value,
     pub(super) bytes: Vec<u8>,
@@ -27,9 +31,18 @@ pub(super) fn read_packet(reader: &mut impl BufRead) -> Result<Option<Packet>> {
     }
     let mut bytes = Vec::new();
     if let Some(length) = header.get("bytes") {
+        let limit = if header["type"] == "scene"
+            && matches!(
+                header["format"].as_str(),
+                Some("descriptor-v9" | "descriptor-delta")
+            ) {
+            MAX_DESCRIPTOR
+        } else {
+            MAX_PAYLOAD
+        };
         let length = length
             .as_u64()
-            .filter(|n| *n <= MAX_PAYLOAD as u64)
+            .filter(|n| *n <= limit as u64)
             .ok_or_else(|| {
                 invalid(
                     "/bytes",
@@ -82,4 +95,22 @@ pub(super) fn reply_warning(
             "targetSamples":target_samples,"warning":warning}),
         None,
     )
+}
+
+#[test]
+fn only_descriptor_packets_can_exceed_the_asset_budget() {
+    for (format, length, allowed) in [
+        ("descriptor-v9", MAX_DESCRIPTOR, true),
+        ("descriptor-delta", MAX_PAYLOAD + 1, true),
+        ("shot-json", MAX_PAYLOAD + 1, false),
+        ("descriptor-v9", MAX_DESCRIPTOR + 1, false),
+    ] {
+        // A missing prefix fails before allocation, after the size check.
+        let line = format!(
+            "{}\n",
+            json!({"type":"scene", "format":format, "bytes":length})
+        );
+        let error = read_packet(&mut line.as_bytes()).err().unwrap().to_string();
+        assert_eq!(error.contains("Missing payload prefix"), allowed, "{error}");
+    }
 }

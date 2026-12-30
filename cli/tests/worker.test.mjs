@@ -14,6 +14,17 @@ function openScriptWorker(source) {
   });
 }
 
+test('rejects missing or invalid descriptor limits during the worker handshake', async () => {
+  for (const maxDescriptorBytes of [undefined, null, 0, -1, 1.5, '512', 2 ** 32]) {
+    const hello = {protocol:1, capabilities:['descriptor-v9','image-decode'], maxPayloadBytes:512, maxDescriptorBytes};
+    await assert.rejects(openScriptWorker(`
+process.stdin.once('data', line => {
+  console.log(JSON.stringify({...${JSON.stringify(hello)}, type:'ok', id:JSON.parse(line).id}));
+});
+`), {code:2, message:/maxDescriptorBytes.*matching native worker/});
+  }
+});
+
 test('forwards each structured native warning once', async () => {
   const warning = {
     code: 'unsupported-transport',
@@ -28,7 +39,7 @@ input.on('line', line => {
   const request = JSON.parse(line);
   const send = value => process.stdout.write(JSON.stringify(value) + '\\n');
   if (request.type === 'hello') {
-    send({type: 'ok', id: request.id, protocol: 1, capabilities: ['descriptor-v9', 'image-decode']});
+    send({type: 'ok', id: request.id, protocol: 1, maxDescriptorBytes: 1024, capabilities: ['descriptor-v9', 'image-decode']});
   } else {
     const warning = ${JSON.stringify(warning)};
     send({type: 'progress', id: request.id, warning});
@@ -72,7 +83,7 @@ process.stdin.on('data', chunk => {
     pending = pending.subarray(size);
     appendFileSync(${JSON.stringify(log)}, JSON.stringify(header) + '\\n');
     const capabilities = ['descriptor-v9', 'image-decode', 'descriptor-camera'];
-    process.stdout.write(JSON.stringify({type: 'ok', id: header.id, protocol: 1, capabilities}) + '\\n');
+    process.stdout.write(JSON.stringify({type: 'ok', id: header.id, protocol: 1, maxDescriptorBytes: 1024, capabilities}) + '\\n');
     header = undefined;
   }
 });
@@ -225,7 +236,7 @@ process.stdin.on('data',chunk=>{
     const payload=size?Array.from({length:header.bytes/4},(_,i)=>pending.readUInt32LE(4+i*4)):[];
     appendFileSync(${JSON.stringify(log)},JSON.stringify({type:header.type,format:header.format,payload})+'\\n');
     pending=pending.subarray(size);
-    process.stdout.write(JSON.stringify({type:'ok',id:header.id,protocol:1,capabilities:['descriptor-v9','image-decode','descriptor-camera','descriptor-delta']})+'\\n');
+    process.stdout.write(JSON.stringify({type:'ok',id:header.id,protocol:1,maxPayloadBytes:128,maxDescriptorBytes:512,capabilities:['descriptor-v9','image-decode','descriptor-camera','descriptor-delta']})+'\\n');
     header=undefined;
   }
 });
@@ -241,6 +252,9 @@ process.stdin.on('data',chunk=>{
     };
   };
   try {
+    for (const format of ['descriptor-v9','descriptor-delta']) {
+      await assert.rejects(worker.request('scene',{format},Buffer.alloc(513)),/worker limit .*512 bytes/);
+    }
     const first=new Uint32Array(64);
     await worker.scene(frame(first));
     const moved=first.slice(); moved[10]=5;

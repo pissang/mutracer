@@ -17,14 +17,22 @@ const cli = (...args) => promisify(execFile)(process.execPath,[file('../dist/mai
 
 test('help and bundled guides work offline without a worker', async () => {
   for (const [args,pattern] of [
-    [['--help'],/doctor.*--json/], [['guide'],/demo -o demo.png/],
+    [['--help'],/guide .*blender/], [['--help'],/doctor.*--json/], [['guide'],/demo -o demo.png/],
     [['guide','skill'],/--motion turntable/], [['guide','simulation'],/domino.mp4/],
   ]) assert.match((await cli(...args)).stdout,pattern);
-  for (const name of ['materials','lighting','motion']) {
+  for (const name of ['materials','lighting','motion','blender']) {
     const expected = await readFile(file('../skills/mutracer-render/references/'+name+'.md'),'utf8');
     assert.equal((await cli('guide',name)).stdout,expected);
   }
   await assert.rejects(cli('guide','../../package.json'),{code:2});
+});
+
+test('the package ships the Blender guide and all export helpers', async () => {
+  const {files} = JSON.parse(await readFile(file('../package.json')));
+  const folder = 'skills/mutracer-render/assets/blender/';
+  assert.ok(files.includes('skills/mutracer-render/references/blender.md'));
+  const assets = (await readdir(file('../'+folder))).filter(name => /\.(py|mjs)$/.test(name));
+  assert.deepEqual(files.filter(path=>path.startsWith(folder)).sort(),assets.map(name=>folder+name).sort());
 });
 
 test('doctor reports missing worker with independent disk and Node checks', async () => {

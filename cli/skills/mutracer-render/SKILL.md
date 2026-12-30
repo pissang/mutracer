@@ -1,6 +1,6 @@
 ---
 name: mutracer-render
-description: Use when asked to render something with MuTracer or mutracer-node, even if the user names only a subject. Create or revise local stills, turntables and animations from a description, GLB/glTF, Three.js scene or shot module.
+description: Use when asked to render something with MuTracer or mutracer-node, even if the user names only a subject. Create or revise local stills, turntables and animations from a description, Blender project (.blend), GLB/glTF, Three.js scene or shot module.
 ---
 
 # MuTracer Render
@@ -10,6 +10,16 @@ Start with the user's assets and preferred modeling tools. For a request like
 project calls for motion. Reuse the source when revising a shot.
 
 ## Choose the input
+
+For an **existing Blender project** (`.blend`), follow the
+[Blender guide](references/blender.md) or run `npx @meimu/mutracer-node guide blender`.
+Use `--bake-mode never` only to check framing. For dense meshes and varying
+emission, try `--bake-mode colors`. Use the default `auto` for close-ups,
+fine textures and wet surfaces. Add `--bake-preview` to bake fewer
+maps when approximate patterns and bump detail are acceptable. Check
+`report.json` and compare the first frame with Cycles. For [revisions](references/blender.md#reuse-work-between-edits),
+keep the export directory and add `--cache-dir .renders` when rendering the
+[editable shot](assets/blender/scene.mjs).
 
 For a **GLB or glTF product**, choose a still or a camera orbit. Both include
 automatic framing, studio lights and a floor. Keep external textures and
