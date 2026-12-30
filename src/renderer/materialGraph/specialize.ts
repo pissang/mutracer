@@ -192,7 +192,8 @@ export function materialGraphShaderIR(structures: GraphIR[], frames = true, inte
         declarations+=helper;
     }
     const lightEmission=litEmission && emission.some(field=>used.includes(field));
-    if(lightEmission && !sharedSite) {
+    // With surfaces offloaded, mx_run in the tracer already evaluates emission only.
+    if (lightEmission && (!sharedSite || deferredIds.length)) {
         const zero=(field:string)=>width(terminalTypes[field])===1?'0.0':`${v(width(terminalTypes[field]))}(0.0)`;
         const init=used.map(field=>`  ${resultWrite('result',field,field==='emissionColor'?'mx_parameter(base,0).rgb':field==='emissionLuminance'?'mx_parameter(base,1).x':field==='coatColor'?'data.coatColor':field==='coatWeight'?'coatWeight':zero(field))}`).join('\n');
         declarations+=`fn mx_emission(materialIndex:i32,uv:vec2f,uv1:vec2f,position:vec3f,instanceIndex:i32,normal:vec3f,fallback:vec3f) -> vec3f {
@@ -206,28 +207,44 @@ ${init}
         if(interpreter?.emission)declarations+=`  if(id < 0) {
     ${programHeader('id')}
     if(mx_header.z > 0.0) {
-      mx_run_emission((mx_program + 1) * ${LANES} + i32(mx_header.x) + i32(mx_header.y), i32(mx_header.z), base + 2, MXContext(uv, uv1, position, instanceIndex, normal, vec3f(1,0,0), vec3f(0,1,0)), &result);
+      ${deferredIds.length ? 'mx_run' : 'mx_run_emission'}((mx_program + 1) * ${LANES} + i32(mx_header.x) + i32(mx_header.y), i32(mx_header.z), base + 2, MXContext(uv, uv1, position, instanceIndex, normal, vec3f(1,0,0), vec3f(0,1,0)), &result);
       var value=${resultRead('result','emissionColor')}*${resultRead('result','emissionLuminance')};
       if(data.matType==0.0) { value*=mix(vec3f(1),sqrt(max(${resultRead('result','coatColor')},vec3f(0))),clamp(${resultRead('result','coatWeight')},0.0,1.0)); }
       return value;
     }
   }
 `;
-        structures.forEach((g,i)=>{if(emission.some(field=>hasTerminal(g,field)))declarations+=`  if(id==${i+1}) {
-    result=${evaluator(i)}(base+2,uv,uv1,position,normal,vec3f(1,0,0),vec3f(0,1,0),${deferredIds.includes(i+1) ? 'instanceIndex' : 'mx_w2l(instanceIndex),mx_l2w(instanceIndex)'},result);
+        structures.forEach((g, i) => {
+            if (!emission.some(field => hasTerminal(g, field))) return;
+            // A sampled light cannot consume the saved result of a surface hit.
+            if (deferredIds.includes(i + 1)) {
+                declarations += `  if(id==${i+1}) { atomicAdd(&graphQ.lights,1u); graphSuspended = true; return fallback; }\n`;
+                return;
+            }
+            declarations += `  if(id==${i+1}) {
+    result=mx_eval_${i+1}(base+2,uv,uv1,position,normal,vec3f(1,0,0),vec3f(0,1,0),mx_w2l(instanceIndex),mx_l2w(instanceIndex),result);
     var value=${resultRead('result','emissionColor')}*${resultRead('result','emissionLuminance')};
     if(data.matType==0.0) { value*=mix(vec3f(1),sqrt(max(${resultRead('result','coatColor')},vec3f(0))),clamp(${resultRead('result','coatWeight')},0.0,1.0)); }
     return value;
   }
-`;});
+`;
+        });
         declarations+='  return fallback;\n}\n';
     }
-    if(sharedSite) {
+    if (deferredIds.length) {
+        declarations += `fn mx_vertex(query:bool,ma:ptr<function,OpenPbrResolvedMaterial>,si:ptr<function,SurfaceInteraction>,bounce:u32,nee:bool) {
+  if (query) {
+    graphMiss = !(*si).hit;
+    (*si).normal = getMaterial(ma, (*si).materialIndex, (*si).uv, (*si).uv1, (*si).instanceIndex, (*si).vertexColor, ${coatNormal ? 'si' : '*si'});
+    graphMiss = false;
+  }
+}
+`;
+    } else if(sharedSite) {
         const interpreted = interpreter ? `  if(id < 0) {
     ${programHeader('id')}
     var start = (mx_program + 1) * ${LANES}; var count = i32(mx_header.x)${sharedOpacity ? ' + i32(mx_header.y)' : ''};
     if(emission) { start += i32(mx_header.x) + i32(mx_header.y); count = i32(mx_header.z); }
-    ${deferredIds.length ? 'if (!emission) { return graphResult(id, base + 2); }' : ''}
     if(count > 0) { mx_run(start, count, base + 2, MXContext(uv, uv1, position, instanceIndex, normal, tangent, bitangent), ${sharedOpacity ? 'select(i32(mx_header.x), -1, emission), ' : ''}&result); *emits = emission; }
   }
 ` : '';
@@ -281,8 +298,8 @@ fn mx_vertex(query:bool,ma:ptr<function,OpenPbrResolvedMaterial>,si:ptr<function
       ${resultWrite('initial','coatWeight','coatWeight')} ${resultWrite('initial','coatColor','data.coatColor')}
     }
     var emits = false;
-${deferredIds.length ? '    graphLight = !surface; graphMiss = surface && !(*si).hit;\n' : ''}    let result = mx_evaluate(materialIndex, !surface, uv, uv1, position, instanceIndex, normal, tangent, bitangent, initial, &emits);
-${deferredIds.length ? '    graphLight = false; graphMiss = false;\n' : ''}    // The material load consumes the result in this iteration: no MXResult crosses
+    let result = mx_evaluate(materialIndex, !surface, uv, uv1, position, instanceIndex, normal, tangent, bitangent, initial, &emits);
+    // The material load consumes the result in this iteration: no MXResult crosses
     // the loop in memory.
     if(surface) { (*si).normal = getMaterialPrecomputed(ma, materialIndex, uv, uv1, instanceIndex, (*si).vertexColor, ${coatNormal ? 'si' : '*si'}, result); }
     else if(emits) {

@@ -188,7 +188,7 @@ export function graphCoordinates(edge: number) {
     let lane = select(globalId.x * ${edge}u + globalId.y, globalId.x + globalId.y * graphQ.resume, graphQ.resume > 1u);
     let ticket = graphQ.first + lane;
     if (ticket >= graphQ.attempted) { return; }
-    let index = graphIndex(ticket);
+    let index = readGraphIndex(ticket);
     atomicAdd(&graphQ.resumed, 1u);
     let pixel = graphQ.paths[index].path.pixel;
     let width = u32(outputSize.x);

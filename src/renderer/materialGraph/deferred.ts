@@ -77,7 +77,6 @@ fn writeGraphIndex(ticket: u32, index: u32) {
 export const deferredTrace = queue + /* wgsl */ `
 var<private> graphSuspended: bool;
 var<private> graphFast: bool;
-var<private> graphLight: bool;
 var<private> graphMiss: bool;
 var<private> graphSave: u32;
 var<private> graphMax: f32;
@@ -158,9 +157,8 @@ fn restoreSurface(si:ptr<function,SurfaceInteraction>) {
   atomicAdd(&graphQ.fast,1u);
 }
 fn graphRequest(id: i32, base: i32) -> u32 {
-  if (graphLight) { atomicAdd(&graphQ.lights,1u); }
   let index = graphLast-1u;
-  if (!graphReady || graphLight || i32(materialsBuffer[graphQ.paths[index].material]._padding2)+2 != base || i32(materialsBuffer[graphQ.paths[index].material]._padding1) != id) {
+  if (!graphReady || i32(materialsBuffer[graphQ.paths[index].material]._padding2)+2 != base || i32(materialsBuffer[graphQ.paths[index].material]._padding1) != id) {
     atomicAdd(&graphQ.mismatch,1u); graphSuspended = true; return 0u;
   }
   graphReady = false;
@@ -227,7 +225,6 @@ fn countHits(@builtin(global_invocation_id) g: vec3u) {
   graphQ.paths[index].color = vec3f(f32(rank), f32(bin), 0.);
 }
 // The opposite half of the index ring is free until tracing resumes.
-// Only graphPass consumes the permutation. Resume keeps the original order.
 fn sortedTicket(lane: u32) -> u32 {
   return graphQ.first + arrayLength(&graphQ.paths) + lane;
 }
@@ -246,6 +243,9 @@ fn graphPass(@builtin(global_invocation_id) g: vec3u) {
   let lane = graphLane(g);
   if (graphQ.first + lane >= graphQ.attempted) { return; }
   let index = readGraphIndex(sortedTicket(lane));
+  // The incoming range is dead after orderHits. Copy the permutation
+  // here because resume can overwrite the opposite half with new tickets.
+  writeGraphIndex(graphQ.first + lane, index);
   let h = &graphQ.paths[index];
   let id = i32(materialsBuffer[(*h).material]._padding1);
   let base = i32(materialsBuffer[(*h).material]._padding2)+2;

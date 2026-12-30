@@ -123,6 +123,7 @@ export default function rayTraceCompute(options: RayTraceShaderOptions, sceneInt
   const materialHooks = options.materialHooks ?? {};
   const radianceInstrumentation = !!options.radianceOutputs;
   const sharedGraph = materialHooks.graph?.precomputed !== undefined;
+  const sharedGraphEmission = sharedGraph && !materialHooks.deferred;
   const maxPathEvents = options.maxPathEvents ?? MAX_PATH_EVENTS_NATIVE;
   const research = options.hasVolumes ? undefined : researchTransport()?.compute(options);
   const enabled = research?.enabled ?? false;
@@ -134,8 +135,7 @@ export default function rayTraceCompute(options: RayTraceShaderOptions, sceneInt
   hasVolumes = false, lightTracing = false,photonMapping=false,photonMaxDepth=20,
   hasAnisotropyDirections = false, hasCoatNormals = false,
   hasAlpha = true, hasSceneAlpha = true, blasLayoutMask = 1, spectral, sceneCapabilities,
-  dynamicEnvironment = false,
-  radianceOutputs = false,
+  dynamicEnvironment = false, radianceOutputs = false,
   materialCapabilities = ALL_MATERIAL_SHADER_CAPABILITIES,
   lightCapabilities
 } = options;
@@ -245,7 +245,7 @@ ${envMapWgsl}
 ${samplingWgsl}${indexedJitter ? haltonWgsl : ''}
 ${spectrumWgsl}
 ${createOpenPbrBsdfWgsl(hasAnisotropyDirections, hasCoatNormals, materialHooks, radianceInstrumentation, pairGuides)}
-${createSampleLightWgsl(options.emissiveInstanceIndices, !!materialHooks.graph?.emission, materialHooks.graph?.precomputed !== undefined, options.lightTree, !!materialHooks.environment)}${inputHooks?.declarations ?? ''}
+${createSampleLightWgsl(options.emissiveInstanceIndices, !!materialHooks.graph?.emission, sharedGraphEmission, options.lightTree, !!materialHooks.environment)}${inputHooks?.declarations ?? ''}
 
 // Index of the path vertex currently being shaded.
 var<private> bounceIndex: u32 = 0u;
@@ -298,7 +298,7 @@ ${enabled || lightTracing || photonMapping ? causticPartitionWGSL(enabled, light
 const CAUSTIC_MNEE=${enabled};
 const CAUSTIC_MNEE_MAX_DEPTH=${partitionDepth}u;
 const CAUSTIC_PHOTON_MAX_DEPTH=${photonMaxDepth}u;
-`+photonQuerySource(debugGroup, !lightTracing && (options.photonDirectSubset ?? true)):''}${hasVolumes ? createVolumeWgsl(options.volumeMode, lightTracing || photonMapping, volumeLighting) : ''}${createSampleMaterialWgsl(hasAnisotropyDirections, hasCoatNormals, enabled || lightTracing || photonMapping, research?.contribution,photonMapping,options.channelIndependentRis,materialHooks.graph?.precomputed !== undefined, queryPoints, earlyScattering, radianceOutputs, hasVolumes ? options.volumeMode ?? 'analytic' : undefined, pairGuides, transparentShadows, options.packedPaneFlags, options.lightTree)}
+`+photonQuerySource(debugGroup, !lightTracing && (options.photonDirectSubset ?? true)):''}${hasVolumes ? createVolumeWgsl(options.volumeMode, lightTracing || photonMapping, volumeLighting) : ''}${createSampleMaterialWgsl(hasAnisotropyDirections, hasCoatNormals, enabled || lightTracing || photonMapping, research?.contribution,photonMapping,options.channelIndependentRis,sharedGraphEmission, queryPoints, earlyScattering, radianceOutputs, hasVolumes ? options.volumeMode ?? 'analytic' : undefined, pairGuides, transparentShadows, options.packedPaneFlags, options.lightTree)}
 ${createSampleShadowCatcherWgsl(queryPoints, earlyScattering)}
 ${queryPoints ? createQueryPointsWgsl(earlyScattering, radianceInstrumentation) + '\n' : ''}
 // Output
