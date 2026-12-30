@@ -89,13 +89,17 @@ with paths and reasons.
 - Update TypeScript packing and WGSL uniform or storage layouts together and
   run contract tests. For large WGSL value structs, update [layout contracts
   and GPU benchmarks](docs/technical/megakernel-value-layouts.md).
-- Develop and test shared algorithms on Web first. Start native work, including
-  tests and gates, only after Web review and merge. Validate the port against
-  the merged Web behavior.
-- For optimizations, cover Web and native, ordinary, spatially denoised and
-  temporal rendering, stills and sequences, single and batched sampling.
-  Reuse where applicable, verify speed and image consistency, and explain
-  exclusions and validation gaps.
+- Plan features and optimizations for stills and animation on WebGPU, native
+  HWRT and native software across macOS, Windows and Linux (including Colab).
+  Include ordinary, spatially denoised and temporal rendering with single and
+  batched sampling.
+- Optimizations apply to all scenes and rendering paths by default. Do not add
+  restrictions or opt-in flags unless the user explicitly requests them.
+  Reuse shared code and treat blocked paths as unfinished work.
+- Verify which paths actually ran. Report fallbacks, performance and image
+  comparisons, and flag unsupported, deferred or untested paths explicitly.
+  Track each temporary gap, its reason and next step in the plan or a linked
+  issue. Report open gaps to the user at each handoff and before merge.
 - For display composition, denoising order or scheduling, keep Web and native
   implementations independent, with no shared runtime frame plan. Update both,
   their execution and event tests, and the relevant fixture in

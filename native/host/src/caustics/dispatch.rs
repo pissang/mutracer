@@ -56,7 +56,8 @@ fn emit(
                 );
                 continue;
             }
-            RayPipeline::Compute(pipeline) => pipeline,
+            RayPipeline::Compute(pipeline, _) => pipeline,
+            RayPipeline::InlineSource(..) => unreachable!("caustic emission has its own pipeline"),
         };
         let mut pass = commands
             .encoder

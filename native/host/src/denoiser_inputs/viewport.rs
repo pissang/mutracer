@@ -11,11 +11,35 @@ pub(super) struct Capture {
 }
 
 impl Capture {
-    pub(super) fn new(gpu: &GpuDevice, trace: &CachedPipeline) -> crate::Result<Self> {
+    pub(super) fn new(scene: &ProducerScene, trace: &CachedPipeline) -> crate::Result<Self> {
+        let gpu = &scene.gpu;
+        let inline = scene
+            .continuation
+            .as_ref()
+            .map(|q| q.guide_source())
+            .transpose()?
+            .flatten()
+            .map(|source| {
+                let shader = if trace.pipeline.fragment() {
+                    crate::fragment_hwrt::augment_wgsl(
+                        &source,
+                        &["aovTrace", "aovTraceCenter"],
+                        crate::fragment_hwrt::Launch::Raster { checked: false },
+                    )
+                    .0
+                } else {
+                    source
+                };
+                gpu.device
+                    .create_shader_module(wgpu::ShaderModuleDescriptor {
+                        label: Some("Temporal inline guides"),
+                        source: wgpu::ShaderSource::Wgsl(shader.into()),
+                    })
+            });
         let aov = crate::aov::create_pipelines(
             gpu,
             &trace.layouts,
-            &trace._shader,
+            inline.as_ref().unwrap_or(&trace._shader),
             false,
             trace.pipeline.fragment(),
             &[

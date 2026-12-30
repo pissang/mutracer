@@ -48,6 +48,8 @@ const mocks = vi.hoisted(() => {
   }
   class TracePass extends Pass {
     static latest: TracePass;
+    materialQueue?: GPUBuffer;
+    rejectMaterialQueue = vi.fn();
     constructor() { super(); TracePass.latest = this; }
     graphs = {status: 'idle' as MaterialGraphCompilationState['status'], diagnostics: [] as MaterialGraphCompilationState['diagnostics'],
       generation: 0, recordFrame: vi.fn(), recordGpuSample: vi.fn()};
@@ -855,6 +857,33 @@ it.each(['normal', 'albedo', 'shadowCatcher', 'depth'] as const)('keeps %s diagn
   const denoiser = completedDenoiser(), execute = vi.spyOn(denoiser, 'denoise');
   await pipeline.performDenoise!({kind:'oidn',sceneLinear:false,denoiser},undefined).catch(()=>false);
   expect(execute).not.toHaveBeenCalled();
+  pipeline.dispose();
+});
+
+it.each([false, true])('submits the whole offline batch and verifies every material receipt before publishing (reject %s)', async reject => {
+  const pipeline = createPipeline(false);
+  const camera = new Camera({projection: 'perspective'});
+  const pass = mocks.TracePass.latest;
+  pass.materialQueue = {} as GPUBuffer;
+  const resolve: (() => void)[] = [];
+  vi.spyOn(pipeline.device, 'createBuffer').mockImplementation(() => {
+    const index = resolve.length;
+    const ready = new Promise<void>(done => resolve.push(done));
+    const header = new Uint32Array([1, 1, 1, 1, Number(reject && index === 1), 1, 0, 0, 1, 0, 0, 0]);
+    return {mapAsync: () => ready, getMappedRange: () => header.buffer, destroy() {}} as unknown as GPUBuffer;
+  });
+  pipeline.setOfflineRenderOptions({samplesPerBatch: 3, deferPostProcess: true, sampleSequenceOffset: 0});
+  expect(pipeline.trace(camera, 3)).toBe(true);
+  expect(pass.createPass).toHaveBeenCalledTimes(3);
+  resolve[0](); resolve[2]();
+  await Promise.resolve();
+  expect(pipeline.trace(camera, 3)).toBe(true);
+  expect(pipeline.getTotalSamplesRendered()).toBe(0);
+  resolve[1]();
+  await Promise.resolve();
+  expect(pipeline.trace(camera, 3)).toBe(reject);
+  expect(pass.rejectMaterialQueue).toHaveBeenCalledTimes(Number(reject));
+  expect(pipeline.getTotalSamplesRendered()).toBe(reject ? 0 : 3);
   pipeline.dispose();
 });
 

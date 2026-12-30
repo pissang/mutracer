@@ -24,9 +24,9 @@
     }
     @compute @workgroup_size(1) fn prepareDraw() {
       q.attempted = atomicLoad(&q.count);
-      let capacity = arrayLength(&q.records);
-      let valid = min(q.attempted, capacity);
+      let valid = min(q.attempted, arrayLength(&q.records));
       atomicStore(&q.count, valid);
+      let capacity = arrayLength(&q.records);
       q.resume = 1024u;
       let rows = (valid + q.resume - 1u) / q.resume;
       let height = (capacity + q.resume - 1u) / q.resume;

@@ -56,7 +56,7 @@ pub(crate) fn set_target(
     let packet = std::panic::catch_unwind(AssertUnwindSafe(|| {
         volume
             .packet(|mode| {
-                retained.target_with_reflections(
+                let mut packet = retained.target_with_reflections(
                     settings,
                     size,
                     quality,
@@ -73,7 +73,15 @@ pub(crate) fn set_target(
                     options.center_material,
                     options.window,
                     mode,
-                )
+                )?;
+                // The Rust render owns denoiser selection. Patch the shared AOT trace
+                // template before the target caches it for all sampling paths.
+                if !packet.captures_viewport() {
+                    let offset = layout::ray_uniform::REFLECTED_METAL_GUIDES;
+                    packet.trace[offset..offset + 4]
+                        .copy_from_slice(&u32::from(options.reflected_metal_guides).to_le_bytes());
+                }
+                Ok(packet)
             })
             .map_err(rejected)
     }));
@@ -103,13 +111,6 @@ pub(crate) fn set_target(
                 }
                 error
             })?;
-        // The Rust render owns denoiser selection. Patch the shared AOT trace
-        // template before the target caches it for all sampling paths.
-        if !packet.captures_viewport() {
-            let offset = layout::ray_uniform::REFLECTED_METAL_GUIDES;
-            packet.trace[offset..offset + 4]
-                .copy_from_slice(&u32::from(options.reflected_metal_guides).to_le_bytes());
-        }
         // Publish only after the target pipeline is ready.
         let compiled =
             scene.target_pipeline(&mut packet, options.pixel_list, options.pending_pipeline)?;

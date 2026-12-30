@@ -14,14 +14,14 @@ mod metal_tlas;
 pub struct NativeLayout {
     #[serde(default)]
     pub material_graphs: Vec<crate::api::MaterialGraphDiagnostic>,
+    #[serde(default)]
+    pub deferred_materials: bool,
     pub has_alpha: bool,
     pub attribute_stride_bytes: usize,
     pub position_offset_bytes: usize,
     pub blas_offset: usize,
     pub is_empty: bool,
-    #[serde(default)]
     pub instance_count: Option<usize>,
-    #[serde(default)]
     pub instance_capacity: Option<usize>,
     #[serde(default)]
     pub bvh_capacity_bytes: Option<usize>,

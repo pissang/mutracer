@@ -23,7 +23,7 @@ impl JobMode {
 }
 
 pub(super) struct Flight {
-    remaining: std::collections::VecDeque<wgpu::CommandBuffer>,
+    remaining: sampling_batch::StripQueue,
     ahead: usize,
     start: u32,
     aov_merged: bool,
@@ -62,7 +62,8 @@ impl Flight {
         }
         let n = self.remaining.len().min(self.ahead - pending);
         let recording = native_completion::Recording::resume(std::mem::take(&mut self.native));
-        gpu.queue.submit(self.remaining.drain(..n));
+        gpu.queue
+            .submit(self.remaining.drain(..n).map(sampling_batch::Strip::finish));
         self.native = recording.finish();
         self.done = self
             .native
@@ -187,6 +188,10 @@ fn advance(context: &mut Context, owner: Option<&GpuScene>, budget: u32) -> Resu
         {
             return flight.native.check_deadline();
         }
+        // Metal can retire all render passes before the final header copy is mapped.
+        if result.is_ok() && flight.remaining.is_empty() && target.pending_material() {
+            return flight.native.check_deadline();
+        }
         // A superseded view can roll back to the last verified checkpoint.
         // The stop below prevents replaying a single ray for the old camera.
         let restarted = if !flight.remaining.is_empty() && result.is_ok() {
@@ -198,6 +203,12 @@ fn advance(context: &mut Context, owner: Option<&GpuScene>, budget: u32) -> Resu
         };
         let flight = job.flight.take().unwrap();
         gpu.release_sampling(&flight.done);
+        let restarted = restarted
+            || (target.verifying_material()
+                && owner
+                    .or(context.scene.as_ref())
+                    .ok_or("Missing render target scene")?
+                    .retry_material(target)?);
         if restarted {
             job.prepared = None;
             if target.samples == 0 {
@@ -345,7 +356,7 @@ fn submit_flight(scene: &GpuScene, t: &Target, job: &mut RenderJob, budget: u32)
     } else {
         job.following
     };
-    if next > 0 && t.batched() {
+    if next > 0 && t.batched() && !t.verifying_material() {
         let count = t.sampling_flight_samples(gpu, budget.min(next));
         job.prepared = scene.prepare_next(t, end, count, job.following == 0 && end + count == goal);
     }

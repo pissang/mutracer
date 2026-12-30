@@ -84,6 +84,9 @@ export function appendGraphPrograms(chunks: (number[] | Float32Array)[], base: n
         if (!slots) parameters.set(key, slots = []);
         slots.push(start + 2);
     }
+    // normalMapScale.x in the program header groups hits by program, independent
+    // of parameter values and the variable number of instruction records.
+    let programIndex = 0;
     for (const [key, program] of programs) {
         headers.set(key, base + chunks.length);
         const bases = parameters.get(key) ?? [];
@@ -100,7 +103,7 @@ export function appendGraphPrograms(chunks: (number[] | Float32Array)[], base: n
         }
         const header = new Float32Array(MATERIAL_FLOAT_COUNT);
         const [low, high] = graphTerminalMask(program.surface.terminals.concat(program.opacity.terminals));
-        header.set([...packed.slice(0, 3).map(e => e.length / GRAPH_INSTRUCTION_FLOATS), low, high, shadowCount]);
+        header.set([...packed.slice(0, 3).map(e => e.length / GRAPH_INSTRUCTION_FLOATS), low, high, shadowCount, ++programIndex]);
         chunks.push(header);
         const end = chunks.length + Math.ceil(capacity / LANES);
         let lane = 0, record = header;

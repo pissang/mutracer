@@ -15,7 +15,8 @@ import { WGPUCanvasSurface } from './WGPUCanvasSurface.js';
 import { WGPUScratchBuffer } from './WGPUScratchBuffer.js';
 import { WGPUScratchTexture } from './WGPUScratchTexture.js';
 import { ScratchPool } from './ScratchPool.js';
-import { GPUTraceQueue } from './GPUTraceQueue.js';
+import {captureMaterialQueue, type MaterialReceipt} from './materialReceipt.js';
+import { createTimeQuery, GPUTraceQueue } from './GPUTraceQueue.js';
 import { makeRenderPipeline, type TraceSettings, type RenderPipeline } from './renderPipeline.js';
 import { textureBytes } from './gpuMemory.js';
 import type { TargetPipeline } from './accumulationTarget.js';
@@ -53,31 +54,6 @@ export interface WGPURenderingPipelineOptions {
   materialTextures?: MaterialTextureSelection;
   pathCompaction?: boolean; lightSampling?: import('./lightConstants.js').LightSamplingMode;
   shaderPrefetch?: 'off' | 'editing';
-}
-
-function createTimeQuery(device: GPUDevice) {
-  try {
-    const querySet = device.createQuerySet({
-      type: 'timestamp',
-      count: 16
-    });
-    const resolveBuffer = device.createBuffer({
-      size: querySet.count * 8,
-      usage: GPUBufferUsage.QUERY_RESOLVE | GPUBufferUsage.COPY_SRC
-    });
-    const resultBuffer = device.createBuffer({
-      size: resolveBuffer.size,
-      usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ
-    });
-    return {
-      querySet,
-      resolveBuffer,
-      resultBuffer
-    };
-  } catch (e) {
-    console.error(e);
-    return undefined;
-  }
 }
 
 function makeWGPUAccumulationTarget(
@@ -341,7 +317,8 @@ output.color = color;
     rayTracePass.setJitter(jitterX / width, jitterY / height, previewJitter && execution ? execution.maxSamples : 0);
   }
 
-  function sample(clear: boolean, tiles: [number, number]) {
+  const receipts: MaterialReceipt[] = [];
+  function sample(clear: boolean, tiles: [number, number], last = true) {
     const encoder = device.createCommandEncoder();
     rayTracePass.setSampleCount(sampleCount + sampleSequenceOffset);
     rayTracePass.setSampleSequenceOffset(sampleSequenceOffset, sqrtRoulette, execution?.volumeLightSamples);
@@ -379,8 +356,10 @@ output.color = color;
       if (graphTimestamp) encoder.copyBufferToBuffer(activeTimeQuery.resolveBuffer, 0, graphTimestamp, 0, 16);
     }
 
-    // TODO if encoder is not submitted. The uniform buffer will be replaced
+    const queue = rayTracePass.materialQueue;
+    const check = queue && captureMaterialQueue(device, encoder, queue, last);
     device.queue.submit([encoder.finish()]);
+    if (check) receipts.push(check());
 
     if (graphTimestamp) {
       const view = tileTimingGeneration, tileCount = tiles[0] * tiles[1];
@@ -803,9 +782,24 @@ label: 'Render complete image', size: { width, height }, format: displayTexture.
     // complete image stay valid, and only Render's restart discards them.
     if (compiling(camera, offlineSamplesPerBatch > 0)) return true;
 
+    // Never expose a partly traced sample. Ignore receipts invalidated by a restart.
+    if (receipts.length && !isFirstFrame) {
+      if (receipts.some(r => r.valid === undefined)) return true;
+      const valid = receipts.every(r => r.valid), completed = receipts.filter(r => r.last).length;
+      receipts.length = 0;
+      if (!valid) {
+        rayTracePass.rejectMaterialQueue();
+        isFirstFrame = true;
+        return true;
+      }
+      if (completed) {
+        sampleCount += completed;
+        return finishTrace(camera, sampleCount - completed, maxSamples, offlineSamplesPerBatch === 0 && batchSamples);
+      }
+    }
     const resetAccumulation = isFirstFrame;
-    if (resetAccumulation) aov.reset();
     if (resetAccumulation) {
+      receipts.length = 0; aov.reset();
       postProcessPending = false;
       bloomSamples = 0;
       denoiseValid = false;
@@ -906,7 +900,7 @@ label: 'Render complete image', size: { width, height }, format: displayTexture.
         }
       } else {
         rayTracePass.setSampleTiles(columns, rows, xIndex, yIndex);
-        sample(sampleCount === 0 && isFirstTile, [columns, rows]);
+        sample(sampleCount === 0 && isFirstTile, [columns, rows], isLastTile);
         if (realtime && !isPredictingFrame && sampleTimeMs !== undefined) traceQueue.track(sampleTimeMs / (columns * rows));
         if (isLastTile) sampleCount++;
       }
@@ -916,7 +910,12 @@ label: 'Render complete image', size: { width, height }, format: displayTexture.
       sampleCount < renderSampleTarget
     );
 
-    // Not displaying on screen for prediciting frame.
+    // Preserve the tile schedule. Publish the batch only after every header is verified.
+    if (receipts.length) { sampleCount = frameSampleCount; return true; }
+    return finishTrace(camera, frameSampleCount, maxSamples, realtime);
+  }
+
+  function finishTrace(camera: Camera, frameSampleCount: number, maxSamples: number, realtime: boolean) {
     if (isPredictingFrame) {
       // This hidden timing probe has not resolved the OIDN input textures.
       // Exclude it from progressive samples so a 1spp target cannot denoise
@@ -924,7 +923,7 @@ label: 'Render complete image', size: { width, height }, format: displayTexture.
       sampleCount = 0;
       return false;
     }
-    rayTracePass.graphs?.recordFrame(sampleCount - frameSampleCount, sampleCount, renderSampleTarget, tileTimingGeneration);
+    rayTracePass.graphs?.recordFrame(sampleCount - frameSampleCount, sampleCount, maxSamples, tileTimingGeneration);
 
     if (!skipAovs && sampleCount !== frameSampleCount && execution?.aovs?.length) {
       // Display AOVs only add detail: keep the first beauty image's latency and
@@ -934,12 +933,12 @@ label: 'Render complete image', size: { width, height }, format: displayTexture.
       const aovTarget = display && sampleCount < maxSamples ? Math.min(sampleCount - 1, aov.samples + 1) : sampleCount;
       if (aovTarget > 0) rayTracePass.renderAovs(aov, camera, aovTarget, Math.min(execution.aovSamples ?? 16, display ? DISPLAY_AOV_SAMPLE_CAP : Infinity), execution.aovs, display, previewJitter, execution.viewportGuides);
     }
-    if (sampleCount !== frameSampleCount && realtime && realtimeDeferPostProcess && sampleCount < renderSampleTarget) {
+    if (sampleCount !== frameSampleCount && realtime && realtimeDeferPostProcess && sampleCount < maxSamples) {
       postProcessPending = true;
-    } else if (sampleCount !== frameSampleCount && (!deferPostProcess || sampleCount >= renderSampleTarget)) {
+    } else if (sampleCount !== frameSampleCount && (!deferPostProcess || sampleCount >= maxSamples)) {
       postProcessPending = false;
       const encoder = device.createCommandEncoder();
-      drawPostProcess(encoder, sampleCount >= renderSampleTarget, true);
+      drawPostProcess(encoder, sampleCount >= maxSamples, true);
     }
     if (sampleCount !== frameSampleCount) {
       sampleRenderedCallback(

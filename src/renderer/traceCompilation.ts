@@ -1,3 +1,10 @@
+import {WGPU_SCENE_FEATURE_BITS} from './WGPUSceneFeatures.js';
+import {MATERIAL_TEXTURE_FEATURE_BITS} from './materialTextureSlots.js';
+import {ALL_MATERIAL_SHADER_CAPABILITIES, LIGHT_SHADER_CAPABILITIES} from './shaderCapabilities.js';
+import type {TraceContinuation} from './volumeContinuation.js';
+import type {GraphPlan} from './materialGraph/state.js';
+import type {SceneEnvironmentCache} from './sceneLightChanges.js';
+import type {ShaderCapabilities} from './shaderCapabilities.js';
 import {GraphCompileCalibration, GraphCompileClock, graphCompilerBackend} from './shaderCompilePolicy.js';
 import type {ShaderCompilationDiagnostics} from './RenderingPipeline.js';
 import type {WGPUShaderCache} from './WGPUShaderCache.js';
@@ -85,3 +92,61 @@ export function requestTracePipelines(cache: WGPUShaderCache, layout: GPUPipelin
     }
   }));
 }
+
+// AOV and depth queries have no saved beauty hit. Only build their inline
+// module on first use. Deferred beauty variants always bake their constants.
+export function traceQueryStage(cache: Pick<WGPUShaderCache, 'createShaderModule'>, source: () => string): GPUProgrammableStage {
+  let module: GPUShaderModule | undefined;
+  return {get module() {
+    return module ??= cache.createShaderModule({label: 'Trace queries', code: source()});
+  }};
+}
+
+/** One compiled shader configuration. Its compilation task owns all of these fields. */
+export interface TraceVariant {
+  material?: GPUComputePipeline[];
+  guidePipeline?: GPUComputePipeline;
+  continuation?: TraceContinuation;
+  graphKey: string;
+  graphRevision: number;
+  baseSignature: string;
+  status: 'pending' | 'ready' | 'failed';
+  settled: Promise<void>;
+  capabilities: ShaderCapabilities;
+  structureKey: string;
+  diagnostics: ShaderCompilationDiagnostics;
+  pipeline?: GPUComputePipeline;
+  depthCompute?: GPUProgrammableStage;
+  lightEmitter?: GPUComputePipeline;
+  photonEmitter?: GPUComputePipeline;
+  error?: unknown;
+}
+export interface TraceRequest {
+  world?: SceneEnvironmentCache['world']; worldKey?: string;
+  /** An accepted editing family may add scene bevel after calibration changes. */
+  editingFamily?: string;
+  constants: Record<string, boolean | number>; hasAlpha: boolean; hasSceneAlpha: boolean; defineCode: string;
+  pipelineConstantsKeys: string[]; structureKey: string; capabilities: ShaderCapabilities; baseSignature: string;
+  continuation?: TraceContinuation; lightTree: boolean;
+  signature: string; graphPlan: GraphPlan; fallbackSignature: string; blasLayoutMask: number;
+  captureReflections: boolean;
+}
+
+/** Structure flags the editing variant enables. Each only adds code that per-material data
+ * gates, so scenes without the feature render the same through it. */
+const EDITING_STRUCTURE = {HAS_MEDIUM: true, USE_UV1: true, USE_ANISOTROPY_DIRECTIONS: true, USE_COAT_NORMAL_FRAMES: true};
+/** With the universal graph interpreter the editing variant also enables the features graph
+ * terminals select: alpha for opacity (coverage is per-material data) and frames from vertex
+ * tangents whenever the geometry has them, as graph frames do (see materialGraphConstants).
+ * Without it these stay out: on slow compilers they cost more compile time than they save. */
+export const editingStructure = (universal: boolean, geometry?: {tangent?: unknown}) => universal ?
+  {...EDITING_STRUCTURE, HAS_ALPHA: true, HAS_ALPHA_MASK: true, HAS_ALPHA_BLEND: true, USE_TANGENT: geometry?.tangent != null} : EDITING_STRUCTURE;
+const EDITING_SCENE_CAPABILITIES = WGPU_SCENE_FEATURE_BITS.HAS_COAT | WGPU_SCENE_FEATURE_BITS.HAS_FUZZ |
+  WGPU_SCENE_FEATURE_BITS.HAS_THIN_FILM | WGPU_SCENE_FEATURE_BITS.HAS_SUBSURFACE;
+const UNIVERSAL_TEXTURE_CAPABILITIES = Object.values(MATERIAL_TEXTURE_FEATURE_BITS).reduce((bits, bit) => bits | bit, 0);
+export const editingShaderCapabilities = (required: ShaderCapabilities, universal: boolean): ShaderCapabilities => ({
+  SCENE_CAPABILITIES: required.SCENE_CAPABILITIES | EDITING_SCENE_CAPABILITIES | (universal ? UNIVERSAL_TEXTURE_CAPABILITIES : 0),
+  MATERIAL_CAPABILITIES: required.MATERIAL_CAPABILITIES | ALL_MATERIAL_SHADER_CAPABILITIES,
+  // Graph emission adds emissive triangles to light sampling.
+  LIGHT_CAPABILITIES: required.LIGHT_CAPABILITIES | (universal ? LIGHT_SHADER_CAPABILITIES.emissive : 0)
+});

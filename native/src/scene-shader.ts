@@ -1,0 +1,30 @@
+import {materialGraphShaderIR} from '../../src/renderer/materialGraph/specialize.js';
+import {wgpuShaderSource} from '../../src/renderer/wgpuShaderSource.js';
+import {CONTINUATION, RESOURCE} from './layout.js';
+import type {NativeGraphPlan} from './material-graph.js';
+import {nativeIntersections} from './intersections.wgsl.js';
+import {samplingEntry} from './sampling-probe.wgsl.js';
+import {nativeShaderVariant} from './shader-variants.js';
+
+/** Inputs of the production shader, retained for target quality and sampling variants. */
+export interface SceneShader {
+  singleBox?: boolean; graphs?: NativeGraphPlan;
+  constants: Record<string, boolean | number>; features: Parameters<typeof wgpuShaderSource>[1];
+  variantFlags: number; isEmpty: boolean; hardware: boolean; opaqueClosest: boolean;
+}
+/** Production WGSL: the software shader, or the ray-query shader for hardware scenes. */
+export function productionShader(id: number, shader: SceneShader, split = false): Uint8Array {
+  const {constants, variantFlags, isEmpty, hardware, opaqueClosest} = shader;
+  const features = split ? shader.features : nativeGraphFeatures(shader.features, shader.graphs);
+  const extra = split ? features.materialHooks?.deferred : undefined;
+  return nativeShaderVariant(id, constants, features, extra ? variantFlags | CONTINUATION.MATERIAL : variantFlags,
+    () => id === RESOURCE.HWRT_SHADER
+    ? 'enable wgpu_ray_query;\n' + wgpuShaderSource(constants, {...features, samplingEntry: samplingEntry(features.workgroupSize)}, true,
+        transparentShadows => nativeIntersections({...features, transparentShadows}, isEmpty, false, false, hardware, opaqueClosest))
+    : wgpuShaderSource(constants, features, true), shader.graphs?.key ?? '');
+}
+export function nativeGraphFeatures(features: Parameters<typeof wgpuShaderSource>[1], plan: NativeGraphPlan | undefined, split = false): Parameters<typeof wgpuShaderSource>[1] {
+  const caustics=!!features.lightTracing||!!features.photonMapping;
+  return {...features, materialHooks: {...materialGraphShaderIR(plan?.specialized ?? [],
+    features.hasAnisotropyDirections || features.hasCoatNormals, plan?.interpreter, true, !caustics, features.world, split), causticGraphFlags:caustics&&!!plan?.key}};
+}

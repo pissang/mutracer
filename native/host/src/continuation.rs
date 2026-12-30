@@ -1,9 +1,10 @@
-//! Metal HWRT continuation for beauty and temporal targets. AOT confirms eligibility
+//! Path continuation for beauty and temporal targets. AOT confirms eligibility
 //! from the packed volume, sampler and baked shader features.
 use super::*;
 use layout::continuation as wire;
 
 mod adaptive;
+mod material;
 mod policy;
 use adaptive::History;
 pub(super) use adaptive::Usage;
@@ -17,7 +18,31 @@ struct Config {
     budget: usize,
 }
 
+pub(super) fn has_deferred_materials(scene: &Scene) -> bool {
+    scene
+        .native_layout
+        .as_ref()
+        .is_some_and(|l| l.deferred_materials)
+}
+
+pub(super) fn defer_inline(scene: &Scene) -> bool {
+    has_deferred_materials(scene) && Config::read().for_target(true).mode == wire::MATERIAL
+}
+
 impl Config {
+    // Only replace the automatic survey for eligible mixed graphs. AOT still
+    // validates the exact shader, and reserve checks device memory headroom.
+    fn for_target(self, material: bool) -> Self {
+        if material && self.mode == wire::PROBE && self.budget >= wire::GRAPH_MIB {
+            Self {
+                mode: wire::MATERIAL,
+                budget: wire::GRAPH_MIB,
+            }
+        } else {
+            self
+        }
+    }
+
     fn read() -> Self {
         let name = std::env::var_os("MUTRACER_NATIVE_VOLUME_CONTINUATION");
         let budget = std::env::var_os("MUTRACER_NATIVE_CONTINUATION_MIB");
@@ -118,7 +143,7 @@ impl Request {
         &self,
         build: impl Fn(usize) -> Result<scene::TargetPacket>,
     ) -> Result<scene::TargetPacket> {
-        self.try_packet(build, |plan, mode| {
+        let mut packet = self.try_packet(&build, |plan, mode| {
             let history = self.history.as_ref();
             let check = history.filter(|h| h.check.is_some());
             if let Some(queue) = &plan.reuse
@@ -147,7 +172,16 @@ impl Request {
                 },
                 |error| error.to_string().into(),
             )
-        })
+        })?;
+        if packet.volume == wire::MATERIAL {
+            // Prepare metadata outside the registry. Compile only if verification fails.
+            packet
+                .scratch
+                .as_mut()
+                .ok_or("Missing material queue")?
+                .guard = Some(Arc::new(material::Guard::new(build(0)?)));
+        }
+        Ok(packet)
     }
 
     fn try_packet(
@@ -239,6 +273,11 @@ fn plan(
     size: [u32; 2],
     camera: &[u8; 128],
 ) -> Request {
+    let config = config.for_target(
+        options.sample_tiles.is_none()
+            && !options.viewport_guides
+            && has_deferred_materials(&scene.scene),
+    );
     if config.mode == 0 || !eligible(scene, options, reflected) {
         return Request::default();
     }
@@ -264,7 +303,9 @@ fn plan(
 impl Cache {
     fn remember_controls(&mut self, queue: Option<&Queue>) {
         if self.controls.is_none()
-            && let Some(d) = queue.and_then(Queue::dispatch)
+            && let Some(d) = queue
+                .filter(|q| q.mode != wire::MATERIAL)
+                .and_then(Queue::dispatch)
         {
             self.controls = Some(Controls {
                 reset: d.reset.pipeline.clone(),
@@ -288,7 +329,15 @@ impl Cache {
             return Request::default();
         }
         let limit = config.budget.min(crate::memory_budget::bytes() / MIB);
-        let available = headroom(device);
+        // The existing volume survey needs Metal working-set telemetry. Material
+        // scratch also has a fixed budget and a checked allocation on compute devices.
+        let available = if gpu.info.backend == wgpu::Backend::Metal {
+            headroom(device)
+        } else if config.mode == wire::MATERIAL {
+            crate::memory_budget::bytes()
+        } else {
+            return Request::default();
+        };
         let limits = device.limits();
         let reuse = |mode, bytes: usize| {
             previous
@@ -305,7 +354,7 @@ impl Cache {
                 break;
             }
             if let Some(bytes) = allocation(&limits, mib) {
-                if bytes + argument_bytes(fragment) > available
+                if bytes + argument_bytes(fragment, queued_mode) > available
                     && reuse(queued_mode, bytes).is_none()
                 {
                     continue;
@@ -380,7 +429,7 @@ impl Cache {
         } else if mode == wire::PROBE {
             2 * bytes
         } else {
-            bytes + argument_bytes(fragment)
+            bytes + argument_bytes(fragment, mode)
         };
         let extra = if transfer.is_none() && history.as_ref().is_some_and(|h| h.check.is_some()) {
             wire::HEADER
@@ -414,9 +463,18 @@ pub(crate) struct Viewport {
     usage: Option<Usage>,
 }
 impl Viewport {
-    pub(crate) fn request(&self, gpu: &GpuDevice, size: [u32; 2], camera: &[u8; 128]) -> Request {
-        let config = Config::read();
-        if !matches!(config.mode, wire::ON | wire::SURFACE | wire::PROBE) {
+    pub(crate) fn request(
+        &self,
+        snapshot: &crate::denoiser_inputs::ProducerScene,
+        size: [u32; 2],
+        camera: &[u8; 128],
+    ) -> Request {
+        let gpu = &snapshot.gpu;
+        let config = Config::read().for_target(has_deferred_materials(&snapshot.scene));
+        if !matches!(
+            config.mode,
+            wire::ON | wire::SURFACE | wire::PROBE | wire::MATERIAL
+        ) {
             return Request::default();
         }
         self.cache
@@ -445,9 +503,10 @@ impl Viewport {
 }
 
 pub(crate) fn supports_queue(scene: &GpuScene, additional_storage: usize) -> bool {
-    scene.hwrt_shader
-        && scene.hardware.is_some()
-        && scene.gpu.info.backend == wgpu::Backend::Metal
+    (has_deferred_materials(&scene.scene)
+        || (scene.hwrt_shader
+            && scene.hardware.is_some()
+            && scene.gpu.info.backend == wgpu::Backend::Metal))
         && fits(
             &scene.gpu.device.limits(),
             scene.storage_count(false, false) + additional_storage,
@@ -485,7 +544,7 @@ fn eligible(scene: &GpuScene, options: &context::TargetOptions<'_>, reflected: b
 pub(super) fn extend(scene: &mut Scene, volume: usize) {
     let queued = matches!(
         volume,
-        wire::COMPACT | wire::COUNT | wire::SURFACE | wire::PROBE | wire::ON
+        wire::COMPACT | wire::COUNT | wire::SURFACE | wire::PROBE | wire::ON | wire::MATERIAL
     );
     if queued {
         scene.bind_groups[layout::group::OUTPUT]
@@ -513,12 +572,14 @@ pub(super) struct Queue {
     mode: usize,
     dispatch: Option<Dispatch>,
     probe: Option<Arc<adaptive::Probe>>,
+    guard: Option<Arc<material::Guard>>,
 }
 
 #[derive(Clone)]
 pub(super) struct Dispatch {
     pub(super) args: wgpu::Buffer,
     pub(super) height: u32,
+    pub(super) slots: u32,
     reset: Stage,
     prepare: Stage,
 }
@@ -539,6 +600,7 @@ impl Queue {
             mapped_at_creation: false,
         });
         Self {
+            guard: None,
             paths,
             mode: wire::PROBE,
             dispatch: None,
@@ -567,7 +629,10 @@ impl Queue {
     ) -> Self {
         let buffer = |label, bytes, extra| {
             let mut usage = wgpu::BufferUsages::STORAGE | extra;
-            if mode == wire::COUNT || (cfg!(test) && mode == wire::SURFACE) {
+            if mode == wire::COUNT
+                || mode == wire::MATERIAL
+                || (cfg!(test) && mode == wire::SURFACE)
+            {
                 usage |= wgpu::BufferUsages::COPY_SRC;
             }
             device.create_buffer(&wgpu::BufferDescriptor {
@@ -585,12 +650,19 @@ impl Queue {
         let paths = buffer("Volume continuation", size, usage);
         let args = buffer(
             "Volume continuation arguments",
-            argument_bytes(fragment),
+            argument_bytes(fragment, mode),
             wgpu::BufferUsages::INDIRECT,
         );
+        let material = mode == wire::MATERIAL;
+        let slots = if material {
+            (size - wire::GRAPH_HEADER) / wire::GRAPH_STRIDE
+        } else {
+            (size - wire::HEADER) / wire::STRIDE
+        };
         let controls = controls
+            .filter(|_| !material)
             .cloned()
-            .unwrap_or_else(|| Controls::new(device, fragment));
+            .unwrap_or_else(|| Controls::new(device, fragment, material));
         let stage = |pipeline: wgpu::ComputePipeline, buffers: &[&wgpu::Buffer]| {
             let entries = buffers
                 .iter()
@@ -610,33 +682,42 @@ impl Queue {
         let reset = stage(controls.reset, &[&paths]);
         let prepare = stage(controls.prepare, &[&paths, &args]);
         Self {
+            guard: None,
             paths,
             mode,
             probe: None,
             dispatch: Some(Dispatch {
                 args,
-                height: ((size - wire::HEADER) / wire::STRIDE).div_ceil(wire::RESUME_WIDTH) as u32,
+                height: slots.div_ceil(wire::RESUME_WIDTH) as u32,
+                slots: slots as u32,
                 reset,
                 prepare,
             }),
         }
     }
 }
-fn argument_bytes(fragment: bool) -> usize {
-    if fragment {
+fn argument_bytes(fragment: bool, mode: usize) -> usize {
+    if fragment && mode == wire::MATERIAL {
+        wire::DRAW_ARGS + wire::ARGS
+    } else if fragment {
         wire::DRAW_ARGS
     } else {
         wire::ARGS
     }
 }
-// The two argument layouts fit the same aligned path capacity.
-const _: () = assert!(wire::HEADER + wire::DRAW_ARGS < wire::STRIDE);
+// All argument layouts fit in the slack after the aligned allocation.
+const _: () = assert!(wire::HEADER + wire::DRAW_ARGS + wire::ARGS < wire::STRIDE);
 
 impl Controls {
-    fn new(device: &wgpu::Device, fragment: bool) -> Self {
+    fn new(device: &wgpu::Device, fragment: bool, material: bool) -> Self {
+        let source = if material {
+            include_str!("material_dispatch.wgsl")
+        } else {
+            include_str!("continuation.wgsl")
+        };
         let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("Volume queue dispatch"),
-            source: wgpu::ShaderSource::Wgsl(include_str!("continuation.wgsl").into()),
+            source: wgpu::ShaderSource::Wgsl(source.into()),
         });
         let pipeline = |name| {
             device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {

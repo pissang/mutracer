@@ -7,7 +7,7 @@ import {normalizeGraph} from '../../src/renderer/materialGraph/normalize.js';
 import {flattenGraph} from '../../src/renderer/materialGraph/flatten.js';
 import {MaterialGraphState} from '../../src/renderer/materialGraph/state.js';
 import {materialGraphFixtures} from '../../native/validation/material-graph-fixtures.js';
-import {NativeMaterial,refreshNativeGraph,packNativeGraphs,nativeGraphPlan,nativeGraphAffectsCausticCaster,inheritNativeGraph,seedGraphFallbacks,attachGraphFallbacks} from '../../native/src/material-graph.js';
+import {deferredCandidate,NativeMaterial,refreshNativeGraph,packNativeGraphs,nativeGraphPlan,nativeGraphAffectsCausticCaster,inheritNativeGraph,seedGraphFallbacks,attachGraphFallbacks} from '../../native/src/material-graph.js';
 import {MATERIAL_FLOAT_COUNT,materialLayoutFields} from '../../src/renderer/materialLayoutSchema.js';
 
 function raw(graph:ReturnType<typeof normalizeGraph>,unlit=true) {
@@ -29,6 +29,21 @@ describe('native material graph preparation',()=>{
             expect(native.graphDiagnostics,label).toEqual([]);
             expect(packNativeGraphs(a,[native],[]),label).toEqual(state.pack(b,[]));
         }
+    });
+    it('only hints at deferred compilation for a mixed plan with a large eligible surface',()=>{
+        const nodes = Array.from({length:600}, (_,i) => ({
+            id:'n'+i, category:'noise3d', type:'float' as const,
+            inputs:i ? {amplitude:{connection:{node:'n'+(i-1)}}} : undefined
+        }));
+        const graph = (count:number) => normalizeGraph(new MaterialGraph({
+            nodes:nodes.slice(0,count), terminal:{specularRoughness:{node:'n'+(count-1)}}
+        }));
+        const interpreted = nativeGraphPlan([raw(graph(64))]);
+        const large = flattenGraph(graph(600));
+        expect(deferredCandidate(interpreted)).toBe(false);
+        expect(deferredCandidate({...interpreted,specialized:[flattenGraph(graph(2))]})).toBe(false);
+        expect(deferredCandidate({...interpreted,specialized:[large]})).toBe(true);
+        expect(deferredCandidate({...interpreted,specialized:[large],interpreter:undefined})).toBe(false);
     });
     it('selects shared bytecode for costly graphs and preserves both coverage terminals',()=>{
         const graph=new MaterialGraph({nodes:Array.from({length:64},(_,i)=>({

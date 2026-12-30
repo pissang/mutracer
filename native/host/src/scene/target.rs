@@ -138,7 +138,11 @@ impl PreparedState {
             return Err("Invalid native render target header".into());
         }
         let volume = if specialized {
-            if volume_request == 0 || w.u(4) != volume_request || shader == 0 || !hardware {
+            if volume_request == 0
+                || w.u(4) != volume_request
+                || shader == 0
+                || (!hardware && volume_request != layout::continuation::MATERIAL)
+            {
                 return Err("Unexpected volume target specialization".into());
             }
             volume_request

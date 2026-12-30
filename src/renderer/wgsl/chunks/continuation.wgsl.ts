@@ -1,7 +1,7 @@
 import {surveyLanes, CONTINUATION_BINDING, probeGroups, probeMasks, probeWords, queueHeaderFields, type PathContinuation} from '../../continuationLayout.js';
 
 const nextDepth = 3;
-function pathFlags(surface: boolean) {
+export function pathFlags(surface: boolean) {
   return [
     ...(surface ? [] : ['path.volumeScattered']),
     'path.scatteringMediumEntered', 'path.scatteringIsDelta', 'path.isNextRefraction',
@@ -30,17 +30,7 @@ var<private> surveyBase: u32;
 var<private> surveyBit: u32;
 `;
   return /* wgsl */ `
-struct Continuation {
-  origin: vec3f, near: f32,
-  direction: vec3f, order: i32,
-  li: vec3f, alpha: f32,
-  beta: vec3f, pdf: f32,
-  rng: vec4u,
-  albedo: vec3f, tr: f32,
-  normal: vec3f, pixel: u32,
-  flags: u32, counter: u32, triangle: i32, instance: i32,
-}
-struct PathQueue {${queueHeaderFields}
+${continuationRecord}struct PathQueue {${queueHeaderFields}
   paths: array<Continuation>
 }
 @group(3) @binding(${CONTINUATION_BINDING}) var<storage, read_write> queue: PathQueue;
@@ -177,5 +167,34 @@ export function coordinates(edge: number, mode: PathContinuation, native = false
     let pixel = queue.paths[slot].pixel;
     let width = u32(outputSize.x);
     coord = vec2u(pixel % width, pixel / width);
+  }`;
+}
+
+export const continuationRecord = `struct Continuation {
+  origin: vec3f, near: f32,
+  direction: vec3f, order: i32,
+  li: vec3f, alpha: f32,
+  beta: vec3f, pdf: f32,
+  rng: vec4u,
+  albedo: vec3f, tr: f32,
+  normal: vec3f, pixel: u32,
+  flags: u32, counter: u32, triangle: i32, instance: i32,
+}
+`;
+
+export function graphCoordinates(edge: number) {
+    return /* wgsl */ `
+  if (graphQ.resume != 0u) {
+    let lane = select(globalId.x * ${edge}u + globalId.y, globalId.x + globalId.y * graphQ.resume, graphQ.resume > 1u);
+    let ticket = graphQ.first + lane;
+    if (ticket >= graphQ.attempted) { return; }
+    let index = readGraphIndex(ticket);
+    atomicAdd(&graphQ.resumed, 1u);
+    let pixel = graphQ.paths[index].path.pixel;
+    let width = u32(outputSize.x);
+    coord = vec2u(pixel % width, pixel / width);
+    graphLast = index + 1u;
+    graphFast = graphQ.paths[index].layer < 0;
+    graphReady = true;
   }`;
 }

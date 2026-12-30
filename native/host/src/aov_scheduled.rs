@@ -29,7 +29,7 @@ impl ScheduledPass {
 
     pub(crate) fn encode_in_pass(&self, pass: &mut wgpu::ComputePass<'_>) {
         // Group 0 already holds the scene and TLAS bound by the path-trace pass.
-        let crate::RayPipeline::Compute(pipeline) = &self.pipeline else {
+        let crate::RayPipeline::Compute(pipeline, _) = &self.pipeline else {
             unreachable!()
         };
         pass.set_pipeline(pipeline);

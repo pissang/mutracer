@@ -1,7 +1,7 @@
 import {LightHitTree} from '../../src/renderer/lightHitTree.js';
 import {prepareNativeLightSampling, prepareNativeEmitters, nativeEmitters, nativeEmitterCache} from './scene-light-sampling.js';
 import {windowProjection, type RasterProjection} from '../../src/renderer/rasterWindow.js';
-import {NativeMaterial,decodeNativeGraph, attachGraphFallbacks,seedGraphFallbacks,releaseGraphFallbacks,nativeGraphPlan,nativeGraphTextures,nativeGraphAffectsCausticCaster,graphHasTerminal,packNativeGraphs,inheritNativeGraph,swapNativeGraphTextures,type NativeGraphPlan} from './material-graph.js';
+import {deferredCandidate,syncNativeMaterial,NativeMaterial,decodeNativeGraph, attachGraphFallbacks,seedGraphFallbacks,releaseGraphFallbacks,nativeGraphPlan,nativeGraphTextures,nativeGraphAffectsCausticCaster,graphHasTerminal,packNativeGraphs,inheritNativeGraph,swapNativeGraphTextures,type NativeGraphPlan} from './material-graph.js';
 import {materialGraphShaderIR} from '../../src/renderer/materialGraph/specialize.js';
 import {compactKernelEnabled, rememberCompactJobs, releaseCompactKernel} from './compact-kernel.js';
 import {resolveSurfaceHit} from '../../src/renderer/surfaceHit.js';
@@ -29,7 +29,7 @@ import {vec3} from '../../src/math.js';
 import {markDeformedGeometry} from '../../src/scene/geometryChanges.js';
 import {sameInstanceMembership} from '../../src/renderer/packedMeshInstances.js';
 import {hardwareOpaqueGeometryFlags} from './hwrt-eligibility.js';
-import {ERROR_CODE, VERSION, VIEWPORT, RESOURCE, KIND, FORMAT, HEADER as H, GEOMETRY as G, MESH as M, MATERIAL as MAT, LIGHT as L, CAMERA as C, BATCH as B, SETTINGS as S, PACKET_HEADER as PH, PACKET_ENTRY as PE, WRITE_ENTRY as WE, WORD_BYTES, quantizeDisplacementRange} from './layout.js';
+import {CONTINUATION, ERROR_CODE, VERSION, VIEWPORT, RESOURCE, KIND, FORMAT, HEADER as H, GEOMETRY as G, MESH as M, MATERIAL as MAT, LIGHT as L, CAMERA as C, BATCH as B, SETTINGS as S, PACKET_HEADER as PH, PACKET_ENTRY as PE, WRITE_ENTRY as WE, WORD_BYTES, quantizeDisplacementRange} from './layout.js';
 import {nativePathIntersections} from './path-diagnostics.wgsl.js';
 import {nativeFrameFeatures, nativeFrameInputHooks, nativeViewportHooks} from './frame-inputs.wgsl.js';
 import type IESProfile from '../../src/scene/IESProfile.js';
@@ -62,7 +62,6 @@ import { canUpdateGeometries, updatePreparedGeometries } from '../../src/rendere
 import MaterialData from '../../src/renderer/MaterialData.js';
 import {mergeTexturesFromMaterials} from '../../src/renderer/materialTextures.js';
 import {MATERIAL_TEXTURE_NAMES} from '../../src/scene/materialTextureNames.js';
-import {syncNativeMaterial} from './material-graph.js';
 import {WGPU_SCENE_FEATURE_BITS} from '../../src/renderer/WGPUSceneFeatures.js';
 import { materialUsesMedium } from '../../src/renderer/materialParams.js';
 import { writeRawAtlasPlacement } from '../../src/renderer/textureAtlasPixels.js';
@@ -70,8 +69,9 @@ import { wgpuMaterialConstants } from '../../src/renderer/wgpuMaterialConstants.
 import { ALL_MATERIAL_SHADER_CAPABILITIES, ALL_LIGHT_SHADER_CAPABILITIES, updateSceneShaderCapabilities, retainedShaderCapabilities } from '../../src/renderer/shaderCapabilities.js';
 import { VOLUME_SAMPLES_MASK, wgpuSceneFeatureFlags } from '../../src/renderer/WGPUSceneFeatures.js';
 import { nativeIntersections, nativeHitDiagnostics } from './intersections.wgsl.js';
-import { samplingEntry } from './sampling-probe.wgsl.js';
-import { wgpuShaderSource } from '../../src/renderer/wgpuShaderSource.js';
+import {nativeGraphFeatures, productionShader, type SceneShader} from './scene-shader.js';
+import {samplingPatternCode} from '../../src/renderer/sampling.js';
+import {volumeShaderMode, wgpuShaderSource} from '../../src/renderer/wgpuShaderSource.js';
 import {volumeTarget, targetPacket} from './volume-target.js';
 import {readVolumes, sceneTraceUniform} from './volumes.js';
 import { copyTraceUniform, WGPU_SCENE_BUFFER_MIN_BYTES } from '../../src/renderer/wgpuSceneUniform.js';
@@ -83,7 +83,7 @@ interface NativeLayout {
   indexed?: boolean; hardwareGeometries?: HardwareGeometry[];
   instanceCount?: number; instanceCapacity?: number;
   bvhCapacityBytes?: number; tlasCapacityBytes?: number; attributeCapacityBytes?: number;
-  materialGraphs?: NativeGraphPlan['diagnostics'];
+  materialGraphs?: NativeGraphPlan['diagnostics']; deferredMaterials?: boolean;
 }
 function nativeLayoutBytes(layout: NativeLayout, blasOffset: number, isEmpty: boolean, instanceCount = layout.instanceCount): Uint8Array {
   return new TextEncoder().encode(JSON.stringify({...layout, blasOffset, isEmpty, instanceCount}));
@@ -107,26 +107,6 @@ const retainedScenes = new Map<number, {source: MaterialState[]; ordered: Materi
   bindings: PreparedMeshInstanceBinding[]; blases: BLASInstance[]; tlasStack: number; blasStack: number; geometries: Geometry[];
   bvhCapacityBytes: number; attributeCapacityBytes: number; instanceCapacity: number;
   shader: SceneShader}>();
-/** Inputs of the production shader, retained for target quality and sampling variants. */
-interface SceneShader {
-  singleBox?: boolean; graphs?: NativeGraphPlan;
-  constants: Record<string, boolean | number>; features: Parameters<typeof wgpuShaderSource>[1];
-  variantFlags: number; isEmpty: boolean; hardware: boolean; opaqueClosest: boolean;
-}
-/** Production WGSL: the software shader, or the ray-query shader for hardware scenes. */
-function productionShader(id: number, shader: SceneShader): Uint8Array {
-  const {constants, variantFlags, isEmpty, hardware, opaqueClosest} = shader;
-  const features = nativeGraphFeatures(shader.features, shader.graphs);
-  return nativeShaderVariant(id, constants, features, variantFlags, () => id === RESOURCE.HWRT_SHADER
-    ? 'enable wgpu_ray_query;\n' + wgpuShaderSource(constants, {...features, samplingEntry: samplingEntry(features.workgroupSize)}, true,
-        transparentShadows => nativeIntersections({...features, transparentShadows}, isEmpty, false, false, hardware, opaqueClosest))
-    : wgpuShaderSource(constants, features, true), shader.graphs?.key ?? '');
-}
-function nativeGraphFeatures(features: Parameters<typeof wgpuShaderSource>[1], plan: NativeGraphPlan | undefined): Parameters<typeof wgpuShaderSource>[1] {
-  const caustics=!!features.lightTracing||!!features.photonMapping;
-  return {...features, materialHooks: {...materialGraphShaderIR(plan?.specialized ?? [],
-    features.hasAnisotropyDirections || features.hasCoatNormals, plan?.interpreter, true, !caustics, features.world), causticGraphFlags:caustics&&!!plan?.key}};
-}
 function nativeMaterialConstants(materials:MaterialState[],table:MaterialData,geometry:Geometry,bevel:number):Record<string,boolean|number> {
   const constants=wgpuMaterialConstants(materials,table,geometry,bevel),graphs=materials.flatMap(m=>m instanceof NativeMaterial && m.effectiveGraph?.ir.terminal.length?[m.effectiveGraph.ir]:[]);
   if(graphs.length) {
@@ -260,11 +240,15 @@ export function sceneTargetParameters(bytes: Uint8Array, token: number): Uint8Ar
     // Match WGPURayTracePass: deterministic source-over specializes only scenes
     // with blend coverage. The shared scene retains the stochastic base shader.
     const hasAlpha = u[5] === 1 && Boolean(constants.HAS_ALPHA_BLEND);
-    const frameInputs=(configuration.variants & 16)!==0;
+    const frameInputs = !!(configuration.variants & 16), viewport = !!(configuration.variants & VIEWPORT.CAPTURE_VARIANT);
     const radianceOutputs = u[6] === 1;
     const centerMaterialAov = u[7] === 1;
+    const split = !!(configuration.variants & CONTINUATION.MATERIAL) && (!frameInputs || viewport) && !hasAlpha &&
+      !configuration.causticFlags && !raster && !radianceOutputs && !centerMaterialAov &&
+      !constants.SPECTRAL && !!constants.HAS_VOLUMES &&
+      volumeShaderMode(constants) === 'analytic' && configuration.sampling.code === samplingPatternCode('sobol');
     let frameFeatures = nativeGraphFeatures({...state.shader.features, hasAlpha,
-      shareSpectralPrefix: Boolean(constants.SPECTRAL) && !!(qualityFlags & 2)}, state.shader.graphs);
+      shareSpectralPrefix: Boolean(constants.SPECTRAL) && !!(qualityFlags & 2)}, state.shader.graphs, split);
     if (raster) frameFeatures.rasterWindow = true;
     if (radianceOutputs) frameFeatures.radianceOutputs = true;
     if (centerMaterialAov) frameFeatures.centerMaterialAov = true;
@@ -279,22 +263,23 @@ export function sceneTargetParameters(bytes: Uint8Array, token: number): Uint8Ar
       frameFeatures.workgroupSize=caustics.metadata.workgroupSize;
       frameFeatures.lightTracing=!!(caustics.metadata.flags&2);frameFeatures.photonMapping=!!(caustics.metadata.flags&4);
       frameFeatures.materialHooks=nativeGraphFeatures(frameFeatures,state.shader.graphs).materialHooks;
-      if ((configuration.variants & VIEWPORT.CAPTURE_VARIANT) && !constants.HAS_VOLUMES) {
+      if (viewport && !constants.HAS_VOLUMES) {
         frameFeatures = nativeFrameFeatures(frameFeatures, shaderId === RESOURCE.HWRT_SHADER);
         rt.views.reflectedMetalGuides[0] = VIEWPORT.GUIDE_RULE;
       }
       frameFeatures.photonDirectSubset=frameFeatures.photonMapping&&!frameFeatures.lightTracing;
       rt.views.lightSamplingTextureWidth[0]=caustics.metadata.lightWidth;
     }
-    const volume = volumeTarget(configuration.variants, targetConstants, frameFeatures,
-      configuration.bounces, state.shader.singleBox, shaderId === RESOURCE.HWRT_SHADER && (!frameInputs || (!!(configuration.variants & VIEWPORT.CAPTURE_VARIANT) && !constants.HAS_VOLUMES)) && !configuration.causticFlags && !raster && !radianceOutputs && !centerMaterialAov);
+    const volume = split && frameFeatures.materialHooks?.deferred ? CONTINUATION.MATERIAL :
+      volumeTarget(configuration.variants, targetConstants, frameFeatures,
+      configuration.bounces, state.shader.singleBox, shaderId === RESOURCE.HWRT_SHADER && (!frameInputs || (viewport && !constants.HAS_VOLUMES)) && !configuration.causticFlags && !raster && !radianceOutputs && !centerMaterialAov);
     const variant=!!volume||!!raster||radianceOutputs||centerMaterialAov||!!caustics||frameFeatures.shareSpectralPrefix!==state.shader.features.shareSpectralPrefix||constants.SAMPLING_PATTERN!==configuration.sampling.code||constants.BEVEL_SAMPLES!==configuration.bevelSamples||hasAlpha!==state.shader.features.hasAlpha;
     const frameShader=()=>nativeShaderVariant(shaderId===RESOURCE.HWRT_SHADER?RESOURCE.HWRT_FRAME_SHADER:RESOURCE.SOFTWARE_FRAME_SHADER,targetConstants,nativeFrameFeatures(frameFeatures,shaderId===RESOURCE.HWRT_SHADER),configuration.variants,()=>
       (shaderId===RESOURCE.HWRT_SHADER?'enable wgpu_ray_query;\n':'')+wgpuShaderSource(targetConstants,nativeFrameFeatures(frameFeatures,shaderId===RESOURCE.HWRT_SHADER),true,
-        shaderId===RESOURCE.HWRT_SHADER ? transparentShadows => nativeIntersections({...frameFeatures, transparentShadows},state.shader.isEmpty,false,false,true,state.shader.opaqueClosest) : undefined,false,(configuration.variants & VIEWPORT.CAPTURE_VARIANT) ? nativeViewportHooks() : nativeFrameInputHooks()),state.shader.graphs?.key??'');
+        shaderId===RESOURCE.HWRT_SHADER ? transparentShadows => nativeIntersections({...frameFeatures, transparentShadows},state.shader.isEmpty,false,false,true,state.shader.opaqueClosest) : undefined,false,viewport ? nativeViewportHooks() : nativeFrameInputHooks()),state.shader.graphs?.key??'');
     const shader = frameInputs ? frameShader() : variant ? productionShader(shaderId, {...state.shader,
       features: frameFeatures,
-      constants: targetConstants}) : new Uint8Array(0);
+      constants: targetConstants}, volume === CONTINUATION.MATERIAL) : new Uint8Array(0);
     if(caustics){
       const meta=new TextEncoder().encode(JSON.stringify(caustics.metadata));
       const parts=[camera,new Uint8Array(rt.buffer),shader,meta,caustics.distribution,caustics.lighting,caustics.uniform];
@@ -752,6 +737,7 @@ function composeScene(input: DecodedScene, prepared: PreparedScene, tlas: Flatte
   add(RESOURCE.DISPLACEMENT, KIND.TEXTURE, new Uint8Array(new Float32Array([Number.MAX_SAFE_INTEGER]).buffer), 1, 1, 1, FORMAT.R32_FLOAT);
   const nativeLayout: NativeLayout = {
     materialGraphs:graphPlan.diagnostics.length?graphPlan.diagnostics:undefined,
+    deferredMaterials: constants.HAS_VOLUMES && deferredCandidate(graphPlan) ? true : undefined,
     hasAlpha: Boolean(constants.HAS_ALPHA), attributeStrideBytes: stride * 4,
     positionOffsetBytes: offsets[0] * 4, blasOffset: rt.views.blasOffset[0],
     isEmpty: rt.views.isEmpty[0] !== 0, bevel: rt.views.bevel[0] !== 0,
