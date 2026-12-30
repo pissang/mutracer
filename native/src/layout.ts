@@ -50,7 +50,9 @@ export const HEADER = {
   "ENVIRONMENT_SETTINGS": 26,
   "GROUNDED_BACKGROUND": 27,
   "VOLUMES": 28,
-  "RESERVED_END": 29,
+  "ENVIRONMENT_GRAPH": 29,
+  "CAMERA_GRAPH": 30,
+  "RESERVED_END": 31,
   "WORDS": 32
 } as const;
 export const VOLUME_LIGHT = {

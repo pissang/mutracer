@@ -6,6 +6,7 @@ import {makeRayTraceUniform, packWgpuAnalyticLights} from './wgpuSceneUniform.js
 import {normalizeBounces, MAX_PATH_EVENTS_NATIVE} from './pathLimits.js';
 import {normalizeDirectLightCandidates, DEFAULT_BEVEL_SAMPLES, DEFAULT_DIRECT_LIGHT_CANDIDATES} from './renderingLimits.js';
 import {samplingPatternCode, zSobolLog2SPP, type SamplingPattern} from './sampling.js';
+import {EMITTER_GRAPH_TEXELS, EMITTER_TEXELS} from './lightConstants.js';
 import {LightChoiceBuffer, buildLightAliasTable, filteredLightTable, lightProbabilities, buildShadowCatcherLightAliasTable, estimateAnalyticLightPower, packEmissiveTriangles, packIESProfiles,
   LIGHT_CHOICE_ENVIRONMENT, LIGHT_CHOICE_ANALYTIC, LIGHT_CHOICE_EMISSIVE_TRIANGLE,
   LIGHT_DOMAIN_ENVIRONMENT, LIGHT_DOMAIN_INFINITE, LIGHT_DOMAIN_LOCAL_AND_EMISSIVE,
@@ -81,7 +82,7 @@ export function prepareSceneLightSampling(lights: AnalyticLightState[], emissive
     else if (type === LIGHT_CHOICE_ANALYTIC) analyticPmfs[source] = pmf;
     else emissive[source].selectionPmf = pmf;
   }
-  const emissiveTexels = emissive.length * (emissiveInstanceIndices ? 7 : 6);
+  const emissiveTexels = emissive.length * (emissiveInstanceIndices ? EMITTER_GRAPH_TEXELS : EMITTER_TEXELS);
   const choiceOffset = emissiveTexels + (tree ? tree.length / 4 : 0);
   // Keep texture dimensions, tree addresses and IES offsets stable within
   // a selection mode. Only the active entries participate in either alias table.

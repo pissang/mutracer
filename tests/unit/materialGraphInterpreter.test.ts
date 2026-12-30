@@ -39,6 +39,60 @@ function expectClose(actual: Record<string, number[]>, expected: Record<string, 
 }
 
 describe('material graph interpreter programs', () => {
+    const field = (name: string) => materialLayoutFields().find(f => f.name === name)!.offset / 4;
+    it('keeps editable axis indices and scale, and splits ordinary and shadow coverage', () => {
+        const make = () => new MaterialGraph({nodes: [
+            {id: 'p', category: 'position', type: 'vector3'},
+            ...[0, 2, 1].map((index, i) => ({id: 'a' + i, category: 'extract', type: 'float' as const, inputs: {
+                in: {type: 'vector3' as const, connection: {node: 'p'}}, index: {type: 'integer' as const, value: index}
+            }})),
+            {id: 's', category: 'multiply', type: 'float', inputs: {
+                in1: {connection: {node: 'a1'}}, in2: {value: -1}
+            }},
+            {id: 'v', category: 'combine3', type: 'vector3', inputs: {
+                in1: {connection: {node: 'a0'}}, in2: {connection: {node: 's'}}, in3: {connection: {node: 'a2'}}
+            }}
+        ], terminal: {normal: {node: 'v'}, opacity: {node: 'a0'}, shadowOpacity: {node: 's'}}});
+        setMaterialGraphPlanner({tier: 'interpreter'});
+        try {
+            const state = new MaterialGraphState(), a = make(), b = make();
+            state.interpreterAvailable = true;
+            const materials = [a, b].map(graph => new OpenPBRMaterial({graph, alphaMode: 'blend'}));
+            const pack = () => {
+                state.request(materials);
+                state.install(state.requested, state.revision);
+                const data = state.pack(new Float32Array(2 * MATERIAL_FLOAT_COUNT), []);
+                const header = -data[field('_padding1')] * MATERIAL_FLOAT_COUNT;
+                expect(header).toBeGreaterThan(0);
+                return {size: data.length, counts: [data[header], data[header + 1], data[header + 5]]};
+            };
+            const initial = pack();
+            expect(initial.counts).toEqual([3, 3, 4]);
+            b.setInput('a2', 'index', {type: 'integer', value: 0});
+            expect(pack()).toEqual({size: initial.size, counts: [7, 3, 4]});
+            b.setInput('a2', 'index', {type: 'integer', value: 1});
+            b.setInput('s', 'in2', {type: 'float', value: -0.25});
+            expect(pack()).toEqual(initial);
+        } finally { setMaterialGraphPlanner(); }
+    });
+
+
+    it('shares a perturbed normal while keeping ray coverage and light entries separate', () => {
+        const graph = normalizeGraph(new MaterialGraph({nodes: [
+            {id:'n',category:'normal',type:'vector3',inputs:{space:{value:'world'}}},
+            {id:'c',category:'convert',type:'color3',inputs:{in:{type:'vector3',connection:{node:'n'}}}},
+            {id:'uv',category:'texcoord',type:'vector2'},
+            {id:'channels',category:'separate2',type:'vector2',inputs:{in:{type:'vector2',connection:{node:'uv'}}}}
+        ], terminal: {
+            normal:{node:'n'},coatNormal:{node:'n'},emissionColor:{node:'c'},
+            opacity:{node:'channels',output:'outx'},shadowOpacity:{node:'channels',output:'outy'}
+        }}));
+        const {program} = buildGraphProgram(flattenGraph(graph));
+        expect(program!.directOperands).toBe(false);
+        expectClose(run(graph,program!.opacity),{opacity:[.3],shadowOpacity:[.7]},'coverage');
+        expectClose(run(graph,program!.surface),{normal:context.normal!,coatNormal:context.normal!,emissionColor:context.normal!},'layers');
+        expectClose(run(graph,program!.emission),{emissionColor:context.normal!},'light');
+    });
     it('matches evaluateGraph for every supported category/type combination', () => {
         const fixtures = materialGraphFixtures();
         expect(fixtures.length).toBeGreaterThan(150);
@@ -97,7 +151,6 @@ describe('material graph interpreter programs', () => {
     });
 
     it('packs programs behind negative topology IDs and keeps one shader key across structure sets', () => {
-        const field = (name: string) => materialLayoutFields().find(f => f.name === name)!.offset / 4;
         const graph = (k: number, unary: string) => new MaterialGraph({nodes: [
             {id: 'uv', category: 'texcoord', type: 'vector2'},
             {id: 'x', category: 'extract', type: 'float', inputs: {in: {type: 'vector2', connection: {node: 'uv'}}, index: {type: 'integer', value: 0}}},
@@ -128,8 +181,8 @@ describe('material graph interpreter programs', () => {
             const count = packed[header + field('color')];
             expect(count).toBe(plan.programs!.get(plan.graphs[0]!.key)!.surface.instructions.length / GRAPH_INSTRUCTION_FLOATS);
             expect(packed[header + field('color') + 1]).toBe(0);
-            const last = header + count * MATERIAL_FLOAT_COUNT;
-            expect(packed[last + field('color')]).toBe(GraphOp.Store);
+            const last = header + Math.ceil(count / 2) * MATERIAL_FLOAT_COUNT;
+            expect(packed[last + ((count - 1) % 2) * 4] & 31).toBe(GraphOp.Store);
             expect(packed.length).toBeGreaterThanOrEqual(last + MATERIAL_FLOAT_COUNT);
             // A different structure set with the same terminals needs no new shader.
             state.request([new OpenPBRMaterial({graph: graph(0.5, 'abs')}), new OpenPBRMaterial({graph: graph(0.5, 'floor')})]);

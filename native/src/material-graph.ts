@@ -1,3 +1,7 @@
+import {buildGraphProgram,type GraphProgram} from '../../src/renderer/materialGraph/interpreter.js';
+import {type GraphBinding,appendGraphPrograms,graphInterpreterBytes,graphSourceEstimate,instructionCount,interpreterConfig} from '../../src/renderer/materialGraph/programs.js';
+import {DEFAULT_GRAPH_COMPILE_MODEL,DEFAULT_GRAPH_TIER_BUDGET,interpreterCompileMs,planGraphTiers} from '../../src/renderer/materialGraph/planner.js';
+import {graphEmissionProposal} from '../../src/renderer/materialEmission.js';
 import MaterialState from '../../src/scene/MaterialState.js';
 import type TextureState from '../../src/scene/TextureState.js';
 import {GRAPH as G} from './layout.js';
@@ -34,7 +38,8 @@ export function attachGraphFallbacks(token:number,materials:MaterialState[]) {
     const fallback=fallbackGraphs.get(token);
     for(const material of materials)if(material instanceof NativeMaterial) {material.previousGraph=fallback?.get(material.aovId);refreshNativeGraph(material);}
 }
-export function graphStructureKey(graph:GraphIR):string {return JSON.stringify([graph.version,graph.nodes,graph.inputs,graph.terminal]);}
+// Folded values follow the caller's complete slot table, including unused slots.
+export function graphStructureKey(graph:GraphIR):string {return JSON.stringify([graph.version,graph.nodes,graph.inputs,graph.terminal,graph.parameters.length]);}
 export function graphHasTerminal(graph:GraphIR,name:string):boolean {const id=graphTerminals.indexOf(name);for(let i=0;i<graph.terminal.length;i+=3)if(graph.terminal[i]===id)return true;return false;}
 function located(material:NativeMaterial,graph:NativeGraph,code:string,message:string,node:number,port:number,terminal=false):NativeGraphDiagnostic {
     return {code,message,materialId:material.aovId,node:graph.authorIds[node]??(node>=0?String(node):''),port:port<0?'':(terminal?graphTerminals:graphPorts)[port]??''};
@@ -53,13 +58,13 @@ export function refreshNativeGraph(material:NativeMaterial) {
             material.graphDiagnostics.push(located(material,graph,'parameter-type','Image file refers to an unknown graph texture slot',owner,graph.ir.inputs[j]));
         }
     }
-    const context=graphContextDiagnostics(graph.ir,material.unlit,material.emissionLuminance>0,material.alphaMode==='opaque',material.uvProjection!=='none');
+    const context=graphContextDiagnostics(graph.ir,material.unlit,material.emissionLuminance>0,material.alphaMode==='opaque',material.uvProjection!=='none',true);
     material.graphDiagnostics.push(...context.map(d=>located(material,graph,d.code,d.message,d.node,d.port,true)));
     if(!material.graphDiagnostics.length) {material.effectiveGraph=graph;material.previousGraph=undefined;return;}
     if(context.some(d=>d.code==='unsupported-emission-graph'||d.code==='unsupported-opacity-projection'))return;
     const previous=material.previousGraph;
     if(previous) {
-        const errors=graphContextDiagnostics(previous.ir,material.unlit,material.emissionLuminance>0,material.alphaMode==='opaque',material.uvProjection!=='none');
+        const errors=graphContextDiagnostics(previous.ir,material.unlit,material.emissionLuminance>0,material.alphaMode==='opaque',material.uvProjection!=='none',true);
         if(!errors.length)material.effectiveGraph=previous;
         else for(const d of errors)if(!material.graphDiagnostics.some(current=>current.code===d.code&&current.node===(previous.authorIds[d.node]??String(d.node))&&current.port===graphTerminals[d.port]))material.graphDiagnostics.push(located(material,previous,d.code,d.message,d.node,d.port,true));
     }
@@ -68,7 +73,7 @@ export function inheritNativeGraph(next:MaterialState,previous:MaterialState) {
     if(next instanceof NativeMaterial) {next.previousGraph=previous instanceof NativeMaterial?previous.effectiveGraph:undefined;refreshNativeGraph(next);}
 }
 export function nativeGraphFrame(material:MaterialState):boolean {return material instanceof NativeMaterial && !!material.effectiveGraph?.ir.terminal.length;}
-export function nativeGraphOpacity(material:MaterialState):boolean {return material instanceof NativeMaterial && !!material.effectiveGraph && graphHasTerminal(material.effectiveGraph.ir,'opacity');}
+export function nativeGraphOpacity(material:MaterialState):boolean {return material instanceof NativeMaterial && !!material.effectiveGraph && (graphHasTerminal(material.effectiveGraph.ir,'opacity') || graphHasTerminal(material.effectiveGraph.ir,'shadowOpacity'));}
 /** Browser-compatible caster exclusion for the graph terminals actually evaluated by native. */
 export function nativeGraphAffectsCausticCaster(material:MaterialState):boolean {
     const graph=material instanceof NativeMaterial?material.effectiveGraph?.ir:undefined;
@@ -84,25 +89,61 @@ export function nativeGraphTextures(materials:MaterialState[]):TextureState[] {
     for(const material of materials)if(material instanceof NativeMaterial)for(const texture of material.effectiveGraph?.textures??[])if(texture&&!textures.includes(texture))textures.push(texture);
     return textures;
 }
-export interface NativeGraphPlan {key:string;structures:GraphIR[];diagnostics:NativeGraphDiagnostic[]}
+export interface NativeGraphPlan {
+    key:string;
+    structures:GraphIR[];
+    specialized:GraphIR[];
+    programs:Map<string,GraphProgram>;
+    interpreter?:ReturnType<typeof interpreterConfig>;
+    diagnostics:NativeGraphDiagnostic[];
+}
+/** Native commits install one final variant. Without measured hit counts use the
+ * same equal per-material weights as the browser's cold planner. */
 export function nativeGraphPlan(materials:MaterialState[]):NativeGraphPlan {
-    const graphs:GraphIR[]=[],keys:string[]=[],diagnostics:NativeGraphDiagnostic[]=[];
+    const graphs=new Map<string,GraphIR>(),usage=new Map<string,number>(),diagnostics:NativeGraphDiagnostic[]=[];
     for(const material of materials)if(material instanceof NativeMaterial) {
         diagnostics.push(...material.graphDiagnostics);
         const graph=material.effectiveGraph?.ir;
-        if(graph?.terminal.length) {const key=graphStructureKey(graph);if(!keys.includes(key)){keys.push(key);graphs.push(graph);}}
+        if(!graph?.terminal.length)continue;
+        const key=graphStructureKey(graph);
+        graphs.set(key,graph);
+        usage.set(key,(usage.get(key)??0)+1);
     }
-    const sorted=keys.slice().sort(),structures:GraphIR[]=[];
-    for(const key of sorted)structures.push(graphs[keys.indexOf(key)]);
-    return {key:sorted.join('\n'),structures,diagnostics};
+    const keys=Array.from(graphs.keys()).sort(),structures=keys.map(key=>graphs.get(key)!);
+    const programs=new Map<string,GraphProgram>();
+    if(!keys.length)return {key:'',structures,specialized:[],programs,diagnostics};
+    const model=DEFAULT_GRAPH_COMPILE_MODEL;
+    const candidates=keys.map(key=>{
+        const ir=graphs.get(key)!,program=buildGraphProgram(ir).program;
+        if(program)programs.set(key,program);
+        return {key,usage:usage.get(key)!,instructions:instructionCount(program),...graphSourceEstimate(ir,model)};
+    });
+    const cost=graphInterpreterBytes(interpreterConfig(Array.from(programs.values())));
+    const decision=planGraphTiers(candidates,model,DEFAULT_GRAPH_TIER_BUDGET,interpreterCompileMs(cost,model));
+    const specialized:GraphIR[]=[];
+    for(const key of keys)if(decision.specialized.has(key)) {
+        specialized.push(graphs.get(key)!);
+        programs.delete(key);
+    }
+    // The same topology set with different usage weights may choose a different split.
+    const key=keys.map(k=>programs.has(k)?'-'+k:k).join('\n');
+    return {key,structures,specialized,programs,diagnostics,
+        interpreter:programs.size?interpreterConfig(Array.from(programs.values())):undefined};
+}
+export function nativeEmissionProposal(material:MaterialState) {
+    if(material.unlit || material.shadowCatcher || !(material instanceof NativeMaterial))return;
+    const graph=material.effectiveGraph?.ir;
+    if(graph && (graphHasTerminal(graph,'emissionColor') || graphHasTerminal(graph,'emissionLuminance') ||
+        material.emissionLuminance>0 && (graphHasTerminal(graph,'coatColor') || graphHasTerminal(graph,'coatWeight'))))
+        return graphEmissionProposal(material);
 }
 const fields=materialLayoutFields();
+const emissionOffset=fields.find(f=>f.name==='emission')!.offset/4;
 const alpha=fields.find(f=>f.name==='alphaMode')!.offset/4,padding=fields.find(f=>f.name==='_padding1')!.offset/4;
 /** Browser-compatible parameter records; no graph returns the original allocation. */
-export function packNativeGraphs(buffer:Float32Array,materials:MaterialState[],textures:TextureState[],caustics=false):Float32Array {
-    const plan=nativeGraphPlan(materials);
+export function packNativeGraphs(buffer:Float32Array,materials:MaterialState[],textures:TextureState[],caustics=false,plan=nativeGraphPlan(materials)):Float32Array {
     if(!plan.key)return buffer;
-    const keys=plan.structures.map(graphStructureKey),chunks:number[][]=[];
+    const keys=plan.specialized.map(graphStructureKey),chunks:(number[] | Float32Array)[]=[],interpreted:GraphBinding[]=[];
     for(let i=0;i<materials.length;i++) {
         const material=materials[i];
         if(!(material instanceof NativeMaterial)||!material.effectiveGraph?.ir.terminal.length)continue;
@@ -114,13 +155,19 @@ export function packNativeGraphs(buffer:Float32Array,materials:MaterialState[],t
             ir.parameters[slot]=texture?textures.indexOf(texture):-1;
         }
         const generated=generateGraphIR(ir);
-        if(graphHasTerminal(ir,'opacity')&&material.alphaMode==='auto'&&material.alphaCutoff<=0)buffer[i*MATERIAL_FLOAT_COUNT+alpha]=2;
-        buffer[i*MATERIAL_FLOAT_COUNT+padding]=keys.indexOf(graphStructureKey(ir))+1;
+        const proposal=!caustics && nativeEmissionProposal(material);
+        if(proposal)buffer.set(proposal,i*MATERIAL_FLOAT_COUNT+emissionOffset);
+        if(nativeGraphOpacity(material)&&material.alphaMode==='auto'&&material.alphaCutoff<=0)buffer[i*MATERIAL_FLOAT_COUNT+alpha]=2;
+        const key=graphStructureKey(ir);
+        if(plan.programs.has(key))interpreted.push([i,key,chunks.length]);
+        else buffer[i*MATERIAL_FLOAT_COUNT+padding]=keys.indexOf(key)+1;
         buffer[i*MATERIAL_FLOAT_COUNT+padding+1]=buffer.length/MATERIAL_FLOAT_COUNT+chunks.length;
         if(caustics&&nativeGraphAffectsCausticCaster(material))buffer[i*MATERIAL_FLOAT_COUNT+padding+1]+=0.5;
         chunks.push(material.emissionColor.slice(),[material.emissionLuminance]);
         for(let j=0;j<generated.parameters.length;j+=4)chunks.push(generated.parameters.slice(j,j+4));
     }
+    const headers=appendGraphPrograms(chunks,buffer.length/MATERIAL_FLOAT_COUNT,plan.programs,interpreted);
+    for(const [index,key] of interpreted)buffer[index*MATERIAL_FLOAT_COUNT+padding]=-headers.get(key)!;
     const result=new Float32Array(buffer.length+chunks.length*MATERIAL_FLOAT_COUNT);result.set(buffer);
     for(let i=0;i<chunks.length;i++)result.set(chunks[i],buffer.length+i*MATERIAL_FLOAT_COUNT);
     return result;

@@ -132,6 +132,25 @@ describe('material graph tier plans', () => {
         return start + samples * ms;
     };
 
+    it('switches decoders when an edit introduces implicit geometry with the same opcode families', () => {
+        setMaterialGraphPlanner({...mixed, budget: {...mixed.budget, correctMs: 1, budgetMs: 1}});
+        const explicit = new OpenPBRMaterial({graph: new MaterialGraph({nodes: [
+            {id: 'uv', category: 'texcoord', type: 'vector2'},
+            {id: 'n', category: 'noise2d', type: 'color3', inputs: {texcoord: {type: 'vector2', connection: {node: 'uv'}}}}
+        ], terminal: {baseColor: {node: 'n'}}})});
+        const implicit = new OpenPBRMaterial({graph: new MaterialGraph({
+            nodes: [{id: 'n', category: 'noise2d', type: 'color3'}], terminal: {baseColor: {node: 'n'}}
+        })});
+        const state = newState();
+        state.request([explicit]);
+        const first = graphShaderKey(state.requested);
+        expect(state.requested.shape?.interpreter?.directOperands).toBe(true);
+        expect(state.installShader(first)).toBe(true);
+        state.request([explicit, implicit]);
+        expect(state.requested.shape?.interpreter?.directOperands).toBe(false);
+        expect(graphShaderKey(state.requested)).not.toBe(first);
+    });
+
     it('serves a mixed set with the interpreter first and compiles the upgrade only through the gate', () => {
         const installs: GraphInstallEvent[] = [], upgrades: GraphUpgradeEvent[] = [];
         setMaterialGraphPlanner({...mixed, onInstall: e => installs.push(e), onUpgrade: e => upgrades.push(e)});

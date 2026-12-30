@@ -424,7 +424,7 @@ fn raw_graph_validation_rejects_out_of_bounds_spans_and_legacy_graph_records() {
     }
 }
 #[test]
-fn lit_graph_fallback_has_identical_shader_and_gpu_resources_to_constants() {
+fn lit_graph_prepares_distinct_shader_and_validates_on_both_tracers() {
     let (mut scene, material) = scene();
     {
         let m = scene.material_mut(material).unwrap();
@@ -446,33 +446,17 @@ fn lit_graph_fallback_has_identical_shader_and_gpu_resources_to_constants() {
     for hardware in [false, true] {
         let (a, assets_a, _keep_a) = crate::scene::prepare_retained(&with_graph, hardware).unwrap();
         let (b, assets_b, _keep_b) = crate::scene::prepare_retained(&constants, hardware).unwrap();
-        assert!(
-            a.native_layout
-                .as_ref()
-                .unwrap()
-                .material_graphs
-                .iter()
-                .any(|d| d.code == "unsupported-emission-graph")
-        );
+        assert!(a.native_layout.as_ref().unwrap().material_graphs.is_empty());
         assert!(b.native_layout.as_ref().unwrap().material_graphs.is_empty());
-        assert_eq!(assets_a[&a.shader], assets_b[&b.shader]);
-        let mut layout_a = a.native_layout.clone().unwrap();
-        let mut layout_b = b.native_layout.clone().unwrap();
-        layout_a.material_graphs.clear();
-        layout_b.material_graphs.clear();
-        assert_eq!(
-            serde_json::to_value(layout_a).unwrap(),
-            serde_json::to_value(layout_b).unwrap(),
-            "hardware={hardware}: only located diagnostics may differ"
-        );
-        for (id, data) in &assets_a {
-            if *id != crate::AssetId::Packet(31) {
-                assert_eq!(
-                    Some(data),
-                    assets_b.get(id),
-                    "hardware={hardware}, resource={id:?}"
-                );
-            }
-        }
+        assert_ne!(assets_a[&a.shader], assets_b[&b.shader]);
+        let source = std::str::from_utf8(&assets_a[&a.shader]).unwrap();
+        let module = naga::front::wgsl::parse_str(source)
+            .unwrap_or_else(|e| panic!("{}", e.emit_to_string(source)));
+        naga::valid::Validator::new(
+            naga::valid::ValidationFlags::all(),
+            naga::valid::Capabilities::all(),
+        )
+        .validate(&module)
+        .unwrap();
     }
 }

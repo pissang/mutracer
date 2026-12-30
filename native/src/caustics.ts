@@ -67,7 +67,7 @@ export function nativeCausticTarget(input:{meshes:Mesh[];bindings:EmissiveMeshBi
  const camera=decodeCamera(cameraRecord),projection=camera.getProjectionMatrix(width/height),inverse=new Float32Array(cameraUniform.buffer,cameraUniform.byteOffset,16),vp=mat4.create();mat4.invert(vp,inverse);
  const uniform=new Uint8Array(packCausticLightUniform({casterSphere:bounds,viewProjection:vp,photons:1,batch:0,cameraScale:Math.abs(projection[0]*projection[5])/4,casterCount:spheres.length,choiceCount:emission.count,orthographic:camera.projection==='orthographic'}));
  const preamble=hardware?'enable wgpu_ray_query;\n':'';
- const graphPlan=nativeGraphPlan(input.materials),materialHooks={...materialGraphShaderIR(graphPlan.key?graphPlan.structures:[],features.hasAnisotropyDirections||features.hasCoatNormals,undefined,false,false),causticGraphFlags:!!graphPlan.key};
+ const graphPlan=nativeGraphPlan(input.materials),materialHooks={...materialGraphShaderIR(graphPlan.specialized,features.hasAnisotropyDirections||features.hasCoatNormals,graphPlan.interpreter,false,false,features.world),causticGraphFlags:!!graphPlan.key};
  const entry=hardware?samplingEntry(undefined,true):undefined;
  const metadata={flags,emissionWorkgroupSize:EMISSION_WORKGROUP_SIZE,workgroupSize:features.workgroupSize??8,lightWidth,lightHeight,distributionWidth,distributionHeight,
   lightPhotons:settings.lightPhotons||Math.max(1,Math.round(width*height/4)),photonMapPhotons:settings.photonMapPhotons||defaultPhotonMapPhotons(width,height),

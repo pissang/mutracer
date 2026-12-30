@@ -38,6 +38,14 @@ export function materialGraphCases() {
             if(!category.startsWith('cell')&&!category.startsWith('worley'))graph.setInput('node','pivot',f(0.5));
             if(category==='fractal3d')graph.setNode({...graph.nodes.find(n=>n.id==='node')!,inputs:{position:edge('pos','vector3'),octaves:{type:'integer',value:3}}});
             rows.push({name:category+'-'+type,graph});
+            // The color conversion drops W. Check the shifted noise sample separately.
+            if (type === 'vector4') {
+                const alpha = new MaterialGraph({nodes: graph.nodes, terminal: graph.terminal});
+                alpha.setNode({id: 'alpha', category: 'extract', type: 'float',
+                    inputs: {in: edge('node', type), index: {type: 'integer', value: 3}}});
+                alpha.setInput('out', 'in', edge('alpha'));
+                rows.push({name: category + '-alpha', graph: alpha});
+            }
         }
     }
     add('dot','dot',{in:dynamic,note:{type:'string',value:'annotation'}});

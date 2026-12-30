@@ -1,3 +1,4 @@
+import {LANES} from './bytecode.js';
 import type {MaterialShaderHooks} from '../wgsl/materialShaderHooks.js';
 // MaterialX 1.39.4 operator semantics: https://github.com/AcademySoftwareFoundation/MaterialX/tree/v1.39.4/libraries/stdlib
 // See THIRD_PARTY_NOTICES.md and LICENSES/MaterialX-*.txt.
@@ -5,7 +6,7 @@ import {noiseShader} from './noiseShader.js';
 import { INSTANCE_VEC4_STRIDE } from '../bvhAccel.js';
 import { terminalTypes, width } from './nodes.js';
 import {generateGraphIR} from './generate.js';
-import {graphCategories, graphTerminals, type GraphIR} from './ir.js';
+import {GraphSource, graphGeometry, graphCategories, graphTerminals, type GraphIR} from './ir.js';
 import {graphInterpreterHelpers, graphInterpreterShader, graphTerminalMask, type GraphInterpreterRunner, type GraphOp} from './interpreter.js';
 function terminalNames(graph: GraphIR) {
     const names: string[]=[];
@@ -22,6 +23,7 @@ const fields: Record<string, string> = { baseDiffuseRoughness: 'diffuseRoughness
 export interface GraphInterpreterOptions { terminals: readonly string[]; /** Inert literal that changes the source; measurement only. */ salt?: number; /** Opcode families the programs use. Default all. */ families?: ReadonlySet<GraphOp>;
     /** Opcode families of the interpreted emission programs. Absent: light sampling never runs the interpreter. */ emission?: ReadonlySet<GraphOp>;
     /** Opcode families of the interpreted opacity programs. Absent: shadow rays never run the interpreter. */ opacity?: ReadonlySet<GraphOp>;
+    /** Only whole parameters and registers are read. Default false. */ directOperands?: boolean;
     /** Share a decoder loop in D3D12 browser kernels. Default false preserves other hosts. */ operandLoop?: boolean;
     /** Universal browser result slots. Default false retains named fields. */ indexedResults?: boolean;
     /** Seed browser-only geometry registers before interpreting. Default false. */ geometryRegisters?: boolean;
@@ -34,8 +36,9 @@ export interface GraphInterpreterOptions { terminals: readonly string[]; /** Ine
  * candidates' emission in one loop at `mx_vertex`, its only graph call site;
  * `getMaterialPrecomputed` and light sampling read those results. Every extra
  * inlined evaluator otherwise costs about as much compile time as the first. */
-export function materialGraphShaderIR(structures: GraphIR[], frames = true, interpreter?: GraphInterpreterOptions, shared = false, litEmission = true): MaterialShaderHooks {
-    if (!structures.length && !interpreter) return {};
+export function materialGraphShaderIR(structures: GraphIR[], frames = true, interpreter?: GraphInterpreterOptions, shared = false, litEmission = true, world: GraphIR[] = []): MaterialShaderHooks {
+    const environment = world.length ? worldShader(world) : undefined;
+    if (!structures.length && !interpreter) return environment ? {environment: graphMathShaderIR(world) + environment} : {};
     const indexedResults = !!interpreter?.indexedResults && !structures.length;
     const resultRead = (base: string, field: string) => indexedResults
         ? `${base}.values[${graphTerminals.indexOf(field)}].${width(terminalTypes[field]) === 1 ? 'x' : 'xyz'}` : `${base}.${field}`;
@@ -44,6 +47,9 @@ export function materialGraphShaderIR(structures: GraphIR[], frames = true, inte
     const v = (n: number) => `vec${n}f`;
     const mat = '(*ma)', p = (field: string) => `${mat}.${fields[field] ?? field}`;
     const used = Object.keys(terminalTypes).filter(field => structures.some(g => hasTerminal(g, field)) || !!interpreter?.terminals.includes(field));
+    const coatNormal = used.includes('coatNormal');
+    const shadowOpacity = used.includes('shadowOpacity');
+    if (shadowOpacity && !used.includes('opacity')) used.push('opacity');
     const emission = ['emissionColor', 'emissionLuminance', 'coatWeight', 'coatColor'];
     if (used.some(field => emission.includes(field))) for (const field of emission) if (!used.includes(field)) used.push(field);
     // Only an interpreter is worth sharing: a fully specialized variant inlines only its
@@ -58,7 +64,7 @@ export function materialGraphShaderIR(structures: GraphIR[], frames = true, inte
   if(color) { texel = vec4f(decodeMapColor(index,texel.rgb),texel.a); } return texel;
 }
 `;
-    declarations += graphMathShaderIR(structures, !!interpreter && !interpreter.families, interpreter?.families && graphInterpreterHelpers(interpreter.families), interpreter?.vectorCells, interpreter?.flatPerlin);
+    declarations += graphMathShaderIR(structures.concat(world), !!interpreter && !interpreter.families, interpreter?.families && graphInterpreterHelpers(interpreter.families), interpreter?.vectorCells, interpreter?.flatPerlin);
     structures.forEach((g, index) => declarations += generateGraphIR(g, `mx_eval_${index + 1}`).source + '\n');
     const matrix = (inverse: boolean) => {
         const columns = Array.from({ length: 4 }, (_, c) => `instancesBuffer[index * ${INSTANCE_VEC4_STRIDE} + ${c + (inverse ? 1 : 5)}]`);
@@ -68,15 +74,25 @@ export function materialGraphShaderIR(structures: GraphIR[], frames = true, inte
     if (interpreter) {
         const runners: Record<string, GraphInterpreterRunner> = {};
         if (interpreter.emission && !sharedSite) runners.emission = {fields: emission.filter(field => used.includes(field)), families: interpreter.emission};
-        if (interpreter.opacity && used.includes('opacity')) runners.opacity = {fields: ['opacity'], families: interpreter.opacity};
-        declarations += graphInterpreterShader(used, interpreter.salt, interpreter.families, runners,
-            interpreter.operandLoop, sharedOpacity, indexedResults, interpreter.geometryRegisters);
+        if (interpreter.opacity && used.includes('opacity')) runners.opacity = {fields: used.filter(t => t === 'opacity' || t === 'shadowOpacity'), families: interpreter.opacity};
+        declarations += graphInterpreterShader(used, interpreter.salt, interpreter.families, runners, {
+            operandLoop: interpreter.operandLoop, sharedOpacity, indexedResults,
+            geometryRegisters: interpreter.geometryRegisters, directOperands: interpreter.directOperands
+        });
     }
     const programHeader = (id: string) => `let mx_program = -${id}; let mx_header = vec4f(materialsBuffer[mx_program].color, materialsBuffer[mx_program].matType);`;
     const si = 'mx_si';
-    const init = used.map(field => `    ${resultWrite('mx_result', field, field === 'normal' ? `${si}.normal` : field === 'emissionColor' ? 'mx_parameter(mx_base, 0).rgb' : field === 'emissionLuminance' ? 'mx_parameter(mx_base, 1).x' : field === 'thinFilmThickness' ? `${p(field)} * 0.001` : p(field))}`).join('\n');
+    const init = used.map(field => `    ${resultWrite('mx_result', field, field === 'normal' || field === 'coatNormal' ? `${si}.${field}` : field === 'shadowOpacity' ? '0.0' : field === 'emissionColor' ? 'mx_parameter(mx_base, 0).rgb' : field === 'emissionLuminance' ? 'mx_parameter(mx_base, 1).x' : field === 'thinFilmThickness' ? `${p(field)} * 0.001` : p(field))}`).join('\n');
+    const bit = (field: string) => { const [low, high] = graphTerminalMask([field]); return low ? `${low}u` : `${high * 65536}u`; };
+    const mask = 'u32(mx_header.w) | (u32(materialsBuffer[mx_program].roughness) << 16u)';
+    const surfaceField = (field: string) => !['opacity','shadowOpacity','emissionColor','emissionLuminance'].includes(field);
     const assignment = (field: string) => {
         let value = resultRead('mx_result', field);
+        if (field === 'normal' || field === 'coatNormal') {
+            const update = field === 'normal' ? `mx_normal = ${value};`
+                : `if(dot(${value},${value}) > 1e-12) { (*mx_target).coatNormal = normalize(${value}); }`;
+            return `      ${update}\n      ${mat}.coatNormalEnabled = ${mat}.coatWeight > 0.0;\n`;
+        }
         if (['baseWeight', 'baseMetalness', 'baseDiffuseRoughness', 'specularAnisotropy', 'transmissionWeight', 'fuzzWeight', 'fuzzRoughness', 'coatWeight', 'coatAnisotropy', 'coatDarkening', 'thinFilmWeight'].includes(field))
             value = `clamp(${value},0.0,1.0)`;
         if (['specularWeight', 'specularColor', 'transmissionColor', 'fuzzColor', 'coatColor'].includes(field))
@@ -100,15 +116,12 @@ export function materialGraphShaderIR(structures: GraphIR[], frames = true, inte
         let body = `\n  let mx_id = ${id};\n  if(mx_id ${interpreter ? '!=' : '>'} 0) {\n${frames ? `    ${mat}.anisotropyDirectionEnabled |= 2u;` : ''}\n    let mx_base = ${base};\n    var mx_result: MXResult;\n${init}\n`;
         const tangents = frames ? `normalize(${si}.geometryTangent), normalize(${si}.geometryBitangent)` : `${v(3)}(1.0,0.0,0.0), ${v(3)}(0.0,1.0,0.0)`;
         if (interpreter) {
-            const bit = (field: string) => { const [low, high] = graphTerminalMask([field]); return low ? `${low}u` : `${high * 65536}u`; };
-            body += `    if(mx_id < 0) {\n      ${programHeader('mx_id')}\n      let mx_mask = u32(mx_header.w) | (u32(materialsBuffer[mx_program].roughness) << 16u);\n`;
+            body += `    if(mx_id < 0) {\n      ${programHeader('mx_id')}\n      let mx_mask = ${mask};\n`;
             body += pre ? used.map(field => `      if((mx_mask & ${bit(field)}) != 0u) { ${resultWrite('mx_result', field, resultRead('mx_pre', field))} }\n`).join('')
-                : `      mx_run(mx_program + 1, i32(mx_header.x), mx_base + 2, MXContext(uv, uv1, ${si}.position, ${si}.instanceIndex, ${si}.vertexNormal, ${tangents}), ${sharedOpacity ? '-1, ' : ''}&mx_result);\n`;
+                : `      mx_run((mx_program + 1) * ${LANES}, i32(mx_header.x), mx_base + 2, MXContext(uv, uv1, ${si}.position, ${si}.instanceIndex, ${si}.vertexNormal, ${tangents}), ${sharedOpacity ? '-1, ' : ''}&mx_result);\n`;
             for (const field of used)
-                if (!['normal', 'opacity', 'emissionColor', 'emissionLuminance'].includes(field))
+                if (surfaceField(field))
                     body += `      if((mx_mask & ${bit(field)}) != 0u) {\n  ${assignment(field)}      }\n`;
-            if (used.includes('normal'))
-                body += `      if((mx_mask & ${bit('normal')}) != 0u) { mx_normal = ${resultRead('mx_result','normal')};\n      ${mat}.coatNormalEnabled = ${mat}.coatWeight > 0.0; }\n`;
             if (used.includes('emissionColor'))
                 body += `      if((mx_mask & (${emission.map(bit).join(' | ')})) != 0u) {\n      ${emissionAssignment}      }\n`;
             body += '    }\n';
@@ -116,11 +129,9 @@ export function materialGraphShaderIR(structures: GraphIR[], frames = true, inte
         structures.forEach((g, index) => {
             body += `    if(mx_id == ${index + 1}) {\n` + (pre ? terminalNames(g).filter(field => used.includes(field)).map(field => `      ${resultWrite('mx_result', field, resultRead('mx_pre', field))}\n`).join('')
                 : `      mx_result = mx_eval_${index + 1}(mx_base + 2, uv, uv1, ${si}.position, ${si}.vertexNormal, ${frames ? `normalize(${si}.geometryTangent), normalize(${si}.geometryBitangent)` : `${v(3)}(1.0,0.0,0.0), ${v(3)}(0.0,1.0,0.0)`}, mx_w2l(${si}.instanceIndex), mx_l2w(${si}.instanceIndex), mx_result);\n`);
-            for (const field of terminalNames(g))
-                if (!['normal', 'opacity', 'emissionColor', 'emissionLuminance'].includes(field))
+            for (const field of used)
+                if (surfaceField(field) && hasTerminal(g, field))
                     body += assignment(field);
-            if (hasTerminal(g, 'normal'))
-                body += `      mx_normal = ${resultRead('mx_result','normal')};\n      ${mat}.coatNormalEnabled = ${mat}.coatWeight > 0.0;\n`;
             if (['emissionColor', 'emissionLuminance', 'coatWeight', 'coatColor'].some(field => hasTerminal(g,field)))
                 body += `      ${emissionAssignment}`;
             body += '    }\n';
@@ -136,19 +147,22 @@ export function materialGraphShaderIR(structures: GraphIR[], frames = true, inte
         const init=used.map(field=>`  ${resultWrite('result',field,field==='opacity'?'fallback':zero(field))}`).join('\n');
         const materialId='i32(materialsBuffer[materialIndex]._padding1)';
         const parameterBase='i32(materialsBuffer[materialIndex]._padding2)';
-        let helper=`fn mx_opacity(materialIndex:i32,uv:vec2f,uv1:vec2f,position:vec3f,instanceIndex:i32,fallback:f32) -> f32 {\n  var result:MXResult;\n${init}\n`;
-        if(interpreter?.opacity)helper+=`  if(${materialId} < 0) { ${programHeader(materialId)} if(mx_header.y > 0.0) { mx_run_opacity(mx_program + 1 + i32(mx_header.x), i32(mx_header.y), ${parameterBase} + 2, MXContext(uv, uv1, position, instanceIndex, ${v(3)}(0.0,0.0,1.0), ${v(3)}(1.0,0.0,0.0), ${v(3)}(0.0,1.0,0.0)), &result); } }\n`;
-        structures.forEach((g,i)=>{if(hasTerminal(g, 'opacity'))helper+=`  if(${materialId} == ${i+1}) { result=mx_eval_${i+1}(${parameterBase}+2,uv,uv1,position,${v(3)}(0.0,0.0,1.0),${v(3)}(1.0,0.0,0.0),${v(3)}(0.0,1.0,0.0),mx_w2l(instanceIndex),mx_l2w(instanceIndex),result); }\n`;});
+        let helper=`fn mx_opacity(materialIndex:i32,uv:vec2f,uv1:vec2f,position:vec3f,instanceIndex:i32,fallback:f32,shadow:bool) -> f32 {\n  var result:MXResult;\n${init}\n`;
+        if(interpreter?.opacity)helper+=`  if(${materialId} < 0) { ${programHeader(materialId)} let shadowCount = i32(materialsBuffer[mx_program].normalMapIndex);
+    let separate = shadow && shadowCount > 0;
+    let count = select(i32(mx_header.y), shadowCount, separate);
+    if(count > 0) { mx_run_opacity((mx_program + 1) * ${LANES} + i32(mx_header.x) + select(0, i32(mx_header.y + mx_header.z), separate), count, ${parameterBase} + 2, MXContext(uv, uv1, position, instanceIndex, ${v(3)}(0.0,0.0,1.0), ${v(3)}(1.0,0.0,0.0), ${v(3)}(0.0,1.0,0.0)), &result); ${shadowOpacity ? `if(shadow && ((${mask}) & ${bit('shadowOpacity')}) != 0u) { return clamp(${resultRead('result','shadowOpacity')},0.0,1.0); }` : ''} } }\n`;
+        structures.forEach((g,i)=>{if(hasTerminal(g, 'opacity') || hasTerminal(g, 'shadowOpacity'))helper+=`  if(${materialId} == ${i+1}) { result=mx_eval_${i+1}(${parameterBase}+2,uv,uv1,position,${v(3)}(0.0,0.0,1.0),${v(3)}(1.0,0.0,0.0),${v(3)}(0.0,1.0,0.0),mx_w2l(instanceIndex),mx_l2w(instanceIndex),result); ${hasTerminal(g, 'shadowOpacity') ? `if(shadow) { return clamp(${resultRead('result','shadowOpacity')},0.0,1.0); }` : ''} }\n`;});
         helper+=`  return clamp(${resultRead('result','opacity')},0.0,1.0);\n}\n`;
         const uv=(secondary:boolean)=>`(bary.x * ${secondary?'vertexUv1':'vertexUv'}(index.x) + bary.y * ${secondary?'vertexUv1':'vertexUv'}(index.y) + bary.z * ${secondary?'vertexUv1':'vertexUv'}(index.z)) * materialsBuffer[materialIndex].uvScale`;
-        helper+=`fn mx_shadow_opacity(materialIndex:i32,index:vec3i,bary:vec3f,position:vec3f,instanceIndex:i32,fallback:f32) -> f32 { return mx_opacity(materialIndex,${uv(false)},${uv(true)},(mx_l2w(instanceIndex)*vec4f(position,1.0)).xyz,instanceIndex,fallback); }\n`;
+        helper+=`fn mx_shadow_opacity(materialIndex:i32,index:vec3i,bary:vec3f,position:vec3f,instanceIndex:i32,fallback:f32) -> f32 { return mx_opacity(materialIndex,${uv(false)},${uv(true)},(mx_l2w(instanceIndex)*vec4f(position,1.0)).xyz,instanceIndex,fallback,true); }\n`;
         declarations+=helper;
     }
     const lightEmission=litEmission && emission.some(field=>used.includes(field));
     if(lightEmission && !sharedSite) {
         const zero=(field:string)=>width(terminalTypes[field])===1?'0.0':`${v(width(terminalTypes[field]))}(0.0)`;
         const init=used.map(field=>`  ${resultWrite('result',field,field==='emissionColor'?'mx_parameter(base,0).rgb':field==='emissionLuminance'?'mx_parameter(base,1).x':field==='coatColor'?'data.coatColor':field==='coatWeight'?'coatWeight':zero(field))}`).join('\n');
-        declarations+=`fn mx_emission(materialIndex:i32,uv:vec2f,uv1:vec2f,position:vec3f,instanceIndex:i32,fallback:vec3f) -> vec3f {
+        declarations+=`fn mx_emission(materialIndex:i32,uv:vec2f,uv1:vec2f,position:vec3f,instanceIndex:i32,normal:vec3f,fallback:vec3f) -> vec3f {
   let data=materialsBuffer[materialIndex];
   let id=i32(data._padding1); let base=i32(data._padding2);
   var coatWeight=data.coatWeight;
@@ -159,7 +173,7 @@ ${init}
         if(interpreter?.emission)declarations+=`  if(id < 0) {
     ${programHeader('id')}
     if(mx_header.z > 0.0) {
-      mx_run_emission(mx_program + 1 + i32(mx_header.x) + i32(mx_header.y), i32(mx_header.z), base + 2, MXContext(uv, uv1, position, instanceIndex, vec3f(0,0,1), vec3f(1,0,0), vec3f(0,1,0)), &result);
+      mx_run_emission((mx_program + 1) * ${LANES} + i32(mx_header.x) + i32(mx_header.y), i32(mx_header.z), base + 2, MXContext(uv, uv1, position, instanceIndex, normal, vec3f(1,0,0), vec3f(0,1,0)), &result);
       var value=${resultRead('result','emissionColor')}*${resultRead('result','emissionLuminance')};
       if(data.matType==0.0) { value*=mix(vec3f(1),sqrt(max(${resultRead('result','coatColor')},vec3f(0))),clamp(${resultRead('result','coatWeight')},0.0,1.0)); }
       return value;
@@ -167,7 +181,7 @@ ${init}
   }
 `;
         structures.forEach((g,i)=>{if(emission.some(field=>hasTerminal(g,field)))declarations+=`  if(id==${i+1}) {
-    result=mx_eval_${i+1}(base+2,uv,uv1,position,vec3f(0,0,1),vec3f(1,0,0),vec3f(0,1,0),mx_w2l(instanceIndex),mx_l2w(instanceIndex),result);
+    result=mx_eval_${i+1}(base+2,uv,uv1,position,normal,vec3f(1,0,0),vec3f(0,1,0),mx_w2l(instanceIndex),mx_l2w(instanceIndex),result);
     var value=${resultRead('result','emissionColor')}*${resultRead('result','emissionLuminance')};
     if(data.matType==0.0) { value*=mix(vec3f(1),sqrt(max(${resultRead('result','coatColor')},vec3f(0))),clamp(${resultRead('result','coatWeight')},0.0,1.0)); }
     return value;
@@ -178,7 +192,7 @@ ${init}
     if(sharedSite) {
         const interpreted = interpreter ? `  if(id < 0) {
     ${programHeader('id')}
-    var start = mx_program + 1; var count = i32(mx_header.x)${sharedOpacity ? ' + i32(mx_header.y)' : ''};
+    var start = (mx_program + 1) * ${LANES}; var count = i32(mx_header.x)${sharedOpacity ? ' + i32(mx_header.y)' : ''};
     if(emission) { start += i32(mx_header.x) + i32(mx_header.y); count = i32(mx_header.z); }
     if(count > 0) { mx_run(start, count, base + 2, MXContext(uv, uv1, position, instanceIndex, normal, tangent, bitangent), ${sharedOpacity ? 'select(i32(mx_header.x), -1, emission), ' : ''}&result); *emits = emission; }
   }
@@ -225,7 +239,7 @@ fn mx_vertex(query:bool,ma:ptr<function,OpenPbrResolvedMaterial>,si:ptr<function
       if(i32(data._padding1) == 0) { continue; }
       materialIndex = point.materialIndex; uv = point.uv; uv1 = point.uv1;
       position = point.position; instanceIndex = point.instanceIndex;
-      normal = vec3f(0.0,0.0,1.0); tangent = vec3f(1.0,0.0,0.0); bitangent = vec3f(0.0,1.0,0.0);
+      normal = point.normal; tangent = vec3f(1.0,0.0,0.0); bitangent = vec3f(0.0,1.0,0.0);
       let base = i32(data._padding2);
       var coatWeight = data.coatWeight;
       if(USE_COAT_WEIGHT_MAPS && data.coatWeightMapIndex>=0.0) { let index=i32(data.coatWeightMapIndex); coatWeight*=sampleMap(index,getMapUvSet(index,uv,uv1)).r; }
@@ -236,7 +250,7 @@ fn mx_vertex(query:bool,ma:ptr<function,OpenPbrResolvedMaterial>,si:ptr<function
     let result = mx_evaluate(materialIndex, !surface, uv, uv1, position, instanceIndex, normal, tangent, bitangent, initial, &emits);
     // The material load consumes the result in this iteration: no MXResult crosses
     // the loop in memory.
-    if(surface) { (*si).normal = getMaterialPrecomputed(ma, materialIndex, uv, uv1, instanceIndex, (*si).vertexColor, *si, result); }
+    if(surface) { (*si).normal = getMaterialPrecomputed(ma, materialIndex, uv, uv1, instanceIndex, (*si).vertexColor, ${coatNormal ? 'si' : '*si'}, result); }
     else if(emits) {
       var value = ${resultRead('result','emissionColor')} * ${resultRead('result','emissionLuminance')};
       if(materialsBuffer[materialIndex].matType == 0.0) { value *= mix(vec3f(1.0), sqrt(max(${resultRead('result','coatColor')}, vec3f(0.0))), clamp(${resultRead('result','coatWeight')}, 0.0, 1.0)); }
@@ -261,14 +275,28 @@ fn mx_nee_random(candidate:u32) -> vec3f {
 }
 `;
     }
-    const hooks: MaterialShaderHooks = {graph: {declarations, evaluate: body, opacity, emission:lightEmission, ...(interpreter ? {interpreter: true} : {}), ...(sharedSite ? {precomputed: surfaceBody(true)} : {}),
+    const hooks: MaterialShaderHooks = {environment, graph: {declarations, evaluate: body, opacity, coatNormal, emission:lightEmission, ...(interpreter ? {interpreter: true} : {}), ...(sharedSite ? {precomputed: surfaceBody(true)} : {}),
         ...(sharedOpacity ? {precomputedOpacity: structures.some(g => hasTerminal(g, 'opacity')) ?
-            `select(mx_opacity(materialIndex,uv,uv1,mx_si.position,instanceIndex,matData.alpha), clamp(${resultRead('mx_pre','opacity')},0.0,1.0), i32(matData._padding1) < 0)` :
+            `select(mx_opacity(materialIndex,uv,uv1,mx_si.position,instanceIndex,matData.alpha,false), clamp(${resultRead('mx_pre','opacity')},0.0,1.0), i32(matData._padding1) < 0)` :
             `clamp(${resultRead('mx_pre','opacity')},0.0,1.0)`} : {})}};
     return hooks;
 }
 
 /** Pure MaterialX helpers shared by surface rendering and UV height baking. */
+function worldShader(world: GraphIR[]) {
+    let source = '';
+    for (let i = 0; i < world.length; i++) {
+        const g = world[i];
+        if (hasCategory(g, ['image','tiledimage','gltf_image','gltf_colorimage','gltf_normalmap','normalmap','normal','tangent','bitangent','texcoord']))
+            throw Error('Environment graphs require procedural direction inputs');
+        for (let j = 0; j < g.inputs.length; j += 5)
+            if (g.inputs[j+2] === GraphSource.Geometry && graphGeometry[g.inputs[j+3]] !== 'objectPosition')
+                throw Error('Only position is available in environment graphs');
+        source += generateGraphIR(g, i ? 'mx_camera' : 'mx_world', true).source;
+    }
+    if (world.length === 1) source += 'fn mx_camera(d:vec3f) -> vec3f { return mx_world(d); }\n';
+    return source;
+}
 export function graphMathShaderIR(structures:readonly GraphIR[], all = false, extra?: {noise: boolean; hsv: boolean; rotate3d: boolean}, vectorCells = false, flatPerlin = false) {
     let declarations=`fn mx_rotate(p: vec2f, degrees: f32) -> vec2f { let a=degrees*0.017453292519943295; return vec2f(cos(a)*p.x-sin(a)*p.y,sin(a)*p.x+cos(a)*p.y); }
 fn mx_place2d(uv:vec2f,pivot:vec2f,scale:vec2f,angle:f32,offset:vec2f,order:f32) -> vec2f {

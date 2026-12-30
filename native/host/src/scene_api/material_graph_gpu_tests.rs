@@ -37,7 +37,6 @@ fn material_graph_display_aovs_preserve_graph_surface() {
     for backend in [Backend::Software, Backend::Hardware] {
         let (mut scene, material) = scene();
         let values = scene.material_mut(material).unwrap();
-        // A lit emission graph would fall back to constant material values.
         // Keep emission constant and let the graph drive display albedo.
         const EXPECTED: f32 = 0.2;
         values.values.emission = [EXPECTED; 3];

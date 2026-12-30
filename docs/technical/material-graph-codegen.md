@@ -61,35 +61,35 @@ material or per topology.
 
 ## Interpreter tier
 
-Specialized source grows with the number of structures, and so do pipeline
-compile time and megakernel cost. The WebGPU interpreter keeps one fixed WGSL
-evaluator whose source depends only on the set of terminals it writes, so a
-structure-set change with the same terminals reuses the installed pipeline and
-uploads new programs.
+WebGPU and native share `planGraphTiers`, the WGSL interpreter and the program
+record layout. Specialized source grows with the number of structures.
+The interpreter depends on the terminals and opcode families in use.
+Native chooses one plan at scene preparation using the default cost model
+and equal weight per material. Browser installations can also use measured
+device performance and surface usage. Native keeps the full set of structures
+and their tier assignments in the variant key.
 
-`buildGraphProgram` lowers validated IR into three dependency-pruned entry
-programs: surface (all terminals except opacity), opacity and emission. Nodes
-map to opcode families (unary, binary, mix, remap, blend, noise, image, ...)
-with a sub-operation and a fixed operand order. Uniform subtrees use the folded
-parameter slots of `generateGraphIR`, so both tiers read one packed parameter
-block. Operand codes select a parameter slot, a register or a geometry input,
-plus a component selector and the declared width. Registers hold canonical
-vec4 values: scalars are splatted and vectors zero-padded, which reproduces the
-generated casts; only `convert` widening pads `w = 1`. Registers are allocated
-by liveness; a structure needing more than the fixed register file, or using a
-category without an opcode, stays specialized. `runGraphProgram` is the CPU
-reference of the loop and is checked against `evaluateGraph` for every
-supported category/type combination.
+`buildGraphProgram` lowers validated IR into three dependency-pruned programs
+for surface, coverage and emission. Coverage includes both `opacity` and
+`shadowOpacity`. Nodes map to opcode families with a sub-operation and a fixed
+operand order. Uniform subtrees use the folded parameter slots of
+`generateGraphIR`, so both tiers read one packed parameter block. Operand codes
+select a parameter slot, a register or a geometry input, plus a component
+selector and the declared width. Registers hold canonical vec4 values.
+Scalars are splatted and vectors zero-padded. Only `convert` widening pads
+`w = 1`. Register allocation follows liveness. Structures exceeding the
+register budget or using a category without an opcode stay specialized.
+Tests compare the CPU reference `runGraphProgram` with `evaluateGraph`
+for every supported category and type combination.
 
-Programs follow the parameter records in `materialsBuffer`: one header record
-per structure (entry instruction counts and the surface terminal mask, split
-into two exact floats), then one record per instruction using the first four
-rows (header, then twelve operand codes). The topology-ID component addresses
-either a specialized function (positive) or a program header (negative); no
-value struct changes. The surface branch applies the same per-terminal clamps
-as specialized code, gated by the terminal mask. The default decoder shares the
-first four operand loads before the opcode switch; D3D12 uses the loop described
-below.
+Programs follow the parameter records in `materialsBuffer`. Each structure
+has one header with instruction counts and the combined surface and coverage
+mask split into two exact floats. Each instruction uses four rows of a record
+for its header and twelve operand codes. Positive topology IDs select
+specialized functions. Negative IDs address program headers. The surface
+branch applies the same clamps as specialized code, gated by the terminal
+mask. The default decoder shares the first four operand loads before the
+opcode switch. D3D12 uses the loop described below.
 
 The fixed register array and the operand decoding cost GPU time per evaluated
 node; the interpreter variant also costs some time on hits that do not evaluate
@@ -103,7 +103,7 @@ size. Graph emission is evaluated at sampled light points inside NEE as well as
 at surface hits; a second evaluator there costs about as much compile time as
 the first. Three rules keep one copy on the main path:
 
-- With the interpreter and graph emission, the browser builds a shared graph
+- With the interpreter and graph emission, the renderer builds a shared graph
   site. Each integrator step calls `mx_vertex` between the ray query and the
   material load. One loop with a runtime pass count runs the single
   `mx_evaluate` call for every NEE candidate's light point and then the
@@ -112,9 +112,9 @@ the first. Three rules keep one copy on the main path:
   numbers, so it is known before the vertex is shaded. The step passes the
   sampling bounce its NEE will use (`depth + 1` after a completed hit, the
   current depth otherwise), and light sampling reads the stored emission
-  (`mx_nee_lookup`); the random sampling mode also reuses the site's draws.
+  (`mx_nee_lookup`). The random sampling mode also reuses the site's draws.
   Estimator, candidates and structured random dimensions are unchanged.
-  Fully specialized variants keep the direct path: evaluating their emissive
+  Fully specialized variants keep the direct path because evaluating emissive
   structures ahead of NEE costs GPU time and saves little compile time.
 - Emission and opacity programs outside the shared site run in their own loops
   (`mx_run_emission`, `mx_run_opacity`) limited to their programs' opcode
@@ -457,8 +457,9 @@ The browser specialization enables frame construction only for reachable frame
 inputs, normal/anisotropy terminals, or graph materials with constant anisotropy.
 Lobe, transmission and UV1 capabilities likewise follow reachable terminals and
 inputs; editable selectors retain all of their possible UV sets.
-The material template passes read-only hit context by value and returns the
-shading normal. Explicit calls cover surface integration, volume integration,
+The material template returns the shading normal. A connected coat normal
+also writes its direction through a pointer to the hit context. Explicit calls
+cover surface integration, volume integration,
 picking and AOV entry points. Native hardware traversal supplies its candidate
 instance to the same opacity boundary. MaterialX normal slots use the template's
 post-transform normal hook, including light-tracing and photon emitters.
@@ -508,51 +509,40 @@ The ordinary cotangent normal path remains unchanged.
 
 ## Current boundaries
 
-This is an authored typed graph API, not a MaterialX XML/USD importer. Unknown
-categories, unsupported input variants and unsupported terminal semantics fail
-as whole graphs. Browser WebGPU lit emission evaluates at surface hits and
-sampled light points (through the shared graph site when the variant has the
-interpreter). `mx_emission` uses UV0/UV1, world position and the sampled
-instance transforms, with the same fallback emission slots and single-passage
-coat absorption as the surface evaluator. Graph outputs replace ordinary slot
-values in both paths. Only dependencies of emission and its coat absorption are
-restricted to UV/position; unrelated normal and scattering branches still have
-the full surface context. Projected material UVs and shading-frame dependencies
-on an emitter produce located diagnostics and force constant fallback. Unlit
-emission keeps its existing evaluator and never enters the light distribution.
-Emissive coat networks stay on the graph path so slot lowering cannot hide the
-proposal behind an absorbed constant. Native context validation retains the
-unlit-only boundary.
+The typed graph API rejects unknown categories, input variants and terminal
+semantics as whole graphs. WebGPU and native evaluate lit emission at surface
+hits and sampled light points. The interpreter shares the evaluation site.
+Emission and coat absorption can use UV0/UV1, position, interpolated vertex
+normals and the sampled instance transforms. Both paths use the same fallback
+slots and apply coat absorption once. Projected UVs, tangents and normal maps
+in those branches trigger located diagnostics and constant fallback.
+Unrelated branches retain the full surface context. Unlit emission stays
+outside the light distribution.
 
-The installed browser plan provides a positive constant light proposal: raw
-fallback emission RGB, or unit white when its luminance is at most 1e-8. CPU
-triangle selection uses its luminance times world-space area, while material
-packing places the identical RGB in `materialsBuffer.emission` for emissive-hit
-MIS. The emitted contribution is evaluated at the sample exactly once; neither
-the graph value nor a varying coat changes the proposal PDF. This proposal need
-not bound the graph: positive support and matching densities keep the estimator
-unbiased, though highly concentrated emission can increase variance. Black
-fallback graphs are collected from all visible instance bindings. Installation,
-graph edits, transport changes and membership changes refresh both the packed
-proposal and the light distribution.
+The light proposal uses fallback emission RGB or unit white when luminance is
+at most 1e-8. CPU triangle selection weights its luminance by world-space area.
+Material packing writes the same RGB to `materialsBuffer.emission` for
+emissive-hit MIS. The graph and coat change the emitted contribution while
+the proposal PDF stays fixed. Concentrated emission can increase variance.
+Visible instance bindings include black fallback emitters. Graph edits and
+changes to transport or membership refresh the light distribution.
 
-Browser WebGPU opts into seven-texel emissive records: the original six texels
-followed by a texel whose x component is the GPU instance slot. Collection keeps
-the source instance ordinal separately, remapping it after visibility/reordering
-and omitting invalid transforms. The default six-texel packing and shader remain
-in use by native. No resolved-material or surface-interaction value
-struct grows. Light tracing and photon mapping disable the graph proposal along
-with graph evaluation, preserving their constant emitter fallback.
+WebGPU and native store the GPU instance slot in the seventh texel of an
+emissive triangle. The other three components contain the vertex indices
+needed for interpolated normals. Collection keeps the source instance ordinal
+and remaps it after visibility changes or reordering. Invalid transforms are
+omitted. Light tracing and photon mapping use constant lit emission.
 
-Opacity overrides raw coverage before existing alpha-map factors and mode resolution.
-The traversal helper evaluates it at the same UV/position as the surface path;
-frame-dependent opacity is rejected because shadow traversal lacks the shading
-frame. Browser packing conservatively marks auto graph coverage as blend, and
-both pipeline capability sets retain alpha traversal. Subsurface/volume,
-displacement and tangent terminals are not included.
-Light-tracing and photon-mapping variants retain the constant material evaluator
-and expose an unsupported-transport diagnostic until their emitter/material
-evaluation is ported together; the algorithms themselves remain available.
+Coverage is evaluated before alpha texture factors and mode resolution.
+The coverage program has two optional outputs. Shadow traversal prefers
+`shadowOpacity` when present and otherwise uses `opacity`. Both use the same
+UV and position context. Frame-dependent coverage is rejected. Automatic
+coverage enables alpha traversal. Subsurface, volume, displacement and
+tangent terminals are unsupported.
+
+Environment graphs specialize their numeric parameters. Lighting and camera
+misses use the rotated unit direction as position. Light sampling still uses
+the original environment map distribution.
 
 Keep official numerical-reference files and experiment data outside the source
 tree. Tests compare behavior and GPU HDR output, not snapshots of template text.

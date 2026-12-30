@@ -9,7 +9,7 @@ import {previewJitterWGSL} from '../previewJitter.js';
 import {materialCall, materialQuery, type MaterialShaderHooks} from './materialShaderHooks.js';
 import {spectralPrefixWgsl, prefixCheckpoint, prefixSave, prefixRestore, prefixRandomBindings, type PrefixBindings} from './chunks/spectralPrefix.wgsl.js';
 import {photonQuerySource} from './photonMap.compute.js';
-import backgroundWgsl from './chunks/background.wgsl.js';
+import {backgroundShader} from './chunks/background.wgsl.js';
 import {type VolumeMode, createVolumeWgsl, createVolumeIntegratorWgsl} from './chunks/volume.wgsl.js';
 import {researchTransport} from '../researchTransport.js';
 import {causticPartitionWGSL} from './chunks/caustics.wgsl.js';
@@ -245,7 +245,7 @@ ${envMapWgsl}
 ${samplingWgsl}${indexedJitter ? haltonWgsl : ''}
 ${spectrumWgsl}
 ${createOpenPbrBsdfWgsl(hasAnisotropyDirections, hasCoatNormals, materialHooks, radianceInstrumentation, pairGuides)}
-${createSampleLightWgsl(options.emissiveInstanceIndices, !!materialHooks.graph?.emission, materialHooks.graph?.precomputed !== undefined, options.lightTree)}${inputHooks?.declarations ?? ''}
+${createSampleLightWgsl(options.emissiveInstanceIndices, !!materialHooks.graph?.emission, materialHooks.graph?.precomputed !== undefined, options.lightTree, !!materialHooks.environment)}${inputHooks?.declarations ?? ''}
 
 // Index of the path vertex currently being shaded.
 var<private> bounceIndex: u32 = 0u;
@@ -333,7 +333,7 @@ fn accumulateDenoiseMoments(pixelIndex: u32, value: f32) {
 ${viewport ? viewportGuideCapture(hasCoatNormals) : ''}
 ${denoisingGuidesWgsl(!!options.transmissionDenoisingGuides, radianceInstrumentation, pairGuides, opaqueGuides, viewport)}${pairGuides ? pairedGuidesWgsl(materialHooks, hasAnisotropyDirections, hasCoatNormals, hasSceneAlpha, splitGuide, workgroupSize, radianceOutputs, opaqueGuides, viewport) : ''}
 
-${backgroundWgsl}fn sampleSpectralSceneBackground(ray: Ray, channel: i32) -> vec4f {
+${backgroundShader(!!materialHooks.environment)}fn sampleSpectralSceneBackground(ray: Ray, channel: i32) -> vec4f {
   let bg = sampleSceneBackground(ray);
   if (SPECTRAL) {
     return vec4f(sampling_spectral_rgb_filter(bg.rgb, channel), bg.a);
@@ -377,7 +377,7 @@ ${queryPoints ? '' : '  let matType = (*ma).materialType;'}
         }
         else {
           let envUv = environmentUv((*path).ray.d);
-          var emission = textureLinear(envMap, envUv).rgb;
+          var emission = textureLinear(envMap, envUv).rgb${materialHooks.environment ? ' * mx_world(transpose(environmentOrientation()) * (*path).ray.d)' : ''};
           if (SPECTRAL) {
             emission = sampling_spectral_rgb_filter(emission, (*si).spectralChannel);
           }
@@ -532,7 +532,7 @@ fn completeVertex(path: ptr<function, Path>, depth: ptr<function, i32>, si: ptr<
         return;
       }
       let _uv = environmentUv((*path).ray.d);
-      var emission = textureLinear(envMap, _uv).rgb;
+      var emission = textureLinear(envMap, _uv).rgb${materialHooks.environment ? ' * mx_world(transpose(environmentOrientation()) * (*path).ray.d)' : ''};
       let misWeight = bsdfMISWeight(
         (*path).scatteringPdf,
         envMapPdf(_uv) * rtUniform.envLightPmf

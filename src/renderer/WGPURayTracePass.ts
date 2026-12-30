@@ -12,7 +12,7 @@ import {materialEmission} from './materialEmission.js';
 import {packPaneFlags} from './straightPane.js';
 import {EDITING_MAP_CAPACITY, universalEditingConstants} from './wgpuEditingVariant.js';
 import type {GraphPlan} from './materialGraph/state.js';
-import {createMaterialGraphState, graphShaderKey, materialGraphConstants, materialGraphShader, materialSurfaceAreas, type GraphState} from './materialGraph/lazy.js';
+import {loadMaterialGraphRuntime, createMaterialGraphState, graphShaderKey, materialGraphConstants, materialGraphShader, materialSurfaceAreas, type GraphState} from './materialGraph/lazy.js';
 import {graphCompilerBackend, nextGraphCompile, type GraphCompileRole as CompileRole} from './shaderCompilePolicy.js';
 import {invalidateInstanceTransformRanges, canSkipInstanceRefit} from './instanceTransformChanges.js';
 import {resolveSurfaceHit, type SurfaceHit} from './surfaceHit.js';
@@ -67,7 +67,8 @@ import {makeRayTraceUniform, withSceneVolumes, WGPU_SCENE_BUFFER_MIN_BYTES} from
 import {MATERIAL_FLOAT_COUNT} from './materialLayoutSchema.js';
 import {normalizeBounces, MAX_PATH_EVENTS_WGPU} from './pathLimits.js';
 import {updateMeshInstanceColors} from './prepareMeshBVH.js';
-import {updateTLASInstanceColors,tlasInstanceSlots} from './bvhAccel.js';
+import {emitterBindings} from './emitterBindings.js';
+import {updateTLASInstanceColors} from './bvhAccel.js';
 import {sameInstanceMembership} from './meshInstances.js';
 import InstancedMesh from '../scene/InstancedMesh.js';
 import {dirtyMeshInstanceIndices} from './prepareMeshBVH.js';
@@ -215,6 +216,7 @@ const editingShaderCapabilities = (required: ShaderCapabilities, universal: bool
 /** Scene stability before the lean variant replacing the editing variant compiles. */
 const EDITING_SETTLE_MS = 2000;
 interface TraceRequest {
+  world?: SceneEnvironmentCache['world']; worldKey?: string;
   /** An accepted editing family may add scene bevel after calibration changes. */
   editingFamily?: string;
   constants: Record<string, boolean | number>; hasAlpha: boolean; hasSceneAlpha: boolean; defineCode: string;
@@ -730,7 +732,7 @@ class WGPURayTracePass {
       this.graphs.tick(this._activeCompiles + this._queuedCompiles.length);
       const geometry = this._preparedMeshData?.geometry;
       if (this._rtUniform.vertexLayout) packWgpuVertexLayout(this._constants, this._rtUniform.vertexLayout);
-      const fallbackSignature = JSON.stringify([this._constants, this._spatialLights, this._hasDisplacement, this._alphaBlendStrategy, this._blasLayoutMask, this._causticKey, !!this._bindless, ...(this._captureReflections ? ['reflections'] : [])]) + (this._localContinuation ?? '');
+      const fallbackSignature = JSON.stringify([this._sceneEnvironment?.worldKey, this._constants, this._spatialLights, this._hasDisplacement, this._alphaBlendStrategy, this._blasLayoutMask, this._causticKey, !!this._bindless, ...(this._captureReflections ? ['reflections'] : [])]) + (this._localContinuation ?? '');
       // A variant request: lean (what the scene needs) or, with editing prefetch, the
       // editing variant that also enables every lobe and code-adding structure flag.
       const request = (editing: boolean, plan: GraphPlan) => this._traceRequest(editing, plan, fallbackSignature);
@@ -762,7 +764,7 @@ class WGPURayTracePass {
       const pipelineInputs = JSON.stringify([
         graphPlan.key,
         graphShaderKey(graphPlan),
-        graphConstants, this._spatialLights,
+        graphConstants, this._sceneEnvironment?.worldKey, this._spatialLights,
         Boolean(this._constants.SPECTRAL) && this._shareSpectralPrefix,
         this._hasDisplacement,
         this._alphaBlendStrategy,
@@ -877,6 +879,7 @@ class WGPURayTracePass {
     const pipelineConstantsKeys = wgpuPipelineConstantKeys(constants, runtimeVertexLayout);
     const defineCode = WGPU_SHADER_DEFINE_KEYS.map((key) => `const ${key} = ${constants[key]};`).join('\n');
     const structure = {
+      worldKey: this._sceneEnvironment?.worldKey,
       shareSpectralPrefix: Boolean(constants.SPECTRAL) && this._shareSpectralPrefix,
       hasDisplacement: runtimeVertexLayout || this._hasDisplacement,
       ...(runtimeVertexLayout ? {runtimeVertexLayout: true} : {}),
@@ -919,7 +922,7 @@ class WGPURayTracePass {
     // reuses the installed variant and only uploads programs.
     const signature = graphShaderKey(plan) ? baseSignature + '\n' + graphShaderKey(plan) : baseSignature;
     return {constants, hasAlpha, hasSceneAlpha, defineCode, pipelineConstantsKeys, structureKey, capabilities, baseSignature, signature, editingFamily,
-      graphPlan: plan, fallbackSignature, continuation: structure.continuation, lightTree: structure.lightTree, blasLayoutMask: structure.blasLayoutMask, captureReflections: this._captureReflections};
+      world: this._sceneEnvironment?.world, worldKey: structure.worldKey, graphPlan: plan, fallbackSignature, continuation: structure.continuation, lightTree: structure.lightTree, blasLayoutMask: structure.blasLayoutMask, captureReflections: this._captureReflections};
   }
 
   /** Start scene-independent work as soon as the device/resources exist. */
@@ -1038,8 +1041,9 @@ class WGPURayTracePass {
       // Both transports read the camera's packed graph parameters/programs from
       // group 0. Disable lit graph emission at every hit until emitter points can
       // evaluate it too; surface and unlit graph outputs remain enabled.
+      if (shader.world) await loadMaterialGraphRuntime();
       const materialHooks = {
-        ...materialGraphShader(shader.graphPlan, !!constants.USE_ANISOTROPY_DIRECTIONS || !!constants.USE_COAT_NORMAL_FRAMES, !lightTracing && !photonMapping),
+        ...materialGraphShader(shader.graphPlan, !!constants.USE_ANISOTROPY_DIRECTIONS || !!constants.USE_COAT_NORMAL_FRAMES, !lightTracing && !photonMapping, shader.world),
         materialXNormals: !!constants.USE_MATERIALX_NORMAL_MAPS,
         causticGraphFlags
       };
@@ -1051,7 +1055,7 @@ class WGPURayTracePass {
       };
       // Override values are not part of the WGSL unless they are baked, so a
       // quality edit can share the module that the driver has already parsed.
-      const moduleKey = JSON.stringify([splitGuide, shader.lightTree, graphShaderKey(shader.graphPlan), causticKey, !!bindless, shareSpectralPrefix, Boolean(constants.SPECTRAL), hasAlpha, hasSceneAlpha, hasDisplacement, unifiedEditingQueries,
+      const moduleKey = JSON.stringify([splitGuide, shader.worldKey, shader.lightTree, graphShaderKey(shader.graphPlan), causticKey, !!bindless, shareSpectralPrefix, Boolean(constants.SPECTRAL), hasAlpha, hasSceneAlpha, hasDisplacement, unifiedEditingQueries,
         constants.USE_ANISOTROPY_DIRECTIONS, constants.USE_COAT_NORMAL_FRAMES, blasLayoutMask, defineCode, pipelineConstantsKeys,
         bake && pipelineConstantsKeys.map((key) => constants[key]), ...(captureReflections ? ['reflections'] : [])]) + (continuation ?? '');
       let source = this._traceModules.get(moduleKey);
@@ -2261,19 +2265,10 @@ class WGPURayTracePass {
 
   private _collectEmissiveTriangles() {
     const res=this._preparedMeshData!;
-    const gpuSlots=tlasInstanceSlots(this._tlas!);
-    const bindings=res.instanceBindings.map((binding,index)=>{
-      const slots=new Array<number>(binding.mesh.instanceData?.count ?? 1).fill(-1);
-      if(Array.isArray(res.instances))slots[0]=gpuSlots.get(index) ?? -1;
-      else for(const slot of res.instances.bindingSlots[index] ?? [])slots[res.instances.localIndices[slot]]=gpuSlots.get(slot) ?? -1;
-      return {...binding,instanceSlots:slots};
-    });
-    // Candidate black emitters must survive mesh preparation. The installed
-    // plan's proposal decides activity, including validation and transport fallback.
-    res.emissiveBindings=bindings.filter(binding=>binding.materialIndices.some(index=>{
+    res.emissiveBindings=emitterBindings(res.instanceBindings,res.instances,res.geometryRegions,this._tlas!,index=>{
       const m=res.materials[index];
       return !m.unlit && !m.shadowCatcher && colorLuminance(this.graphs.emissionProposal(m) ?? materialEmission(m))>1e-8;
-    }));
+    });
     return this._emissiveCache.collect(res.emissiveBindings,res.materials);
   }
 

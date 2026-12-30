@@ -31,7 +31,7 @@ describe('megakernel value-layout contracts',()=>{
         const hooks=materialGraphShaderIR([],true,{terminals:Object.keys(terminalTypes),operandLoop:true,indexedResults:indexed,geometryRegisters:indexed},true);
         const declaration=hooks.graph!.declarations.match(/struct MXResult\s*\{[^}]*\}/)![0];
         const result=makeShaderDataDefinitions(declaration).structs.MXResult;
-        expect([Object.keys(result.fields).length,result.size]).toEqual(indexed?[1,432]:[27,208]);
+        expect([Object.keys(result.fields).length,result.size]).toEqual(indexed?[1,464]:[29,224]);
     });
     for (const frames of [false,true]) it(`fits fog flags in existing padding (frames=${frames})`,()=>{
         gpu();

@@ -13,6 +13,7 @@ export interface WGPUShaderFeatures extends DenoisingGuideFeatures {
   /** Generate Random camera jitter from the GPU sample index. Default false uses the trace uniform. */
   sampleIndexedRandomJitter?: boolean;
   materialHooks?: MaterialShaderHooks;
+  world?: import('./materialGraph/ir.js').GraphIR[];
   /** Native wgpu binding arrays. Default false. */
   independentTextures?: boolean;
   /** Internal host budget. Default 20 preserves native shader generation. */

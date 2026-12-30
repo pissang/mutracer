@@ -1,3 +1,4 @@
+import type MaterialGraph from './MaterialGraph.js';
 import EnvironmentLightState from './EnvironmentLightState.js';
 import type Texture from './Texture.js';
 
@@ -10,6 +11,19 @@ import type Texture from './Texture.js';
 export default class EnvironmentLight extends EnvironmentLightState {
   /** Equirectangular radiance map in linear color. The first row is the zenith (+Y); `flipY` is ignored. */
   declare map: Texture;
+  /** Optional directional multiplier of the environment map. Connect only emissionColor.
+   * Position is the unit direction in map space. Images and surface frames are unsupported.
+   * Changes compile a new shader. Sampling uses the original map. Default undefined. */
+  radianceGraph?: MaterialGraph;
+  /** Optional replacement multiplier when the environment is the camera background.
+   * Requires radianceGraph and defaults to it. An explicit scene background takes precedence. */
+  cameraGraph?: MaterialGraph;
   constructor(params: { /** Required equirectangular radiance map; no default. */ map: Texture;
-    /** Nonnegative radiance multiplier; zero disables this light. Default `1`. */ intensity?: number }) { super(params); }
+    /** Nonnegative radiance multiplier; zero disables this light. Default `1`. */ intensity?: number;
+    /** Directional multiplier. Default undefined. */ radianceGraph?: MaterialGraph;
+    /** Camera multiplier. Requires radianceGraph and defaults to it. */ cameraGraph?: MaterialGraph }) {
+    super(params);
+    this.radianceGraph = params.radianceGraph;
+    this.cameraGraph = params.cameraGraph;
+  }
 }

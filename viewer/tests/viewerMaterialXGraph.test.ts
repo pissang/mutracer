@@ -47,8 +47,10 @@ describe('MaterialX graph import',()=>{
   const literal=parseMaterialXGraph(doc('<swizzle name="s" type="color3"><input name="in" type="vector2" value="0.2,0.8"/><input name="channels" type="string" value="y"/></swizzle>','open_pbr_surface','<input name="base_color" type="color3" nodename="s"/>'));
   expect(literal.values.baseColor).toEqual([0.8,0.2,0.2]);
  });
- it('diagnoses Standard Surface inputs outside the official conversion subset',()=>{
-  const m=parseMaterialXGraph(doc('','standard_surface','<input name="coat_normal" type="vector3" value="0,1,0"/>'));expect(m.warnings.some(w=>w.includes('coatNormal'))).toBe(true);
+ it('retains a constant Standard Surface coat normal',()=>{
+  const m=parseMaterialXGraph(doc('','standard_surface','<input name="coat_normal" type="vector3" value="0,1,0"/>'));
+  expect(m.warnings).toEqual([]);
+  expect(evaluateGraph(normalizeGraph(m.graph!),{}).coatNormal).toEqual([0,1,0]);
  });
  it('maps glTF coverage controls and reports unhandled surface inputs',()=>{
   const m=parseMaterialXGraph(doc('','gltf_pbr','<input name="alpha_mode" type="integer" value="1"/><input name="alpha_cutoff" type="float" value="0.4"/><input name="alpha" type="float" value="0.2"/><input name="custom_port" type="float" value="0.8"/>'));
@@ -66,7 +68,7 @@ describe('MaterialX graph import',()=>{
   const image=(extra:string)=>`<texcoord name="uv" type="vector2"/><image name="rough" type="float"><input name="texcoord" type="vector2" nodename="uv"/><input name="file" type="filename" value="r.png"/>${extra}</image><normal name="n" type="vector3"><input name="space" type="string" value="world"/></normal>`;
   const inputs=(rotation:string)=>`<input name="specular_roughness" type="float" nodename="rough"/><input name="specular_rotation" type="float" value="${rotation}"/><input name="coat_normal" type="vector3" nodename="n"/>`;
   const quiet=parseMaterialXGraph(doc(image('<input name="layer" type="string" value=""/><input name="frameoffset" type="integer" value="0"/><input name="frameendaction" type="string" value="constant"/>'),'standard_surface',inputs('0')));
-  expect(quiet.warnings).toEqual([]);expect(Object.keys(quiet.graph!.terminal)).toEqual(['specularRoughness']);
+  expect(quiet.warnings).toEqual([]);expect(Object.keys(quiet.graph!.terminal)).toEqual(['specularRoughness','coatNormal']);
   const active=parseMaterialXGraph(doc(image('<input name="frameoffset" type="integer" value="2"/>'),'standard_surface',inputs('0.3')));
   expect(active.warnings).toEqual(expect.arrayContaining([expect.stringContaining('frameoffset'),expect.stringContaining('specularRotation')]));
  });
@@ -77,7 +79,7 @@ describe('MaterialX graph import',()=>{
    {id:'rotation',category:'constant',type:'float' as const,inputs:{value:{type:'float' as const,value:0}}},
    {id:'tilt',category:'constant',type:'float' as const,inputs:{value:{type:'float' as const,value:0.5}}}];
   const pruned=pruneInactiveInputs(nodes,{specularRoughness:{node:'rough'},coatNormal:{node:'n'},specularRotation:{node:'rotation'},coatRotation:{node:'tilt'}});
-  expect(Object.keys(pruned.terminal)).toEqual(['specularRoughness','coatRotation']);
+  expect(Object.keys(pruned.terminal)).toEqual(['specularRoughness','coatNormal','coatRotation']);
   expect(Object.keys(pruned.nodes[1].inputs!)).toEqual(['texcoord']);
   expect(normalizeGraph(new MaterialGraph({nodes:pruned.nodes,terminal:{specularRoughness:{node:'rough'}}})).diagnostics).toEqual([]);
  });

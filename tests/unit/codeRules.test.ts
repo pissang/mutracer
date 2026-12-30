@@ -145,12 +145,12 @@ describe('code structure rules (AGENTS.md)', () => {
   const FILE_LINE_CAPS: Record<string, number> = {
     'native/host/src/api/render.rs': 4591,
     'native/host/src/context.rs': 3207,
-    'src/renderer/WGPURayTracePass.ts': 3112,
+    'src/renderer/WGPURayTracePass.ts': 3107,
     'native/host/src/scene.rs': 3282,
     'native/host/src/api/abi.rs': 2922,
     'native/host/src/lib.rs': 2061,
     'src/renderer/WGPURenderingPipeline.ts': 1962,
-    'native/src/scene-core.ts': 2029,
+    'native/src/scene-core.ts': 2023,
     'native/host/src/scene_api/mod.rs': 1778,
     'src/renderer/wgsl/chunks/openPbrBsdf.wgsl.ts': 1756,
     'src/renderer/wgsl/chunks/intersect.wgsl.ts': 1660,
@@ -171,10 +171,9 @@ describe('code structure rules (AGENTS.md)', () => {
     'native/host/src/api/render_loop.rs': 890,
     'src/renderer/openPbrEnergyLut.ts': 937,
     'native/host/src/scene_api/encoder.rs': 929,
-    'native/host/src/commit_plan.rs': 809,
     'src/renderer/bvhAccel.ts': 892,
     'native/host/src/scene_api/gltf/decode.rs': 868,
-    'src/renderer/materialGraph/state.ts': 849,
+    'src/renderer/materialGraph/state.ts': 804,
     'native/host/src/api/engine.rs': 809
   };
 

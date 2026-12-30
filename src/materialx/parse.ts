@@ -30,7 +30,7 @@ const input=(e:Element,name:string)=>e.children.find(c=>c.tag==='input'&&c.attrs
 const child=(e:Element,name:string)=>e.children.find(c=>c.attrs.name===name && !['input','output'].includes(c.tag));
 const inactiveImageInputs = materialXInactiveImageInputs;
 // Unsupported surface inputs that match the default shading frame.
-const defaultFrame:Record<string,string>={coatNormal:'normal',tangent:'tangent'};
+const defaultFrame:Record<string,string>={tangent:'tangent'};
 const path=(e:Element):string=>e.parent&&e.parent.tag!=='materialx'?`${path(e.parent)}/${e.attrs.name??e.tag}`:e.attrs.name??e.tag;
 // Interface inputs that can drive any port through a connection; filenames,
 // strings and integers stay literal because some nodes need them uniform.

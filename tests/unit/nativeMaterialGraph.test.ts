@@ -1,4 +1,5 @@
 import {describe,it,expect} from 'vitest';
+import {graphTerminalMask} from '../../src/renderer/materialGraph/interpreter.js';
 import MaterialGraph from '../../src/scene/MaterialGraph.js';
 import OpenPBRMaterial from '../../src/scene/OpenPBRMaterial.js';
 import MaterialData from '../../src/renderer/MaterialData.js';
@@ -7,7 +8,7 @@ import {flattenGraph} from '../../src/renderer/materialGraph/flatten.js';
 import {MaterialGraphState} from '../../src/renderer/materialGraph/state.js';
 import {materialGraphFixtures} from '../../native/validation/material-graph-fixtures.js';
 import {NativeMaterial,refreshNativeGraph,packNativeGraphs,nativeGraphPlan,nativeGraphAffectsCausticCaster,inheritNativeGraph,seedGraphFallbacks,attachGraphFallbacks} from '../../native/src/material-graph.js';
-import {materialLayoutFields} from '../../src/renderer/materialLayoutSchema.js';
+import {MATERIAL_FLOAT_COUNT,materialLayoutFields} from '../../src/renderer/materialLayoutSchema.js';
 
 function raw(graph:ReturnType<typeof normalizeGraph>,unlit=true) {
     const material=new NativeMaterial({unlit});material.aovId=42;
@@ -28,6 +29,29 @@ describe('native material graph preparation',()=>{
             expect(native.graphDiagnostics,label).toEqual([]);
             expect(packNativeGraphs(a,[native],[]),label).toEqual(state.pack(b,[]));
         }
+    });
+    it('selects shared bytecode for costly graphs and preserves both coverage terminals',()=>{
+        const graph=new MaterialGraph({nodes:Array.from({length:64},(_,i)=>({
+            id:'n'+i,category:'noise3d',type:'float',
+            inputs:i?{amplitude:{connection:{node:'n'+(i-1)}}}:undefined
+        })),terminal:{specularRoughness:{node:'n63'},opacity:{node:'n2'},shadowOpacity:{node:'n4'}}});
+        const first=raw(normalizeGraph(graph)),second=raw(normalizeGraph(graph));
+        const small=nativeGraphPlan([raw(normalizeGraph(author()))]);
+        expect(small.specialized).toHaveLength(1);
+        expect(small.interpreter).toBeUndefined();
+        const materials=[first,second],plan=nativeGraphPlan(materials);
+        expect(first.graphDiagnostics).toEqual([]);
+        expect(plan.programs.size).toBe(1);
+        expect(plan.interpreter?.terminals).toEqual(expect.arrayContaining(['opacity','shadowOpacity']));
+        const offset=(name:string)=>materialLayoutFields().find(f=>f.name===name)!.offset/4;
+        const packed=packNativeGraphs(new MaterialData(materials,[],()=>1).getBufferArray(),materials,[]);
+        const id=packed[offset('_padding1')];
+        expect(id).toBeLessThan(0);
+        expect(packed[MATERIAL_FLOAT_COUNT+offset('_padding1')]).toBe(id);
+        const header=-id*MATERIAL_FLOAT_COUNT;
+        const [,high]=graphTerminalMask(['opacity','shadowOpacity']);
+        expect(packed[header+offset('roughness')]).toBe(high);
+        expect(packed[header+offset('color')+1]).toBeGreaterThan(0);
     });
     it('keeps the exact no-graph buffer allocation',()=>{
         const material=new NativeMaterial(),buffer=new MaterialData([material],[],()=>1).getBufferArray();
@@ -55,11 +79,11 @@ describe('native material graph preparation',()=>{
         expect(different.effectiveGraph).toBeUndefined();
     });
     it('rechecks retained emission and opacity contexts and forces constants when incompatible',()=>{
-        const emitter=normalizeGraph(new MaterialGraph({nodes:[{id:'emission',category:'constant',type:'color3'}],terminal:{emissionColor:{node:'emission'}}}));
+        const emitter=normalizeGraph(new MaterialGraph({nodes:[{id:'t',category:'tangent',type:'vector3'},{id:'emission',category:'convert',type:'color3',inputs:{in:{type:'vector3',connection:{node:'t'}}}}],terminal:{emissionColor:{node:'emission'}}}));
         const first=raw(emitter);expect(first.effectiveGraph).toBeDefined();
         const next=raw(emitter,false);inheritNativeGraph(next,first);
         expect(next.effectiveGraph).toBeUndefined();
-        expect(next.graphDiagnostics).toContainEqual(expect.objectContaining({code:'unsupported-emission-graph',node:'emission',port:'emissionColor'}));
+        expect(next.graphDiagnostics).toContainEqual(expect.objectContaining({code:'unsupported-emission-graph',node:'t',port:'emissionColor'}));
         const graph=normalizeGraph(new MaterialGraph({nodes:[{id:'uv',category:'texcoord',type:'vector2'},{id:'x',category:'extract',type:'float',inputs:{in:{type:'vector2',connection:{node:'uv'}}}}],terminal:{opacity:{node:'x'}}}));
         const opacity=raw(graph);opacity.uvProjection='triplanar';refreshNativeGraph(opacity);
         expect(opacity.effectiveGraph).toBeUndefined();expect(opacity.graphDiagnostics[0].code).toBe('unsupported-opacity-projection');
@@ -68,5 +92,9 @@ describe('native material graph preparation',()=>{
         const material=raw(normalizeGraph(author()));const key=nativeGraphPlan([material]).key;
         material.graph!.ir.parameters[0]=1;refreshNativeGraph(material);
         expect(nativeGraphPlan([material]).key).toBe(key);
+        const padded=raw(normalizeGraph(author()));
+        padded.graph!.ir.parameters.push(0,0,0,0);
+        refreshNativeGraph(padded);
+        expect(nativeGraphPlan([material,padded]).structures).toHaveLength(2);
     });
 });

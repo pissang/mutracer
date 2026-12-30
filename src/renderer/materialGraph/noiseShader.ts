@@ -37,11 +37,11 @@ fn mx_hash(p:vec3i,dim:i32,extra:i32) -> u32 {
   c^=b;c-=mx_rot(b,16u);a^=c;a-=mx_rot(c,4u);b^=a;b-=mx_rot(a,14u);c^=b;c-=mx_rot(b,24u);
   return c;
 }
-fn mx_pick(no:f32,yes:f32,condition:bool) -> f32 { if(condition){return yes;}return no; }
+fn mx_pick(no:f32,yes:f32,condition:bool) -> f32 { return select(no,yes,condition); }
 fn mx_grad(hash:u32,p:vec3f,dim:i32) -> f32 {
   let h:u32=hash & select(15u,7u,dim==2);
   let u:f32=mx_pick(p.y,p.x,h<select(8u,4u,dim==2));
-  var v:f32=mx_pick(p.z,p.x,h==12u||h==14u);
+  var v:f32=mx_pick(p.z,p.x,(h==12u)|(h==14u));
   v=mx_pick(v,p.y,h<4u);
   if(dim==2){v=2.0*mx_pick(p.x,p.y,h<4u);}
   return mx_pick(u,-u,(h&1u)!=0u)+mx_pick(v,-v,(h&2u)!=0u);
@@ -65,8 +65,8 @@ ${flatPerlin ? '  }' : '    }}\n  }'}
 // loop costs compile time. \`s\` is the point of the offset channel.
 fn mx_noise_channels(p:vec3f,s:vec3f,dim:i32,n:i32,fractal:bool) -> vec4f {
   var result:vec4f=vec4f(0.0);
-  let count=select(select(4,2,n==2 && fractal),1,n==1);
-  for(var c:i32=0;c<count;c++){
+
+  for(var c:i32=0;c<n;c++){
     var q:vec3f=p;var channel:i32=-1;
     if(n!=1 && !(n==2 && fractal)){if(c<3){channel=c;}else{q=s;}}else if(c==1){q=s;}
     result[c]=mx_perlin(q,dim,channel);

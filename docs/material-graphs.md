@@ -153,27 +153,33 @@ Color and patterns:
 
 ## Terminals
 
-Graphs can drive base weight, color, diffuse roughness and metalness; specular
-weight, color, roughness, IOR and anisotropy (including the material's anisotropy
-aliases); transmission weight and color; fuzz and coat inputs; thin-film weight,
-thickness and IOR; emission; `normal` (alias `geometryNormal`); and `opacity`
-(alias `geometryOpacity`). Displacement, volume, subsurface and tangent are not
-supported.
+Graphs can drive base weight, color, diffuse roughness and metalness.
+They also support specular weight, color, roughness, IOR and anisotropy
+(including the material's anisotropy aliases), transmission weight and color,
+fuzz, coat, thin-film weight, thickness and IOR, emission, normals and opacity.
+Displacement, volume, subsurface and tangent outputs are unsupported.
+
+**Normals** use world-space vectors. Connect the same output to `normal`
+(alias `geometryNormal`) and `coatNormal` to give both layers the same relief.
+Without a coat connection, the coat keeps its own map or the vertex normal.
 
 **Opacity** replaces scalar coverage before alpha texture factors and
-[alpha-mode resolution](./materials.md#alpha), on surface and shadow rays. In `auto`, graph
-coverage selects blend unless a positive cutoff selects mask; `opaque` ignores
-it. Opacity can use UVs and position, but not the shading normal or tangent
-frame. UV-dependent opacity requires `uvProjection: 'none'`. Complex networks
-add shadow-ray cost.
+[alpha-mode resolution](./materials.md#alpha). By default, `opacity` (alias
+`geometryOpacity`) applies to both surface and shadow rays. Use
+`shadowOpacity` to override only shadow rays. In `auto`, graph coverage selects
+blend unless a positive cutoff selects mask. The `opaque` mode ignores both
+outputs. Coverage can use UVs and position. Shading normals and tangent frames
+are unavailable. UV-dependent coverage requires `uvProjection: 'none'`.
+Complex networks add shadow-ray cost.
 
 **Emission** color and luminance graphs on lit materials light nearby surfaces
-on WebGPU. Lit emission and its coat absorption can use UVs and object or world
-position, but not the shading frame; UV-dependent lit emission requires
+on WebGPU and native. Lit emission and its coat absorption can use UVs, object
+or world position and interpolated vertex normals. Tangents and normal maps
+are unavailable at sampled light points. UV-dependent lit emission requires
 `uvProjection: 'none'`. Unlit emission has no such limits and does not light
-other surfaces. Light sampling uses the constant emission: a representative
-value helps, while a black one still works but small bright features need more
-samples. Complex networks add direct-lighting cost.
+other surfaces. A representative constant emission improves light sampling.
+Black still works, but small bright features can need more samples.
+Complex networks add direct-lighting cost.
 
 Dependencies outside these limits fall back to the constant value with a
 located diagnostic.
@@ -185,3 +191,15 @@ absorption use the constant emission when they need graph evaluation and report
 
 How graphs compile and which tier evaluates them is described in
 [material graph specialization](./technical/material-graph-codegen.md).
+
+## Environment lighting
+
+Set `EnvironmentLight.radianceGraph` to multiply the environment by a
+directional color. It defaults to no multiplier. Connect only `emissionColor`
+and use `position` for the unit direction in map space. Images, UVs and
+surface frames are unavailable. Use a white map for a purely procedural world.
+
+The camera uses the same multiplier unless you supply `cameraGraph` alongside
+`radianceGraph`. An explicit scene background takes precedence. Graph edits
+require shader compilation. Sampling follows the original map, so small
+bright features added by a graph can need more samples.
