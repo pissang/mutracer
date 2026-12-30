@@ -7,6 +7,7 @@ use super::*;
 pub(crate) struct PipelineKey {
     pub(crate) source: String,
     material: Option<String>,
+    defer_inline: bool,
     pub(crate) entry: String,
     pub(crate) layout: Vec<Vec<wgpu::BindGroupLayoutEntry>>,
     pub(crate) hardware: bool,
@@ -175,8 +176,10 @@ pub(super) fn compile_pipeline(
     source: String,
     hardware: bool,
     checked: bool,
+    scene_only: bool,
 ) -> Result<(CachedPipeline, bool)> {
-    let key = PipelineKey::new(scene, source, hardware, checked);
+    let mut key = PipelineKey::new(scene, source, hardware, checked);
+    key.defer_inline = scene_only && checked && continuation::defer_inline(scene);
     compile_key(gpu, key)
 }
 
@@ -185,6 +188,7 @@ impl PipelineKey {
         Self {
             source,
             material: None,
+            defer_inline: false,
             entry: if checked {
                 probe::ENTRY.into()
             } else {
@@ -286,8 +290,12 @@ impl GpuScene {
         if compact && (packet.shader.is_none() || packet.caustics.is_some()) {
             return Err("Compact pixel dispatch needs a target shader without caustics".into());
         }
-        let Some(mut source) = packet.shader.take() else {
-            return Ok(None);
+        let mut source = match (packet.shader.take(), &self.pipeline) {
+            (Some(source), _) => source,
+            // Includes queue retries. Use the same error scopes, worker and
+            // device cache as any other target before publishing the result.
+            (None, RayPipeline::InlineSource(source)) => source.to_string(),
+            (None, _) => return Ok(None),
         };
         let mut target_scene = packet
             .caustics
@@ -454,14 +462,18 @@ fn build_pipeline(
                     augmented.map_or_else(|| shader_source.into(), |(s, _)| s.into()),
                 ),
             });
-            let mut pipeline = RayPipeline::new(
-                gpu,
-                &layout,
-                &shader,
-                if fragment { pixel } else { &key.entry },
-                &[],
-                fragment,
-            );
+            let mut pipeline = if fragment && key.defer_inline {
+                RayPipeline::InlineSource(Arc::from(shader_source))
+            } else {
+                RayPipeline::new(
+                    gpu,
+                    &layout,
+                    &shader,
+                    if fragment { pixel } else { &key.entry },
+                    &[],
+                    fragment,
+                )
+            };
             if let Some(extra) = &key.material {
                 let RayPipeline::Fragment(main) = &mut pipeline else {
                     return Err("Deferred materials require a fragment target".into());

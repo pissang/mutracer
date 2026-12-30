@@ -1,7 +1,7 @@
 import {LightHitTree} from '../../src/renderer/lightHitTree.js';
 import {prepareNativeLightSampling, prepareNativeEmitters, nativeEmitters, nativeEmitterCache} from './scene-light-sampling.js';
 import {windowProjection, type RasterProjection} from '../../src/renderer/rasterWindow.js';
-import {NativeMaterial,decodeNativeGraph, attachGraphFallbacks,seedGraphFallbacks,releaseGraphFallbacks,nativeGraphPlan,nativeGraphTextures,nativeGraphAffectsCausticCaster,graphHasTerminal,packNativeGraphs,inheritNativeGraph,swapNativeGraphTextures,type NativeGraphPlan} from './material-graph.js';
+import {deferredCandidate,syncNativeMaterial,NativeMaterial,decodeNativeGraph, attachGraphFallbacks,seedGraphFallbacks,releaseGraphFallbacks,nativeGraphPlan,nativeGraphTextures,nativeGraphAffectsCausticCaster,graphHasTerminal,packNativeGraphs,inheritNativeGraph,swapNativeGraphTextures,type NativeGraphPlan} from './material-graph.js';
 import {materialGraphShaderIR} from '../../src/renderer/materialGraph/specialize.js';
 import {compactKernelEnabled, rememberCompactJobs, releaseCompactKernel} from './compact-kernel.js';
 import {resolveSurfaceHit} from '../../src/renderer/surfaceHit.js';
@@ -62,7 +62,6 @@ import { canUpdateGeometries, updatePreparedGeometries } from '../../src/rendere
 import MaterialData from '../../src/renderer/MaterialData.js';
 import {mergeTexturesFromMaterials} from '../../src/renderer/materialTextures.js';
 import {MATERIAL_TEXTURE_NAMES} from '../../src/scene/materialTextureNames.js';
-import {syncNativeMaterial} from './material-graph.js';
 import {WGPU_SCENE_FEATURE_BITS} from '../../src/renderer/WGPUSceneFeatures.js';
 import { materialUsesMedium } from '../../src/renderer/materialParams.js';
 import { writeRawAtlasPlacement } from '../../src/renderer/textureAtlasPixels.js';
@@ -84,7 +83,7 @@ interface NativeLayout {
   indexed?: boolean; hardwareGeometries?: HardwareGeometry[];
   instanceCount?: number; instanceCapacity?: number;
   bvhCapacityBytes?: number; tlasCapacityBytes?: number; attributeCapacityBytes?: number;
-  materialGraphs?: NativeGraphPlan['diagnostics'];
+  materialGraphs?: NativeGraphPlan['diagnostics']; deferredMaterials?: boolean;
 }
 function nativeLayoutBytes(layout: NativeLayout, blasOffset: number, isEmpty: boolean, instanceCount = layout.instanceCount): Uint8Array {
   return new TextEncoder().encode(JSON.stringify({...layout, blasOffset, isEmpty, instanceCount}));
@@ -738,6 +737,7 @@ function composeScene(input: DecodedScene, prepared: PreparedScene, tlas: Flatte
   add(RESOURCE.DISPLACEMENT, KIND.TEXTURE, new Uint8Array(new Float32Array([Number.MAX_SAFE_INTEGER]).buffer), 1, 1, 1, FORMAT.R32_FLOAT);
   const nativeLayout: NativeLayout = {
     materialGraphs:graphPlan.diagnostics.length?graphPlan.diagnostics:undefined,
+    deferredMaterials: constants.HAS_VOLUMES && deferredCandidate(graphPlan) ? true : undefined,
     hasAlpha: Boolean(constants.HAS_ALPHA), attributeStrideBytes: stride * 4,
     positionOffsetBytes: offsets[0] * 4, blasOffset: rt.views.blasOffset[0],
     isEmpty: rt.views.isEmpty[0] !== 0, bevel: rt.views.bevel[0] !== 0,

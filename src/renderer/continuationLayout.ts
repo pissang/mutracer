@@ -86,8 +86,9 @@ export function continuationDispatch(edge: number, includeDraw = false, graph = 
       args[1] = min(1u, valid);
       args[2] = ((height << 16u) | rows) * 6u;
       args[3] = 0u;${graph ? `
-      args[${computeOffset}] = ${resumeWidth / edge}u;
-      args[${computeOffset + 1}] = (rows + ${edge - 1}u) / ${edge}u;
+      // The material pass consumes consecutive sorted hits, independently of the resume raster.
+      args[${computeOffset}] = (valid + ${lanes - 1}u) / ${lanes}u;
+      args[${computeOffset + 1}] = 1u;
       args[${computeOffset + 2}] = 1u;` : ''}
     }` : ''}`;
 }

@@ -6,7 +6,7 @@ pub(crate) mod dispatch;
 mod encode;
 use crate::gpu_schedule::{COMPUTE_TARGET_MS, Governor, WorkloadKind};
 use crate::{GpuDevice, GpuScene, Result, Target, layout, native_completion, profiling};
-pub(super) use encode::Commands;
+pub(super) use encode::{Commands, Strip, StripQueue};
 use std::sync::{
     Arc, MutexGuard,
     atomic::{AtomicBool, Ordering},
@@ -671,6 +671,7 @@ impl GpuScene {
         terminal: bool,
     ) -> Option<Prepared> {
         if start == 0
+            || target.verifying_material()
             || count == 0
             || !target.batched()
             || !self
@@ -771,10 +772,15 @@ impl GpuScene {
         uploads.frame(target, end - 1);
         let used = bindings.pack(trace, target, start..end, sweep);
         uploads.write(&bindings.uniform, 0, &bindings.bytes[..used]);
+        let stream = uploads.begin_material_stream(target, start, sweep);
         let (mut commands, mut encoder, aov_encoded) =
             self.encode_samples(target, bindings, start, end, timer, aov);
         crate::aov_scheduled::ScheduledAov::finish_unmerged(aov, &mut encoder, aov_encoded);
         commands.push(encoder.finish());
+        if stream {
+            self.gpu.queue.submit(commands);
+            return Ok(timed_completion(completion, &self.gpu, 1, started));
+        }
         Ok(submit(
             self,
             target,

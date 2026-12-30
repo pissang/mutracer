@@ -23,7 +23,7 @@ impl JobMode {
 }
 
 pub(super) struct Flight {
-    remaining: std::collections::VecDeque<wgpu::CommandBuffer>,
+    remaining: sampling_batch::StripQueue,
     ahead: usize,
     start: u32,
     aov_merged: bool,
@@ -62,7 +62,8 @@ impl Flight {
         }
         let n = self.remaining.len().min(self.ahead - pending);
         let recording = native_completion::Recording::resume(std::mem::take(&mut self.native));
-        gpu.queue.submit(self.remaining.drain(..n));
+        gpu.queue
+            .submit(self.remaining.drain(..n).map(sampling_batch::Strip::finish));
         self.native = recording.finish();
         self.done = self
             .native

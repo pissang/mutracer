@@ -206,7 +206,7 @@ ${queue}
 ${helpers}
 ${functions}
 fn graphLane(g: vec3u) -> u32 {
-  return select(g.x * ${WORKGROUP_SIZE}u + g.y, g.x + g.y * graphQ.resume, graphQ.resume > 1u);
+  return g.x * ${WORKGROUP_SIZE}u + g.y;
 }
 // Bins affect locality only. Programs sharing a bin still use their own IDs.
 fn graphBin(index: u32) -> u32 {

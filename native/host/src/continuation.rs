@@ -18,6 +18,14 @@ struct Config {
     budget: usize,
 }
 
+pub(super) fn defer_inline(scene: &Scene) -> bool {
+    scene
+        .native_layout
+        .as_ref()
+        .is_some_and(|l| l.deferred_materials)
+        && Config::read().mode == wire::MATERIAL
+}
+
 impl Config {
     fn read() -> Self {
         let name = std::env::var_os("MUTRACER_NATIVE_VOLUME_CONTINUATION");
@@ -542,6 +550,7 @@ pub(super) struct Queue {
 pub(super) struct Dispatch {
     pub(super) args: wgpu::Buffer,
     pub(super) height: u32,
+    pub(super) slots: u32,
     reset: Stage,
     prepare: Stage,
 }
@@ -651,6 +660,7 @@ impl Queue {
             dispatch: Some(Dispatch {
                 args,
                 height: slots.div_ceil(wire::RESUME_WIDTH) as u32,
+                slots: slots as u32,
                 reset,
                 prepare,
             }),

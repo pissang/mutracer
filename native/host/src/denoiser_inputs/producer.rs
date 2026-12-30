@@ -117,7 +117,14 @@ impl FrameProducer {
         if let Some(q) = &scene.continuation {
             crate::continuation::extend(&mut description, q.mode());
         }
-        let trace = compile_pipeline(&scene.gpu, &description, source, scene.hwrt_shader, false);
+        let trace = compile_pipeline(
+            &scene.gpu,
+            &description,
+            source,
+            scene.hwrt_shader,
+            false,
+            false,
+        );
         let resolve = if records {
             let shader = scene
                 .gpu

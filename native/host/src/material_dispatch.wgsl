@@ -49,7 +49,8 @@
       args[1] = min(1u, valid);
       args[2] = ((height << 16u) | rows) * 6u;
       args[3] = 0u;
-      args[4] = 128u;
-      args[5] = (rows + 7u) / 8u;
+      // The material pass consumes consecutive sorted hits, independently of the resume raster.
+      args[4] = (valid + 63u) / 64u;
+      args[5] = 1u;
       args[6] = 1u;
     }

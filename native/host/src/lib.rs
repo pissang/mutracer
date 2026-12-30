@@ -708,7 +708,6 @@ struct GpuScene {
     scene: Scene,
     buffers: HashMap<usize, wgpu::Buffer>,
     pipeline: RayPipeline,
-    /// Layouts of `pipeline`; render targets bind their frame/output groups with them.
     layouts: Vec<wgpu::BindGroupLayout>,
     /// Whether `pipeline` is the HWRT production shader.
     hwrt_shader: bool,
@@ -868,8 +867,9 @@ impl GpuScene {
         let (compiled_result, hardware_result, compile_seconds) = std::thread::scope(|scope| {
             let compile_handle = scope.spawn(|| {
                 let shader_started = Instant::now();
-                let result = compile_pipeline(&gpu, &scene, source, has_hardware, checked)
-                    .map_err(|e| e.to_string());
+                let result =
+                    compile_pipeline(&gpu, &scene, source, has_hardware, checked, !own_target)
+                        .map_err(|e| e.to_string());
                 (result, shader_started.elapsed().as_secs_f64())
             });
             let upload_result: Result<Option<hardware::Resources>> = (|| {
@@ -1690,7 +1690,7 @@ impl GpuScene {
                 .device
                 .create_bind_group(&wgpu::BindGroupDescriptor {
                     label: Some("MuTracer grown scene bindings"),
-                    layout: &self.pipeline.get_bind_group_layout(index as u32),
+                    layout: &self.layouts[index],
                     entries: &entries,
                 });
         }
@@ -1792,7 +1792,7 @@ impl GpuScene {
                         .device
                         .create_bind_group(&wgpu::BindGroupDescriptor {
                             label: Some("MuTracer changed geometry bindings"),
-                            layout: &self.pipeline.get_bind_group_layout(0),
+                            layout: &self.layouts[0],
                             entries: &entries,
                         });
                     Ok(Some((resources, capture, group, None)))
@@ -1855,7 +1855,7 @@ impl GpuScene {
                     ]);
                     let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
                         label: Some("MuTracer updated geometry"),
-                        layout: &self.pipeline.get_bind_group_layout(0),
+                        layout: &self.layouts[0],
                         entries: &entries,
                     });
                     (resources, capture, group, attributes)
@@ -2033,7 +2033,7 @@ impl GpuScene {
             .device
             .create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some("MuTracer scene textures"),
-                layout: &self.pipeline.get_bind_group_layout(index as u32),
+                layout: &self.layouts[index],
                 entries: &entries,
             })
     }

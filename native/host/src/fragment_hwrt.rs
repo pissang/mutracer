@@ -195,6 +195,9 @@ pub(crate) fn augment_wgsl(
 
 #[derive(Clone)]
 pub(crate) enum RayPipeline {
+    // Only valid on a scene without its own target. Publication resolves the
+    // default via the normal target cache if a specialized target is unavailable.
+    InlineSource(Arc<str>),
     Compute(wgpu::ComputePipeline),
     Fragment(Fragment),
 }
@@ -275,13 +278,14 @@ impl RayPipeline {
     }
 
     pub fn fragment(&self) -> bool {
-        matches!(self, Self::Fragment(_))
+        !matches!(self, Self::Compute(_))
     }
 
     pub fn get_bind_group_layout(&self, index: u32) -> wgpu::BindGroupLayout {
         match self {
             Self::Compute(p) => p.get_bind_group_layout(index),
             Self::Fragment(p) => p.pipeline.get_bind_group_layout(index),
+            Self::InlineSource(_) => unreachable!("unpublished target"),
         }
     }
 
@@ -294,6 +298,7 @@ impl RayPipeline {
         label: &str,
     ) {
         profiling::viewer::record(stage, |writes| match self {
+            Self::InlineSource(_) => unreachable!("unpublished target"),
             Self::Fragment(p) => p.draw(encoder, groups, grid.extent, label, writes),
             Self::Compute(p) => {
                 let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
@@ -310,6 +315,25 @@ impl RayPipeline {
     }
 }
 
+enum Draw<'a> {
+    Rows(std::ops::Range<u32>),
+    Resume(&'a wgpu::Buffer),
+}
+
+// Every pixel can own at most one live record. Keep the enclosing strip and
+// its origin intact, splitting only the primary draw when its worst case exceeds capacity.
+fn material_batches(
+    [width, height]: [u32; 2],
+    slots: u32,
+) -> impl Iterator<Item = std::ops::Range<u32>> {
+    // If even one row cannot fit, let verification request inline shading
+    // once instead of encoding a full set of waves per row.
+    let rows = if slots < width { height } else { slots / width };
+    (0..height)
+        .step_by(rows as usize)
+        .map(move |start| start..start.saturating_add(rows).min(height))
+}
+
 impl Fragment {
     pub fn draw(
         &self,
@@ -319,7 +343,14 @@ impl Fragment {
         label: &str,
         writes: Option<wgpu::ComputePassTimestampWrites<'_>>,
     ) {
-        self.pass(encoder, groups, extent, label, writes, None);
+        self.pass(
+            encoder,
+            groups,
+            extent,
+            label,
+            writes,
+            Draw::Rows(0..extent[1]),
+        );
     }
 
     pub fn trace(
@@ -356,7 +387,6 @@ impl Fragment {
                 dispatch.prepare(&mut pass);
             }
         };
-        control(encoder, true);
         let mut begin = writes.clone();
         if let Some(w) = &mut begin {
             w.end_of_pass_write_index = None;
@@ -365,53 +395,68 @@ impl Fragment {
         if let Some(w) = &mut end {
             w.beginning_of_pass_write_index = None;
         }
-        self.draw(
-            encoder,
-            groups,
-            extent,
-            label,
-            begin.filter(|w| w.beginning_of_pass_write_index.is_some()),
-        );
-        let waves = if !self.graphs.is_empty() {
-            crate::layout::continuation::GRAPH_WAVES
+        let slots = if self.graphs.is_empty() {
+            u32::MAX
         } else {
-            1
+            dispatch.slots
         };
-        for wave in 0..waves {
-            control(encoder, false);
-            let resume = [
-                crate::layout::continuation::RESUME_WIDTH as u32,
-                dispatch.height,
-            ];
-            for graphs in &self.graphs {
-                // Only the trace and resume stages issue ray queries. The material
-                // pass consumes the same compact range using the compute grid
-                // appended to the indirect draw arguments by prepareDraw.
-                let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
-                    label: Some(auxiliary),
-                    timestamp_writes: None,
-                });
-                pass.set_pipeline(graphs);
-                for (i, group) in groups.into_iter().enumerate() {
-                    pass.set_bind_group(i as u32, group, &[]);
-                }
-                pass.dispatch_workgroups_indirect(
-                    &dispatch.args,
-                    crate::layout::continuation::DRAW_ARGS as u64,
-                );
-            }
+        for rows in material_batches(extent, slots) {
+            let last = rows.end == extent[1];
+            control(encoder, true);
             self.pass(
                 encoder,
                 groups,
-                resume,
-                auxiliary,
-                end.clone()
-                    .filter(|w| wave + 1 == waves && w.end_of_pass_write_index.is_some()),
-                Some(&dispatch.args),
+                extent,
+                label,
+                begin
+                    .clone()
+                    .filter(|w| rows.start == 0 && w.beginning_of_pass_write_index.is_some()),
+                Draw::Rows(rows),
             );
-        }
-        if let Some(q) = queue {
-            q.capture_material(&self.device, encoder);
+            let waves = if !self.graphs.is_empty() {
+                crate::layout::continuation::GRAPH_WAVES
+            } else {
+                1
+            };
+            for wave in 0..waves {
+                control(encoder, false);
+                let resume = [
+                    crate::layout::continuation::RESUME_WIDTH as u32,
+                    dispatch.height,
+                ];
+                if !self.graphs.is_empty() {
+                    // Only the trace and resume stages issue ray queries. The material
+                    // pass consumes the same compact range using the compute grid
+                    // appended to the indirect draw arguments by prepareDraw.
+                    let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                        label: Some(auxiliary),
+                        timestamp_writes: None,
+                    });
+                    for (i, group) in groups.into_iter().enumerate() {
+                        pass.set_bind_group(i as u32, group, &[]);
+                    }
+                    for graph in &self.graphs {
+                        pass.set_pipeline(graph);
+                        pass.dispatch_workgroups_indirect(
+                            &dispatch.args,
+                            crate::layout::continuation::DRAW_ARGS as u64,
+                        );
+                    }
+                }
+                self.pass(
+                    encoder,
+                    groups,
+                    resume,
+                    auxiliary,
+                    end.clone().filter(|w| {
+                        last && wave + 1 == waves && w.end_of_pass_write_index.is_some()
+                    }),
+                    Draw::Resume(&dispatch.args),
+                );
+            }
+            if let Some(q) = queue {
+                q.capture_material(&self.device, encoder);
+            }
         }
     }
 
@@ -422,7 +467,7 @@ impl Fragment {
         extent: [u32; 2],
         label: &str,
         writes: Option<wgpu::ComputePassTimestampWrites<'_>>,
-        indirect: Option<&wgpu::Buffer>,
+        draw: Draw<'_>,
     ) {
         let [width, rows] = extent;
         let view = self.target.view(&self.device, extent);
@@ -446,15 +491,16 @@ impl Fragment {
             ..Default::default()
         });
         pass.set_viewport(0., 0., width as f32, rows as f32, 0., 1.);
-        pass.set_scissor_rect(0, 0, width, rows);
         pass.set_pipeline(&self.pipeline);
         for (i, group) in groups.into_iter().enumerate() {
             pass.set_bind_group(i as u32, group, &[]);
         }
-        if let Some(args) = indirect {
-            pass.draw_indirect(args, 0);
-        } else {
-            pass.draw(0..3, 0..1);
+        match draw {
+            Draw::Resume(args) => pass.draw_indirect(args, 0),
+            Draw::Rows(range) => {
+                pass.set_scissor_rect(0, range.start, width, range.end - range.start);
+                pass.draw(0..3, 0..1);
+            }
         }
     }
 }
@@ -462,6 +508,30 @@ impl Fragment {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn material_batches_cover_the_strip_once_without_exceeding_capacity() {
+        use crate::layout::continuation as wire;
+        let slots =
+            ((wire::GRAPH_MIB * 1024 * 1024 - wire::GRAPH_HEADER - wire::DRAW_ARGS - wire::ARGS)
+                / wire::GRAPH_STRIDE) as u32;
+        for [width, height] in [[960, 540], [2560, 1440], [3840, 2160], [1919, 113]] {
+            let mut next = 0;
+            for rows in material_batches([width, height], slots) {
+                assert_eq!(rows.start, next);
+                assert!(!rows.is_empty());
+                assert!((rows.end - rows.start) * width <= slots);
+                next = rows.end;
+            }
+            assert_eq!(next, height);
+        }
+        assert_eq!(material_batches([8, 4], 32).count(), 1);
+        assert_eq!(material_batches([960, 540], 512).count(), 1);
+        assert_eq!(
+            material_batches([8, 5], 32).collect::<Vec<_>>(),
+            [0..4, 4..5]
+        );
+    }
 
     #[test]
     fn augment_wgsl_keeps_compute_and_skips_workgroup_entries() {
