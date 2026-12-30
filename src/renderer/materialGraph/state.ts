@@ -10,7 +10,7 @@ import {terminalTypes} from './nodes.js';
 import {DEFAULT_GRAPH_COMPILE_MODEL, DEFAULT_GRAPH_TIER_BUDGET, interpreterCompileMs, planGraphTiers, type GraphCompileModel, type GraphTierBudget, type GraphTierCandidate} from './planner.js';
 import {GRAPH_COMPILE_COEFFICIENTS, GRAPH_FREE_MS_PER_KB, GraphCompileCalibration, GraphUpgradeVerifier, graphCompileReferenceMs, graphCompilerBackend, graphUpgradeGain, graphUpgradeGate, type GraphCompileCoefficients, type GraphCompileObservation, type GraphCompileRole, type GraphCompilerBackend, type GraphUpgradeGate, type GraphVerifyDecision} from './tierPolicy.js';
 import {materialGraphConstants} from './features.js';
-import {appendGraphPrograms, graphInterpreterBytes, graphSourceEstimate, interpreterConfig, instructionCount} from './programs.js';
+import {type InterpreterConfig, appendGraphPrograms, graphInterpreterBytes, graphSourceEstimate, interpreterConfig, instructionCount} from './programs.js';
 import {graphProgramFamilies, GraphOp, buildGraphProgram, type GraphProgram, type GraphProgramResult} from './interpreter.js';
 import type OpenPBRMaterial from '../../scene/OpenPBRMaterial.js';
 import Texture from '../../scene/Texture.js';
@@ -123,7 +123,7 @@ export interface GraphTierShape {
     shaderKey: string;
     specialized: NormalizedGraph[];
     /** Emission and opacity programs run in their own loops (light sampling, shadow rays), present only when some interpreted structure has one. */
-    interpreter?: {terminals: string[]; families: ReadonlySet<GraphOp>; emission?: ReadonlySet<GraphOp>; opacity?: ReadonlySet<GraphOp>};
+    interpreter?: InterpreterConfig;
     /** Structures whose pipeline features the variant enables. */
     features: NormalizedGraph[];
     specializedBytes: number;
@@ -279,7 +279,7 @@ export class MaterialGraphState {
     }
     private shape(specialized: NormalizedGraph[], interpreter: GraphTierShape['interpreter'], features: NormalizedGraph[], coverage?: number): GraphTierShape {
         const list = (families?: ReadonlySet<GraphOp>) => families ? [...families].sort((a, b) => a - b).join('.') : '-';
-        const familyKey = interpreter ? `${list(interpreter.families)}:${list(interpreter.emission)}:${list(interpreter.opacity)}` : '';
+        const familyKey = interpreter ? `${list(interpreter.families)}:${list(interpreter.emission)}:${list(interpreter.opacity)}${interpreter.directOperands ? ':direct' : ''}` : '';
         const shaderKey = [...specialized.map(g => g.key), ...(interpreter ? [`${GRAPH_INTERPRETER_KEY}:${interpreter.terminals.join(',')}:${familyKey}:${planner.salt}`] : [])].join('\n');
         const helpers = new Set<string>();
         let specializedBytes = 0;
@@ -345,7 +345,7 @@ export class MaterialGraphState {
         for (const g of base.structures) {
             if (specialized.has(g.key)) continue;
             const program = shape.interpreter && this.program(g);
-            if (!program || Object.keys(g.terminal).some(t => !shape.interpreter!.terminals.includes(t))) return false;
+            if (!program || (shape.interpreter!.directOperands && !program.directOperands) || Object.keys(g.terminal).some(t => !shape.interpreter!.terminals.includes(t))) return false;
             graphProgramFamilies(program, families);
             const covers = (entry: 'emission' | 'opacity', supported?: ReadonlySet<GraphOp>) =>
                 !program[entry].instructions.length || !!supported && [...graphProgramFamilies(program, new Set(), [entry])].every(f => supported.has(f));

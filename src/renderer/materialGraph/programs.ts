@@ -31,19 +31,30 @@ export function interpreterConfig(programs: (GraphProgram | undefined)[], allFam
     const families = new Set<GraphOp>(allFamilies), terminals = new Set<string>(seenTerminals);
     // Emission and opacity loops cover only the current structures: they are inlined
     // at several call sites, so even the editing interpreter keeps them small.
+    // An editing interpreter must accept future programs with selectors or geometry.
+    let directOperands = !allFamilies;
     let emission: Set<GraphOp> | undefined, opacity: Set<GraphOp> | undefined;
     for (const program of programs) {
         if (!program) continue;
+        if (!program.directOperands) directOperands = false;
         graphProgramFamilies(program, families); for (const t of program.surface.terminals.concat(program.opacity.terminals)) terminals.add(t);
         if (program.emission.instructions.length) graphProgramFamilies(program, emission ??= new Set(), ['emission']);
         if (program.opacity.instructions.length) graphProgramFamilies(program, opacity ??= new Set(), ['opacity']);
     }
-    return {terminals: Object.keys(terminalTypes).filter(t => terminals.has(t)), families, emission, opacity};
+    return {terminals: Object.keys(terminalTypes).filter(t => terminals.has(t)), families, emission, opacity, directOperands};
 }
 
-export function graphInterpreterBytes(config: {terminals: string[]; families: ReadonlySet<GraphOp>; emission?: ReadonlySet<GraphOp>; opacity?: ReadonlySet<GraphOp>}, operandLoop = false) {
+export interface InterpreterConfig {
+    terminals: string[];
+    families: ReadonlySet<GraphOp>;
+    emission?: ReadonlySet<GraphOp>;
+    opacity?: ReadonlySet<GraphOp>;
+    directOperands?: boolean;
+}
+
+export function graphInterpreterBytes(config: InterpreterConfig, operandLoop = false) {
     const runners = {...(config.emission ? {emission: {fields: config.terminals, families: config.emission}} : {}), ...(config.opacity ? {opacity: {fields: config.terminals.filter(t => t === 'opacity' || t === 'shadowOpacity'), families: config.opacity}} : {})};
-    return graphInterpreterShader(config.terminals, 0, config.families, runners, operandLoop).length + graphMathShaderIR([], false, graphInterpreterHelpers(config.families)).length;
+    return graphInterpreterShader(config.terminals, 0, config.families, runners, {operandLoop, directOperands: config.directOperands}).length + graphMathShaderIR([], false, graphInterpreterHelpers(config.families)).length;
 }
 
 // Interpreter records: a header vec4 and three operand vec4 rows (the first four rows of a material record).

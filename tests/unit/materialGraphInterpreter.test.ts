@@ -50,6 +50,7 @@ describe('material graph interpreter programs', () => {
             opacity:{node:'channels',output:'outx'},shadowOpacity:{node:'channels',output:'outy'}
         }}));
         const {program} = buildGraphProgram(flattenGraph(graph));
+        expect(program!.directOperands).toBe(false);
         expectClose(run(graph,program!.opacity),{opacity:[.3],shadowOpacity:[.7]},'coverage');
         expectClose(run(graph,program!.surface),{normal:context.normal!,coatNormal:context.normal!,emissionColor:context.normal!},'layers');
         expectClose(run(graph,program!.emission),{emissionColor:context.normal!},'light');

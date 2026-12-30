@@ -22,6 +22,7 @@ const fields: Record<string, string> = { baseDiffuseRoughness: 'diffuseRoughness
 export interface GraphInterpreterOptions { terminals: readonly string[]; /** Inert literal that changes the source; measurement only. */ salt?: number; /** Opcode families the programs use. Default all. */ families?: ReadonlySet<GraphOp>;
     /** Opcode families of the interpreted emission programs. Absent: light sampling never runs the interpreter. */ emission?: ReadonlySet<GraphOp>;
     /** Opcode families of the interpreted opacity programs. Absent: shadow rays never run the interpreter. */ opacity?: ReadonlySet<GraphOp>;
+    /** Only whole parameters and registers are read. Default false. */ directOperands?: boolean;
     /** Share a decoder loop in D3D12 browser kernels. Default false preserves other hosts. */ operandLoop?: boolean;
     /** Universal browser result slots. Default false retains named fields. */ indexedResults?: boolean;
     /** Seed browser-only geometry registers before interpreting. Default false. */ geometryRegisters?: boolean;
@@ -73,8 +74,10 @@ export function materialGraphShaderIR(structures: GraphIR[], frames = true, inte
         const runners: Record<string, GraphInterpreterRunner> = {};
         if (interpreter.emission && !sharedSite) runners.emission = {fields: emission.filter(field => used.includes(field)), families: interpreter.emission};
         if (interpreter.opacity && used.includes('opacity')) runners.opacity = {fields: used.filter(t => t === 'opacity' || t === 'shadowOpacity'), families: interpreter.opacity};
-        declarations += graphInterpreterShader(used, interpreter.salt, interpreter.families, runners,
-            interpreter.operandLoop, sharedOpacity, indexedResults, interpreter.geometryRegisters);
+        declarations += graphInterpreterShader(used, interpreter.salt, interpreter.families, runners, {
+            operandLoop: interpreter.operandLoop, sharedOpacity, indexedResults,
+            geometryRegisters: interpreter.geometryRegisters, directOperands: interpreter.directOperands
+        });
     }
     const programHeader = (id: string) => `let mx_program = -${id}; let mx_header = vec4f(materialsBuffer[mx_program].color, materialsBuffer[mx_program].matType);`;
     const si = 'mx_si';

@@ -98,6 +98,8 @@ export interface GraphProgram {
     surface: GraphProgramEntry;
     opacity: GraphProgramEntry;
     emission: GraphProgramEntry;
+    /** All operands read whole parameter slots or canonical registers. */
+    directOperands: boolean;
     /** Highest register count over the three entries. */
     registers: number;
 }
@@ -125,6 +127,8 @@ export function buildGraphProgram(graph: GraphIR, maxRegisters = GRAPH_INTERPRET
     const terminals: {name: string; node: number; output: string}[] = [];
     for (let i = 0; i < graph.terminal.length; i += 3)
         terminals.push({name: graphTerminals[graph.terminal[i]], node: graph.terminal[i + 1], output: graphOutputs[graph.terminal[i + 2]]});
+    // Inspect the operands that survive folding, including terminal stores.
+    let directOperands = true;
     const entry = (names: (name: string) => boolean): GraphProgramEntry | string => {
         const roots = terminals.filter(t => names(t.name));
         const reachable = new Array<boolean>(count).fill(false);
@@ -148,9 +152,12 @@ export function buildGraphProgram(graph: GraphIR, maxRegisters = GRAPH_INTERPRET
         const registerOf = new Array<number>(count).fill(-1), free: number[] = [];
         let used = 0;
         const instructions: number[] = [];
-        const source = (n: number, output: string, w: number) => folded[n] >= 0
-            ? operandCode(OperandKind.Parameter, folded[n], selector(output), output === 'out' ? nodeWidth(n) : w)
-            : operandCode(OperandKind.Register, registerOf[n], selector(output), output === 'out' ? nodeWidth(n) : w);
+        const source = (n: number, output: string, w: number) => {
+            if (output !== 'out') directOperands = false;
+            return folded[n] >= 0
+                ? operandCode(OperandKind.Parameter, folded[n], selector(output), output === 'out' ? nodeWidth(n) : w)
+                : operandCode(OperandKind.Register, registerOf[n], selector(output), output === 'out' ? nodeWidth(n) : w);
+        };
         const store = (t: typeof terminals[number]) => {
             const record = new Array<number>(GRAPH_INSTRUCTION_FLOATS).fill(-1);
             record[0] = GraphOp.Store; record[1] = graphTerminals.indexOf(t.name); record[2] = 0; record[3] = 0;
@@ -169,6 +176,7 @@ export function buildGraphProgram(graph: GraphIR, maxRegisters = GRAPH_INTERPRET
                 const j = port === null ? undefined : inputs.get(port);
                 if (j === undefined) continue;
                 const w = width(graphTypes[graph.inputs[j * 5 + 1]]), kind = graph.inputs[j * 5 + 2], index = graph.inputs[j * 5 + 3];
+                if (kind === GraphSource.Geometry) directOperands = false;
                 record[4 + k] = kind === GraphSource.Parameter ? operandCode(OperandKind.Parameter, index, 0, w)
                     : kind === GraphSource.Geometry ? operandCode(OperandKind.Geometry, index, 0, geometryWidth(graphGeometry[index]))
                     : source(index, graphOutputs[graph.inputs[j * 5 + 4]], w);
@@ -200,7 +208,7 @@ export function buildGraphProgram(graph: GraphIR, maxRegisters = GRAPH_INTERPRET
         for (let i = 0; i < p.instructions.length; i += GRAPH_INSTRUCTION_FLOATS) if (p.instructions[i] !== GraphOp.Store) r.push(p.instructions[i + 2] + 1);
         return r;
     }));
-    return {program: {surface: programs[0], opacity: programs[1], emission: programs[2], registers}};
+    return {program: {surface: programs[0], opacity: programs[1], emission: programs[2], directOperands, registers}};
 }
 
 /** Terminal presence mask, split into two exactly representable floats. */
@@ -244,6 +252,14 @@ export function runGraphProgram(entry: GraphProgramEntry, parameter: (slot: numb
 }
 
 export interface GraphInterpreterRunner { fields: readonly string[]; families: ReadonlySet<GraphOp> }
+interface DecoderOptions {
+    operandLoop?: boolean;
+    sharedOpacity?: boolean;
+    indexedResults?: boolean;
+    geometryRegisters?: boolean;
+    directOperands?: boolean;
+}
+
 /** Fixed WGSL interpreter. Its size depends only on the terminal set, never on
  * the number of structures. Requires `mx_parameter`, `mx_image`, `mx_w2l`,
  * `mx_l2w`, the math helpers and `MXResult` with `fields`. Each of `runners`
@@ -251,11 +267,13 @@ export interface GraphInterpreterRunner { fields: readonly string[]; families: R
  * emission and opacity are evaluated at several call sites (light sampling,
  * shadow rays), where every inlined copy of the full surface loop costs compile time.
  * `operandLoop` (default false) shares one decoder in D3D12 browser kernels;
- * other hosts retain their existing generated source. `indexedResults` and
- * `geometryRegisters` default false; the latter consumes CPU-lowered geometry
- * operands in extra slots beyond the logical register budget. */
-export function graphInterpreterShader(fields: readonly string[], salt = 0, families?: ReadonlySet<GraphOp>, runners: Readonly<Record<string, GraphInterpreterRunner>> = {}, operandLoop = false, sharedOpacity = false, indexedResults = false, geometryRegisters = false) {
-    geometryRegisters = geometryRegisters && operandLoop;
+ * `geometryRegisters` uses extra slots beyond the logical register budget.
+ * With `directOperands`, registers already have the requested width and only
+ * parameters need canonicalization. All decoder options default to false. */
+export function graphInterpreterShader(fields: readonly string[], salt = 0, families?: ReadonlySet<GraphOp>,
+    runners: Readonly<Record<string, GraphInterpreterRunner>> = {}, options: DecoderOptions = {}) {
+    const {operandLoop, sharedOpacity, indexedResults, directOperands} = options;
+    const geometryRegisters = options.geometryRegisters && operandLoop;
     const R = GRAPH_INTERPRETER_REGISTERS + (geometryRegisters ? graphGeometry.length : 0);
     const operandCounts = Array<number>(GraphOp.Normalmap + 1).fill(1);
     for (const instruction of Object.values(graphInstructions))
@@ -470,12 +488,14 @@ fn mx_geometry(index: i32, ctx: MXContext) -> vec4f {
 }
 fn mx_operand(code: i32, base: i32, ${geometryRegisters ? '' : 'ctx: MXContext, '}regs: ptr<function, array<vec4f, ${R}>>) -> vec4f {
   if(code < 0) { return vec4f(0.0); }
-  let index = code >> 8u; let kind = (code >> 6u) & 3; let selector = (code >> 3u) & 7;
+  let index = code >> 8u;
+  ${directOperands ? `if((code & ${operandCode(OperandKind.Register, 0, 0, 0)}) != 0) { return (*regs)[index]; }
+  return mx_canon(mx_parameter(base, index), code & 7);` : `let kind = (code >> 6u) & 3; let selector = (code >> 3u) & 7;
   var v: vec4f;
   if(kind == 0) { v = mx_parameter(base, index); } else ${geometryRegisters ? '{ v = (*regs)[index]; }' : 'if(kind == 1) { v = (*regs)[index]; } else { v = mx_geometry(index, ctx); }'}
   if(selector == 0) { return mx_canon(v, code & 7); }
   if(selector == 5) { return vec4f(v.xyz, 0.0); }
-  return vec4f(v[selector - 1]);
+  return vec4f(v[selector - 1]);`}
 }
 fn mx_arg(rec: i32, k: i32, base: i32, ${geometryRegisters ? '' : 'ctx: MXContext, '}regs: ptr<function, array<vec4f, ${R}>>) -> vec4f {
   return mx_operand(mx_code(rec, k), base, ${geometryRegisters ? '' : 'ctx, '}regs);
