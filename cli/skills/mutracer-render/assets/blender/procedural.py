@@ -1,5 +1,6 @@
 """Preview approximations expressed with MuTracer's existing MaterialX operations."""
 import math
+import xml.etree.ElementTree as ET
 
 from mtlx import Graph, NOISE_COORD_LIMIT, Unsupported, Value, literal
 
@@ -23,6 +24,8 @@ class PreviewGraph(Graph):
         self.notes = set()
         self.inputs = {}
         self.bricks = {}
+        self.shadow = None
+        self.ray_dependent = False
 
     def report(self, item):
         if self.inputs:
@@ -34,7 +37,7 @@ class PreviewGraph(Graph):
                              "Omit --bake-preview or force baking for this material.")
 
     def socket_key(self, out):
-        return self.groups, self.offset, out.as_pointer()
+        return self.groups, self.offset, self.shadow, out.as_pointer()
 
     def group(self, node, out):
         previous = self.groups
@@ -112,7 +115,7 @@ class PreviewGraph(Graph):
         return self.node("multiply", in1=gap, in2=.5)
 
     def brick(self, node, out):
-        key = self.groups, self.offset, node.as_pointer()
+        key = self.groups, self.offset, self.shadow, node.as_pointer()
         if key not in self.bricks:
             v = node.inputs["Vector"]
             if not v.is_linked or any(i.is_linked and i != v for i in node.inputs):
@@ -214,8 +217,32 @@ class PreviewGraph(Graph):
         self.inputs[index] = name
         return self.extract(self.node("texcoord", "vector2", index=literal(1, "integer")), index)
 
+    def coverage(self, shader, bsdf):
+        # Specialize only the visibility predicate. Other ray queries still fall back.
+        def evaluate(shadow):
+            self.shadow = shadow
+            factor = self.read(shader.inputs[0])
+            alpha = self.read(bsdf.inputs["Alpha"])
+            if (factor.dependencies | alpha.dependencies).intersection(("normal", "normalmap", "bump")):
+                raise Unsupported("Shading frame in opacity")
+            factor = self.node("clamp", in_=factor, low=0, high=1)
+            if shader.inputs[1].links[0].from_node == bsdf:
+                factor = self.node("subtract", in1=1, in2=factor)
+            return self.node("multiply", in1=factor, in2=alpha)
+
+        try:
+            ports = {"geometry_opacity": evaluate(False)}
+            if self.ray_dependent:
+                ports["shadow_opacity"] = evaluate(True)
+            return ports
+        finally:
+            self.shadow = None
+
     def translate(self, node, out):
         op = node.type
+        if op == "LIGHT_PATH" and out.name == "Is Shadow Ray" and self.shadow is not None:
+            self.ray_dependent = True
+            return literal(int(self.shadow))
         if op in ("GROUP", "GROUP_INPUT"):
             return self.group(node, out)
         if op == "NEW_GEOMETRY":
@@ -265,12 +292,65 @@ class PreviewGraph(Graph):
         return self.node("normalize", "vector3", in_=mixed)
 
     def terminal(self, key, socket, emission):
-        if key == "Normal" and socket.links[0].from_node.type in ("BUMP", "GROUP"):
+        if key in ("Normal", "Coat Normal") and socket.links[0].from_node.type in ("BUMP", "GROUP"):
             normal = self.read(socket)
             if "bump" in normal.dependencies and not normal.dependencies.intersection(("normalmap", "image")):
                 if self.normal_weight is not None:
                     normal = self.mix_normal(normal, self.normal_weight)
-                return "geometry_normal", normal
+                return ("coat_normal" if key == "Coat Normal" else "geometry_normal"), normal
         if key == "Normal" and self.normal_weight is not None:
             raise Unsupported("mixed normals")
         return super().terminal(key, socket, emission)
+
+
+class WorldGraph(PreviewGraph):
+    """Evaluate the world at a direction, independent of scene units and translation."""
+
+    def __init__(self, export, camera):
+        super().__init__(export, 1, None, None)
+        self.camera = camera
+        self.camera_switch = False
+
+    def translate(self, node, out):
+        if node.type == "TEX_COORD" and out.name == "Generated":
+            return self.blender_axes(self.node("position", "vector3", space=literal("world", "string")))
+        if node.type == "LIGHT_PATH" and out.name == "Is Camera Ray":
+            self.camera_switch = True
+            return literal(int(self.camera))
+        if node.type in ("NEW_GEOMETRY", "TEX_COORD", "BUMP", "TEX_IMAGE", "NORMAL_MAP", "ATTRIBUTE"):
+            raise Unsupported(node.name)
+        return super().translate(node, out)
+
+    def document(self, background):
+        color = self.read(background.inputs["Color"])
+        strength = self.read(background.inputs["Strength"])
+        radiance = self.node("multiply", "color3", in1=color, in2=strength)
+        if radiance.dependencies != {"position"}:
+            raise Unsupported("World requires a procedural direction")
+        return ET.tostring(self.surface({"emission_color": radiance}, {}), encoding="utf-8")
+
+
+def world_graph(scene, export):
+    from surfaces import output, source
+    world = scene.world
+    out = output(world)
+    if not out or out.mute or out.inputs["Volume"].is_linked:
+        return
+    surface = out.inputs["Surface"]
+    background = source(surface)
+    if (not background or background.type != "BACKGROUND" or background.mute
+            or surface.links[0].is_muted or not surface.links[0].is_valid):
+        return
+    try:
+        graph = WorldGraph(export, False)
+        lighting = graph.document(background)
+        separate = graph.camera_switch and not scene.render.film_transparent
+        camera = WorldGraph(export, True).document(background) if separate else None
+    except (Unsupported, RecursionError):
+        return
+    export.warn("WORLD_APPROXIMATION", world.name,
+                "Directional world graph with uniform map sampling. Procedural patterns can differ from Cycles.",
+                "Omit --bake-preview for a Cycles panorama.")
+    return dict(mode="graph", filmTransparent=scene.render.film_transparent,
+                radianceGraph=export.asset("env", lighting, ".mtlx"),
+                cameraGraph=export.asset("env", camera, ".mtlx") if camera else None)

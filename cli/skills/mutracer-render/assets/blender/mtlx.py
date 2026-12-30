@@ -262,6 +262,8 @@ class Graph:
 
         result = color(stops[0])
         for left, right in zip(stops, stops[1:]):
+            if right.position == left.position and tuple(right.color) == tuple(left.color):
+                continue
             if right.position <= left.position:
                 raise Unsupported(node.name)
             if ramp.interpolation == "CONSTANT":
@@ -369,19 +371,18 @@ class Graph:
 
     def terminal(self, key, socket, emission):
         field = surfaces.FIELDS.get(key, (None,))[0]
-        if key == "Normal" and surfaces.source(socket).type == "NORMAL_MAP":
-            field = "geometryNormal"
+        if key in ("Normal", "Coat Normal") and surfaces.source(socket).type == "NORMAL_MAP":
+            field = "geometryNormal" if key == "Normal" else "coatNormal"
         if not field or field.startswith("subsurface") or field in ("thinWalled", "specularAnisotropyRotation"):
             raise Unsupported(key)
         value = self.read(socket)
         if field == "geometryOpacity" and value.dependencies.intersection(("normal", "normalmap")):
             raise Unsupported("Shading frame in opacity")
-        # Native light sampling cannot evaluate varying graph emission or
-        # coat absorption. Uniform expressions fold in load.materialX.
+        # Sampled lights have the interpolated normal, but no tangent frame.
         lit_coat = field in ("coatColor", "coatWeight") and emission and (
             emission.is_linked or emission.default_value > 0)
-        if value.dependencies and (field.startswith("emission") or lit_coat):
-            raise Unsupported("Varying emission or emissive coat")
+        if (field.startswith("emission") or lit_coat) and "normalmap" in value.dependencies:
+            raise Unsupported("Tangent frame in emission or emissive coat")
         if field in ("specularWeight", "thinFilmThickness"):
             value = self.node("multiply", in1=value, in2=2 if field == "specularWeight" else .001)
         return re.sub("[A-Z]", lambda m: "_"+m.group().lower(), field), value
@@ -440,7 +441,8 @@ def translate(mat, item, export, kept, extent, color, mesh, *, rebake_normals=Fa
     else:
         aliases = {"Color": "Emission Color", "Strength": "Emission Strength"}
         inputs = {aliases.get(s.name, s.name): s for s in shader.inputs if s.is_linked and s.name not in kept}
-    if not inputs:
+    coverage = covered and shader.inputs[0].is_linked
+    if not inputs and not coverage:
         return set()
     graph = new_graph()
     ports, rejected = {}, []
@@ -456,8 +458,15 @@ def translate(mat, item, export, kept, extent, color, mesh, *, rebake_normals=Fa
             # An incomplete branch must not consume the budget of later ports.
             graph = new_graph()
             ports = {k: graph.terminal(k, inputs[k], emission) for k in ports}
+    if coverage and not rejected:
+        try:
+            visibility = graph.coverage(shader, covered)
+        except (Unsupported, RecursionError) as error:
+            rejected.append(f"Alpha ({error})")
+            graph = new_graph()
+            ports = {k: graph.terminal(k, inputs[k], emission) for k in ports}
     if not rejected:
-        if not partial:
+        if not partial or coverage:
             item.update(tier=2, maps={})
     else:
         if export.args.bake_mode != "never":
@@ -470,10 +479,13 @@ def translate(mat, item, export, kept, extent, color, mesh, *, rebake_normals=Fa
         if len(independent) != len(ports):
             graph = new_graph()
             ports = {k: graph.terminal(k, inputs[k], emission) for k in independent}
-    if ports:
+    if ports or coverage and not rejected:
         if preview:
             graph.report(item)
-        item["document"] = graph.surface(dict(ports.values()), item["openPbr"])
+        outputs = dict(ports.values())
+        if coverage and not rejected:
+            outputs.update(visibility)
+        item["document"] = graph.surface(outputs, item["openPbr"])
     return set(ports)
 
 

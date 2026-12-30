@@ -103,6 +103,8 @@ export async function setup({load, mutracer:m}) {
     for (const [slot, map] of Object.entries(item.maps)) params[slot] = await texture(map);
     if (item.mtlx) {
       const parsed = await load.materialX(new URL(item.mtlx, base));
+      // A uniform coverage expression folds to the canonical opacity field.
+      if (parsed.values.opacity !== undefined) delete params.geometryOpacity;
       Object.assign(params, parsed.values, {graph:parsed.graph});
     }
     return Object.assign(new m.OpenPBRMaterial(params), {name:item.name});
@@ -127,11 +129,23 @@ export async function setup({load, mutracer:m}) {
     return light;
   }));
   const {environment, filmTransparent, background} = data.world;
-  if (environment) lights.push(new m.EnvironmentLight({map:await texture(environment), intensity:environment.intensity}));
+  if (data.world.mode === 'graph') {
+    // A constant proposal has support in every direction. The shader evaluates
+    // radiance at the actual sampled direction and again on ray misses.
+    const map = new m.Texture({width:1, height:1, data:new Float32Array([1,1,1,1])});
+    map.colorSpace = 'linear';
+    const world = async path => {
+      const {graph} = await load.materialX(new URL(path, base));
+      if (!graph) throw Error('Expected a directional environment graph.');
+      return graph;
+    };
+    lights.push(new m.EnvironmentLight({map, radianceGraph:await world(data.world.radianceGraph),
+      cameraGraph:data.world.cameraGraph ? await world(data.world.cameraGraph) : undefined}));
+  } else if (environment) lights.push(new m.EnvironmentLight({map:await texture(environment), intensity:environment.intensity}));
   const scene = {meshes, lights, volumes:data.volumes};
   if (filmTransparent) scene.background = [0,0,0,0];
   else if (background) scene.background = {type:'Equirect', map:await texture(background), intensity:background.intensity};
-  else if (!environment) scene.background = [0,0,0,1];
+  else if (!environment && data.world.mode !== 'graph') scene.background = [0,0,0,1];
   const camera = new m.Camera(data.camera);
   timelines.set(scene, t => {
     const index = Math.min(data.source.frameEnd - data.source.frameStart, Math.max(0, Math.round(t * data.output.fps)));

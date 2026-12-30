@@ -85,11 +85,12 @@ editable even when another channel needs baking.
    Island keeps one color per connected component, but the random colors
    can differ from Cycles.
 2. **Tier 2** adds an editable `.mtlx` graph without baking. Supported inputs
-   include split ORM channels, rotated UVs, color adjustments, texture mixes
-   and two to four linear or constant RGB ramp stops. Graph textures must
-   be flat PNG or JPEG images with linear filtering and no UDIM tiles.
-3. **Tier 3** uses Cycles for unsupported inputs such as ambient occlusion,
-   varying emission and coat normals. Independent maps and graphs can
+   include split ORM channels, rotated UVs, color adjustments, texture mixes,
+   varying emission, coat normal maps and two to four linear or constant RGB
+   ramp stops. Use flat PNG or JPEG images with linear filtering and no
+   UDIM tiles.
+3. **Tier 3** uses Cycles for unsupported inputs such as ambient occlusion
+   or emission that needs a tangent frame. Independent maps and graphs can
    still use the original UVs. When baking changes the UV layout, Cycles
    rebakes normal maps to preserve shading directions.
 
@@ -126,6 +127,17 @@ and edge distance at zero Detail, distorted 3D fBM and RGB ramps with up
 to eight stops. Meshes without UVs can also use Random Per Island and
 a scalar or vector attribute. Vector attributes need both UV sets free
 of textures and bakes.
+
+Base and coat normals can share a procedural Bump. Emission can vary with
+interpolated normals. When mixing Principled BSDF and white Transparent BSDF,
+supported masks can use **Is Shadow Ray** to change shadow coverage while
+preserving the visible surface and its Alpha.
+
+Supported procedural Background shaders use directional graphs for lighting
+and camera rays. Check `WORLD_APPROXIMATION` for differences from Cycles.
+Uniform sampling can miss small bright sources at low sample counts.
+Other procedural worlds still use panoramas. Omit `--bake-preview` or use
+`--mtlx-mode off` to disable directional graphs.
 
 Check `PREVIEW_MATERIAL` warnings against Cycles. Noise, brick colors,
 cell boundaries, island colors and bump slopes can differ. Fine detail
@@ -194,8 +206,9 @@ resolutions. Check `bakeBytes` before assuming memory use has dropped.
   switching for larger maps.
 - Scene descriptors can be up to 1,536 MiB, including geometry and decoded
   textures. UDIMs can require memory for 100 tiles at the largest tile resolution.
-- `--world-size` sets panorama width (default 2048). Use a larger width for small bright
-  sources. Separate camera and lighting backgrounds can double memory.
+- `--world-size` sets panorama width (default 2048) and has no effect on
+  graphs. Use a larger width for small bright sources. Separate camera and
+  lighting backgrounds can double memory.
 - Fixed-topology deformation costs 12 bytes per exported vertex per changed
   pose. Above `--max-deform-mb 512`, excess poses use initial positions.
   Shorten the range or raise the limit and check the report. Changing topology

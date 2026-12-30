@@ -552,7 +552,12 @@ class Export:
         output["display"] = display(scene, self)
         source = dict(file=bpy.data.filepath, blenderVersion=bpy.app.version_string,
                       unitScale=self.scale, frameStart=first, frameEnd=last, fps=fps, stillFrame=first)
-        world = self.cache.compute("world", self.cache.world(scene), lambda: panorama(scene, self))
+        world = None
+        if scene.world and self.preview and self.args.bake_mode == "auto" and self.args.mtlx_mode == "auto":
+            from procedural import world_graph
+            world = world_graph(scene, self)
+        if not world:
+            world = self.cache.compute("world", self.cache.world(scene), lambda: panorama(scene, self))
         bpy.utils.register_class(Capture)
         r.use_sequencer = r.use_compositing = False
         r.use_border = False

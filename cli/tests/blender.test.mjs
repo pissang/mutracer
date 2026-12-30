@@ -607,7 +607,7 @@ bpy.ops.wm.save_as_mainfile(filepath="panel.blend")
     }
   });
 
-test('preview evaluates nested Bump and procedural color per hit, even beside a baked coat',
+test('preview evaluates nested Bump on the base and coat with procedural color per hit',
   {skip:!blender}, async t => {
     const cwd = await project(t);
     const setup = worldNoise+`
@@ -654,12 +654,14 @@ bpy.ops.wm.save_as_mainfile(filepath="panel.blend")
 `:''));
       const {data,report} = await exportScene(cwd,'--bake-preview');
       const item = data.materials[0];
-      assert.equal(report.stats.bakedChannels,Number(coat));
-      assert.deepEqual(Object.keys(item.maps),coat?['coatNormalMap']:[]);
+      assert.equal(report.stats.bakedChannels,0);
+      assert.equal(report.stats.bakePasses,0);
+      assert.deepEqual(Object.keys(item.maps),[]);
       assert.ok(report.warnings.some(w=>w.code==='PREVIEW_MATERIAL'));
       const {graph} = await load.materialX(new URL('exported/'+item.mtlx,url));
       const sample = x=>evaluateGraph(normalizeGraph(graph),{position:[x,0,0],normal:[0,1,0]});
-      const {normal,baseColor} = sample(.012);
+      const {normal,coatNormal,baseColor} = sample(.012);
+      assert.deepEqual(coatNormal,coat?normal:undefined);
       assert.ok(Math.abs(normal[0]/normal[1]+.1)<.001);
       assert.ok(Math.abs(normal[2]/normal[1]+.2)<.003);
       assert.notDeepEqual(sample(.052).baseColor,baseColor);
@@ -980,17 +982,24 @@ ${useAllSlots}
 bpy.ops.wm.save_as_mainfile(filepath="panel.blend")
 `);
     const {data,report} = await exportScene(cwd);
-    assert.equal(report.stats.tier3BakedCount,6);
-    assert.equal(report.stats.tier2Count,1);
+    assert.equal(report.stats.tier3BakedCount,5);
+    assert.equal(report.stats.tier2Count,2);
     // A baked neighbour takes UV0, leaving the original coordinates on UV1.
     assert.ok(data.geometries[0].attributes.uv1);
-    const {loaders} = await runtimeFor(cwd);
+    const {loaders,normalizeGraph,evaluateGraph} = await runtimeFor(cwd);
     const url = pathToFileURL(join(cwd,'scene.mjs'));
     const load = loaders(null,url,new Map());
     const panel = data.materials.find(mat=>mat.name==='Panel');
     const {graph} = await load.materialX(new URL('exported/'+panel.mtlx,url));
     assert.equal(graph.nodes.find(node=>node.category==='texcoord').inputs.index.value,1);
-    for (const mat of data.materials.filter(m=>m!==panel)) {
+    const emitter = data.materials.find(mat=>mat.name==='SeparateXYZ');
+    assert.equal(emitter.tier,2);
+    assert.deepEqual(emitter.maps,{});
+    const lit = await load.materialX(new URL('exported/'+emitter.mtlx,url));
+    assert.equal(lit.values.specularRoughness,0);
+    const sample = evaluateGraph(normalizeGraph(lit.graph),{uv:[.1,.2],uv1:[.75,.5]});
+    assert.deepEqual(sample.emissionColor,[.75,.75,.75]);
+    for (const mat of data.materials.filter(m=>m!==panel && m!==emitter)) {
       assert.equal(mat.tier,3,mat.name);
       const partial = await load.materialX(new URL('exported/'+mat.mtlx,url));
       assert.equal(partial.values.specularRoughness,0);
@@ -1901,4 +1910,59 @@ bpy.ops.wm.save_as_mainfile(filepath="panel.blend")
       area += Math.abs((u-x)*(b-y)-(v-y)*(a-x))/2;
     }
     assert.ok(area>.5 && area<=1, 'UV coverage '+area);
+  });
+
+test('preview shades the two bump layers, emission, directional world and ray coverage without baking',
+  {skip:!blender}, async t => {
+    const cwd = await project(t);
+    await generate(cwd,`
+p.hide_viewport=False
+g=t.nodes.new("ShaderNodeNewGeometry")
+noise=t.nodes.new("ShaderNodeTexNoise")
+t.links.new(g.outputs["Position"],noise.inputs["Vector"])
+bump=t.nodes.new("ShaderNodeBump")
+t.links.new(noise.outputs[0],bump.inputs["Height"])
+n.inputs["Coat Weight"].default_value=.5
+for key in ("Normal","Coat Normal"):
+    t.links.new(bump.outputs[0],n.inputs[key])
+n.inputs["Emission Strength"].default_value=1
+ramp=t.nodes.new("ShaderNodeValToRGB")
+last=ramp.color_ramp.elements[1]
+ramp.color_ramp.elements.new(last.position).color=last.color
+t.links.new(g.outputs["Normal"],ramp.inputs[0])
+t.links.new(ramp.outputs[0],n.inputs["Emission Color"])
+mix=t.nodes.new("ShaderNodeMixShader")
+fac=t.nodes.new("ShaderNodeMath")
+fac.operation="MAXIMUM"
+t.links.new(t.nodes.new("ShaderNodeLightPath").outputs["Is Shadow Ray"],fac.inputs[0])
+fac.inputs[1].default_value=.25
+t.links.new(fac.outputs[0],mix.inputs[0])
+t.links.new(n.outputs[0],mix.inputs[1])
+t.links.new(t.nodes.new("ShaderNodeBsdfTransparent").outputs[0],mix.inputs[2])
+t.links.new(mix.outputs[0],t.get_output_node("CYCLES").inputs["Surface"])
+w=s.world.node_tree
+w.links.new(w.nodes.new("ShaderNodeTexCoord").outputs["Generated"],w.nodes["Background"].inputs["Color"])
+w.links.new(w.nodes.new("ShaderNodeLightPath").outputs["Is Camera Ray"],w.nodes["Background"].inputs["Strength"])
+bpy.ops.wm.save_as_mainfile(filepath="panel.blend")
+`);
+    const {data,report} = await exportScene(cwd,'--bake-preview');
+    assert.equal(report.stats.bakePasses,0);
+    assert.equal(data.world.mode,'graph');
+    assert.deepEqual(data.materials[0].maps,{});
+    const {loaders,normalizeGraph,evaluateGraph} = await runtimeFor(cwd);
+    const url = pathToFileURL(join(cwd,'scene.mjs'));
+    const loader = loaders(null,url,new Map());
+    const read = path => loader.materialX(new URL('exported/'+path,url));
+    const {graph,values} = await read(data.materials[0].mtlx);
+    assert.ok(graph.terminal.normal && graph.terminal.emissionColor);
+    assert.deepEqual(graph.terminal.normal,graph.terminal.coatNormal);
+    assert.equal(values.opacity,.75);
+    assert.deepEqual(evaluateGraph(normalizeGraph(graph),{normal:[0,0,1],position:[0,0,0]}).shadowOpacity,[0]);
+    for (const [file,value] of [[data.world.cameraGraph,1],[data.world.radianceGraph,0]]) {
+      const world = await read(file);
+      assert.deepEqual(evaluateGraph(normalizeGraph(world.graph),{position:[0,1,0]}).emissionColor.map(v=>v+0),[0,0,value]);
+    }
+    const forced = await exportScene(cwd,'--bake-preview','--mtlx-mode','off');
+    assert.equal(forced.data.world.mode,'panorama');
+    assert.ok(forced.report.stats.bakePasses>0);
   });
