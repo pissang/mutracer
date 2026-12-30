@@ -490,7 +490,6 @@ impl GpuDevice {
             adapter: adapter.clone(),
             fragment_target: fragment_hwrt::DummyTarget::for_adapter(
                 adapter,
-                hardware_ray_query,
                 fragment_hwrt::requested(),
             ),
             hardware_ray_query,
@@ -544,7 +543,7 @@ impl GpuDevice {
         let supported = adapter.features();
         let hardware_ray_query = supported.contains(wgpu::Features::EXPERIMENTAL_RAY_QUERY);
         let use_hwrt = mode != 0 && hardware_ray_query;
-        let fragment_target = fragment_hwrt::DummyTarget::for_adapter(adapter, use_hwrt, fragment);
+        let fragment_target = fragment_hwrt::DummyTarget::for_adapter(adapter, fragment);
         let profile_features = supported & wgpu::Features::TIMESTAMP_QUERY
             | if profiling::gpu_enabled() {
                 supported & wgpu::Features::TIMESTAMP_QUERY_INSIDE_ENCODERS
@@ -868,7 +867,7 @@ impl GpuScene {
             let compile_handle = scope.spawn(|| {
                 let shader_started = Instant::now();
                 let result =
-                    compile_pipeline(&gpu, &scene, source, has_hardware, checked, !own_target)
+                    compile_pipeline(&gpu, &scene, source, has_hardware, checked, !own_target, 0)
                         .map_err(|e| e.to_string());
                 (result, shader_started.elapsed().as_secs_f64())
             });

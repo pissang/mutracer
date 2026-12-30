@@ -317,7 +317,7 @@ output.color = color;
     rayTracePass.setJitter(jitterX / width, jitterY / height, previewJitter && execution ? execution.maxSamples : 0);
   }
 
-  let receipt: MaterialReceipt | undefined;
+  const receipts: MaterialReceipt[] = [];
   function sample(clear: boolean, tiles: [number, number], last = true) {
     const encoder = device.createCommandEncoder();
     rayTracePass.setSampleCount(sampleCount + sampleSequenceOffset);
@@ -359,7 +359,7 @@ output.color = color;
     const queue = rayTracePass.materialQueue;
     const check = queue && captureMaterialQueue(device, encoder, queue, last);
     device.queue.submit([encoder.finish()]);
-    if (check) receipt = check();
+    if (check) receipts.push(check());
 
     if (graphTimestamp) {
       const view = tileTimingGeneration, tileCount = tiles[0] * tiles[1];
@@ -783,23 +783,23 @@ label: 'Render complete image', size: { width, height }, format: displayTexture.
     if (compiling(camera, offlineSamplesPerBatch > 0)) return true;
 
     // Never expose a partly traced sample. Ignore receipts invalidated by a restart.
-    if (receipt && !isFirstFrame) {
-      if (receipt.valid === undefined) return true;
-      const {valid, last} = receipt;
-      receipt = undefined;
+    if (receipts.length && !isFirstFrame) {
+      if (receipts.some(r => r.valid === undefined)) return true;
+      const valid = receipts.every(r => r.valid), completed = receipts.filter(r => r.last).length;
+      receipts.length = 0;
       if (!valid) {
         rayTracePass.rejectMaterialQueue();
         isFirstFrame = true;
         return true;
       }
-      if (last) {
-        sampleCount++;
-        return finishTrace(camera, sampleCount - 1, maxSamples, offlineSamplesPerBatch === 0 && batchSamples);
+      if (completed) {
+        sampleCount += completed;
+        return finishTrace(camera, sampleCount - completed, maxSamples, offlineSamplesPerBatch === 0 && batchSamples);
       }
     }
     const resetAccumulation = isFirstFrame;
-    if (resetAccumulation) { receipt = undefined; aov.reset(); }
     if (resetAccumulation) {
+      receipts.length = 0; aov.reset();
       postProcessPending = false;
       bloomSamples = 0;
       denoiseValid = false;
@@ -889,7 +889,6 @@ label: 'Render complete image', size: { width, height }, format: displayTexture.
           sampleCount < batchTarget
         ) {
           sample(sampleCount === 0, [1, 1]);
-          if (receipt) return true;
           sampleCount++;
           samplesSubmitted++;
           if (realtime && !isPredictingFrame && sampleTimeMs !== undefined) traceQueue.track(sampleTimeMs);
@@ -902,7 +901,6 @@ label: 'Render complete image', size: { width, height }, format: displayTexture.
       } else {
         rayTracePass.setSampleTiles(columns, rows, xIndex, yIndex);
         sample(sampleCount === 0 && isFirstTile, [columns, rows], isLastTile);
-        if (receipt) return true;
         if (realtime && !isPredictingFrame && sampleTimeMs !== undefined) traceQueue.track(sampleTimeMs / (columns * rows));
         if (isLastTile) sampleCount++;
       }
@@ -912,6 +910,8 @@ label: 'Render complete image', size: { width, height }, format: displayTexture.
       sampleCount < renderSampleTarget
     );
 
+    // Preserve the tile schedule. Publish the batch only after every header is verified.
+    if (receipts.length) { sampleCount = frameSampleCount; return true; }
     return finishTrace(camera, frameSampleCount, maxSamples, realtime);
   }
 

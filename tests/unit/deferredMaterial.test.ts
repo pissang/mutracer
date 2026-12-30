@@ -1,4 +1,5 @@
 import {expect, it, vi} from 'vitest';
+import {traceQueryStage} from '../../src/renderer/traceCompilation';
 import {makeShaderDataDefinitions} from 'webgpu-utils';
 import {CONTINUATION_BINDING, argsBytes, graphMiB, graphBytes, graphCapacity, graphHeader, graphReceiptBytes, graphBins, graphStride,
   continuationDispatch, materialWaves, WORKGROUP_SIZE} from '../../src/renderer/continuationLayout';
@@ -115,4 +116,16 @@ it('waits for submission and rejects unverified samples when the header cannot b
   } finally {
     vi.unstubAllGlobals();
   }
+});
+
+it('creates a single inline module only when an independent query needs it', () => {
+  const module = {} as GPUShaderModule;
+  const createShaderModule = vi.fn(() => module);
+  const generate = vi.fn(() => 'queries');
+  const stage = traceQueryStage({createShaderModule}, generate);
+  expect(generate).not.toHaveBeenCalled();
+  expect(stage.module).toBe(module);
+  expect(stage.module).toBe(module);
+  expect(generate).toHaveBeenCalledTimes(1);
+  expect(createShaderModule).toHaveBeenCalledTimes(1);
 });

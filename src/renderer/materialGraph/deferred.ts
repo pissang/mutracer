@@ -4,7 +4,7 @@ import {materialBufferWgsl} from '../materialLayoutSchema.js';
 import {graphCategories, graphTerminals, type GraphIR} from './ir.js';
 
 // One sample, analytic volume. Resume at the material boundary before any NEE draws.
-// Diagnostic only. The driver must reject the sample on overflow, pending
+// The driver must reject the sample on overflow, pending
 // work after the last wave, or any unsupported hit recorded in the header.
 const minDeferredNodes = 512;
 const results = ['baseColor','specularRoughness','normal','coatWeight','coatNormal'];

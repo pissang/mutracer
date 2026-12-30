@@ -70,20 +70,21 @@ fn automatic_default_overrides_and_device_limits() {
     assert_eq!(mode(Some("surface")), wire::SURFACE);
     assert_eq!(mode(Some("compact")), wire::COMPACT);
     assert_eq!(mode(Some("count")), wire::COUNT);
-    #[cfg(feature = "experimental-material-queue")]
-    {
-        assert_eq!(mode(Some("material")), wire::MATERIAL);
-        assert_eq!(
-            Config::parse(Some("material"), None).budget,
-            wire::GRAPH_MIB
-        );
-        assert_eq!(
-            argument_bytes(true, wire::MATERIAL),
-            wire::DRAW_ARGS + wire::ARGS
-        );
-    }
-    #[cfg(not(feature = "experimental-material-queue"))]
-    assert_eq!(mode(Some("material")), 0);
+    let automatic = Config::parse(None, None);
+    assert_eq!(automatic.for_target(false), automatic);
+    let material = automatic.for_target(true);
+    assert_eq!(material.mode, wire::MATERIAL);
+    assert_eq!(material.budget, wire::GRAPH_MIB);
+    assert_eq!(
+        Config::parse(None, Some("64")).for_target(true).mode,
+        wire::PROBE
+    );
+    assert_eq!(Config::parse(Some("off"), None).for_target(true).mode, 0);
+    assert_eq!(
+        argument_bytes(true, wire::MATERIAL),
+        wire::DRAW_ARGS + wire::ARGS
+    );
+    assert_eq!(argument_bytes(false, wire::MATERIAL), wire::ARGS);
     let mut limits = wgpu::Limits::default();
     assert!(fits(
         &limits,

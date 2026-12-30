@@ -235,7 +235,7 @@ impl<'a> Trace<'a> {
     }
 
     fn bind(&self, pass: &mut wgpu::ComputePass<'_>) {
-        let crate::RayPipeline::Compute(pipeline) = self.pipeline else {
+        let crate::RayPipeline::Compute(pipeline, _) = self.pipeline else {
             unreachable!()
         };
         pass.set_pipeline(pipeline);
@@ -257,10 +257,25 @@ impl<'a> Trace<'a> {
             pass.set_bind_group(layout::group::FRAME as u32, frame, &[]);
             grid.dispatch(pass);
             if let Some(queue) = dispatch {
-                queue.prepare(pass);
-                self.bind(pass);
-                pass.set_bind_group(layout::group::FRAME as u32, frame, &[]);
-                pass.dispatch_workgroups_indirect(&queue.args, 0);
+                let crate::RayPipeline::Compute(main, graphs) = self.pipeline else {
+                    unreachable!()
+                };
+                let waves = if graphs.is_empty() {
+                    1
+                } else {
+                    layout::continuation::GRAPH_WAVES
+                };
+                for _ in 0..waves {
+                    queue.prepare(pass);
+                    self.bind(pass);
+                    pass.set_bind_group(layout::group::FRAME as u32, frame, &[]);
+                    for graph in graphs {
+                        pass.set_pipeline(graph);
+                        pass.dispatch_workgroups_indirect(&queue.args, 0);
+                    }
+                    pass.set_pipeline(main);
+                    pass.dispatch_workgroups_indirect(&queue.args, 0);
+                }
             }
         }
     }

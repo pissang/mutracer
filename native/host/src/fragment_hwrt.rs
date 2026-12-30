@@ -23,15 +23,10 @@ pub(crate) fn requested() -> bool {
 }
 
 impl DummyTarget {
-    pub fn for_adapter(
-        adapter: &wgpu::Adapter,
-        hardware_ray_query: bool,
-        requested: bool,
-    ) -> Option<Self> {
+    pub fn for_adapter(adapter: &wgpu::Adapter, requested: bool) -> Option<Self> {
         // In wgpu 30 writable fragment storage is a downlevel requirement,
         // not a Features bit in DeviceDescriptor. Check imported devices too.
-        (hardware_ray_query
-            && adapter.get_info().backend == wgpu::Backend::Metal
+        (adapter.get_info().backend == wgpu::Backend::Metal
             && requested
             && adapter
                 .get_downlevel_capabilities()
@@ -197,8 +192,8 @@ pub(crate) fn augment_wgsl(
 pub(crate) enum RayPipeline {
     // Only valid on a scene without its own target. Publication resolves the
     // default via the normal target cache if a specialized target is unavailable.
-    InlineSource(Arc<str>),
-    Compute(wgpu::ComputePipeline),
+    InlineSource(Arc<str>, bool),
+    Compute(wgpu::ComputePipeline, Vec<wgpu::ComputePipeline>),
     Fragment(Fragment),
 }
 
@@ -224,16 +219,18 @@ impl RayPipeline {
             ..Default::default()
         };
         if !fragment {
-            return Self::Compute(gpu.device.create_compute_pipeline(
-                &wgpu::ComputePipelineDescriptor {
-                    label: Some(entry),
-                    layout: Some(layout),
-                    module,
-                    entry_point: Some(entry),
-                    compilation_options: options,
-                    cache: gpu.pipeline_cache.as_ref(),
-                },
-            ));
+            return Self::Compute(
+                gpu.device
+                    .create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+                        label: Some(entry),
+                        layout: Some(layout),
+                        module,
+                        entry_point: Some(entry),
+                        compilation_options: options,
+                        cache: gpu.pipeline_cache.as_ref(),
+                    }),
+                Vec::new(),
+            );
         }
         let pipeline = gpu
             .device
@@ -271,21 +268,21 @@ impl RayPipeline {
     }
 
     pub fn into_compute(self) -> wgpu::ComputePipeline {
-        let Self::Compute(pipeline) = self else {
+        let Self::Compute(pipeline, _) = self else {
             unreachable!("compute-only kernel")
         };
         pipeline
     }
 
     pub fn fragment(&self) -> bool {
-        !matches!(self, Self::Compute(_))
+        matches!(self, Self::Fragment(_) | Self::InlineSource(_, true))
     }
 
     pub fn get_bind_group_layout(&self, index: u32) -> wgpu::BindGroupLayout {
         match self {
-            Self::Compute(p) => p.get_bind_group_layout(index),
+            Self::Compute(p, _) => p.get_bind_group_layout(index),
             Self::Fragment(p) => p.pipeline.get_bind_group_layout(index),
-            Self::InlineSource(_) => unreachable!("unpublished target"),
+            Self::InlineSource(..) => unreachable!("unpublished target"),
         }
     }
 
@@ -298,9 +295,9 @@ impl RayPipeline {
         label: &str,
     ) {
         profiling::viewer::record(stage, |writes| match self {
-            Self::InlineSource(_) => unreachable!("unpublished target"),
+            Self::InlineSource(..) => unreachable!("unpublished target"),
             Self::Fragment(p) => p.draw(encoder, groups, grid.extent, label, writes),
-            Self::Compute(p) => {
+            Self::Compute(p, _) => {
                 let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
                     label: Some(label),
                     timestamp_writes: writes,

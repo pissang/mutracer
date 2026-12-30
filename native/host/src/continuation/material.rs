@@ -9,6 +9,19 @@ pub(super) struct Guard {
 }
 
 impl Guard {
+    fn retry_packet(&self) -> Result<Option<scene::TargetPacket>> {
+        if self.pending.load(Ordering::Acquire) == 0 && !self.failed.load(Ordering::Acquire) {
+            return Ok(None);
+        }
+        let packet = self
+            .retry
+            .lock()
+            .map_err(|_| "Material retry lock failed")?
+            .take()
+            .ok_or("Material retry unavailable")?;
+        Ok(Some(packet))
+    }
+
     pub(super) fn new(retry: scene::TargetPacket) -> Self {
         Self {
             retry: std::sync::Mutex::new(Some(retry)),
@@ -47,6 +60,36 @@ fn complete(header: &[u32]) -> bool {
 }
 
 impl Queue {
+    // Guide rays have no saved beauty hit. Compile their entry points from
+    // the existing inline retry source, without compiling inline beauty.
+    pub(crate) fn guide_source(&self) -> Result<Option<String>> {
+        let Some(guard) = &self.guard else {
+            return Ok(None);
+        };
+        let packet = guard
+            .retry
+            .lock()
+            .map_err(|_| "Material retry lock failed")?;
+        Ok(Some(
+            packet
+                .as_ref()
+                .and_then(|p| p.shader.clone())
+                .ok_or("Missing inline frame shader")?,
+        ))
+    }
+
+    pub(crate) fn frame_retry(&self, gpu: &GpuDevice) -> Result<Option<scene::TargetPacket>> {
+        let Some(guard) = &self.guard else {
+            return Ok(None);
+        };
+        // The temporal scheduler has drained the beauty strips. Deliver map
+        // callbacks before allowing any of this frame into temporal history.
+        if guard.pending.load(Ordering::Acquire) != 0 {
+            GpuDevice::wait(&gpu.device)?;
+        }
+        guard.retry_packet()
+    }
+
     pub(crate) fn capture_material(
         &self,
         device: &wgpu::Device,
@@ -99,15 +142,9 @@ impl GpuScene {
         let Some(guard) = target.continuation.as_ref().and_then(|q| q.guard.as_ref()) else {
             return Ok(false);
         };
-        if guard.pending.load(Ordering::Acquire) == 0 && !guard.failed.load(Ordering::Acquire) {
+        let Some(mut packet) = guard.retry_packet()? else {
             return Ok(false);
-        }
-        let mut packet = guard
-            .retry
-            .lock()
-            .map_err(|_| "Material retry lock failed")?
-            .take()
-            .ok_or("Material retry unavailable")?;
+        };
         let compiled = self.target_pipeline(&mut packet, false, None)?;
         *target =
             self.target_with_list(packet, [target.width, target.height], None, false, compiled)?;

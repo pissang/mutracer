@@ -136,6 +136,26 @@ impl SamplePass<'_> {
                         self.trace.queue,
                     );
                 }
+            } else if target.verifying_material() {
+                for (j, frame) in strip_frames.iter().enumerate() {
+                    let timestamp_writes = self.timer.and_then(|(t, pair)| {
+                        t.segment(pair, i == 0 && j == 0, last && j + 1 == count)
+                    });
+                    let mut pass =
+                        commands
+                            .encoder
+                            .begin_compute_pass(&wgpu::ComputePassDescriptor {
+                                label: Some(label),
+                                timestamp_writes,
+                            });
+                    self.trace
+                        .encode(&mut pass, grid, std::slice::from_ref(frame));
+                    drop(pass);
+                    self.trace
+                        .queue
+                        .unwrap()
+                        .capture_material(&commands.scene.gpu.device, &mut commands.encoder);
+                }
             } else {
                 let timestamp_writes = self
                     .timer

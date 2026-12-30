@@ -183,7 +183,7 @@ impl State {
             && request.window.is_none()
         {
             self.continuation
-                .request(&snapshot.gpu, request.size, request.camera.try_into()?)
+                .request(&snapshot, request.size, request.camera.try_into()?)
         } else {
             Default::default()
         };
@@ -353,7 +353,7 @@ impl State {
             ..Default::default()
         };
         let (frame, dependency, dispatch) = self.producer.as_ref().unwrap().produce_snapshot(
-            &snapshot,
+            &mut snapshot,
             &mut self.history,
             metadata,
             geometry,

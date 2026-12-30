@@ -93,6 +93,15 @@ export function requestTracePipelines(cache: WGPUShaderCache, layout: GPUPipelin
   }));
 }
 
+// AOV and depth queries have no saved beauty hit. Only build their inline
+// module on first use. Deferred beauty variants always bake their constants.
+export function traceQueryStage(cache: Pick<WGPUShaderCache, 'createShaderModule'>, source: () => string): GPUProgrammableStage {
+  let module: GPUShaderModule | undefined;
+  return {get module() {
+    return module ??= cache.createShaderModule({label: 'Trace queries', code: source()});
+  }};
+}
+
 /** One compiled shader configuration. Its compilation task owns all of these fields. */
 export interface TraceVariant {
   material?: GPUComputePipeline[];

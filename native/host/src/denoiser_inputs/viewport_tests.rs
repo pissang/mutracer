@@ -58,7 +58,7 @@ fn viewport_depth_of_field_keeps_center_correspondence_and_samples_aperture() {
             gpu.clone(),
         )
         .unwrap();
-        let snapshot = ProducerScene::snapshot(&scene_gpu);
+        let mut snapshot = ProducerScene::snapshot(&scene_gpu);
         let size = [64, 64];
         let settings = settings::RenderSettings::default();
         let mut camera = Camera {
@@ -119,7 +119,7 @@ fn viewport_depth_of_field_keeps_center_correspondence_and_samples_aperture() {
             });
             let (frame, dependency, _) = producer
                 .produce_snapshot(
-                    &snapshot,
+                    &mut snapshot,
                     &mut history,
                     metadata,
                     GeometrySnapshot {
@@ -305,7 +305,7 @@ fn viewport_guides_reproject_coated_surface_and_flat_mirror_receiver() {
                 gpu.clone(),
             )
             .unwrap();
-            let snapshot = ProducerScene::snapshot(&scene_gpu);
+            let mut snapshot = ProducerScene::snapshot(&scene_gpu);
             // Odd dimensions exercise the record-copy path without an aligned binding offset.
             let size = [9, 9];
             let settings = settings::RenderSettings {
@@ -366,7 +366,7 @@ fn viewport_guides_reproject_coated_surface_and_flat_mirror_receiver() {
                     .as_ref()
                     .unwrap()
                     .produce_snapshot(
-                        &snapshot,
+                        &mut snapshot,
                         &mut history,
                         metadata.clone(),
                         frame_geometry,

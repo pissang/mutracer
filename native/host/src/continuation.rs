@@ -1,4 +1,4 @@
-//! Metal HWRT continuation for beauty and temporal targets. AOT confirms eligibility
+//! Path continuation for beauty and temporal targets. AOT confirms eligibility
 //! from the packed volume, sampler and baked shader features.
 use super::*;
 use layout::continuation as wire;
@@ -18,15 +18,31 @@ struct Config {
     budget: usize,
 }
 
-pub(super) fn defer_inline(scene: &Scene) -> bool {
+pub(super) fn has_deferred_materials(scene: &Scene) -> bool {
     scene
         .native_layout
         .as_ref()
         .is_some_and(|l| l.deferred_materials)
-        && Config::read().mode == wire::MATERIAL
+}
+
+pub(super) fn defer_inline(scene: &Scene) -> bool {
+    has_deferred_materials(scene) && Config::read().for_target(true).mode == wire::MATERIAL
 }
 
 impl Config {
+    // Only replace the automatic survey for eligible mixed graphs. AOT still
+    // validates the exact shader, and reserve checks device memory headroom.
+    fn for_target(self, material: bool) -> Self {
+        if material && self.mode == wire::PROBE && self.budget >= wire::GRAPH_MIB {
+            Self {
+                mode: wire::MATERIAL,
+                budget: wire::GRAPH_MIB,
+            }
+        } else {
+            self
+        }
+    }
+
     fn read() -> Self {
         let name = std::env::var_os("MUTRACER_NATIVE_VOLUME_CONTINUATION");
         let budget = std::env::var_os("MUTRACER_NATIVE_CONTINUATION_MIB");
@@ -51,8 +67,6 @@ impl Config {
             Some("surface") => wire::SURFACE,
             Some("compact") => wire::COMPACT,
             Some("count") => wire::COUNT,
-            #[cfg(feature = "experimental-material-queue")]
-            Some("material") => wire::MATERIAL,
             None | Some("auto") => wire::PROBE,
             Some("on" | "fixed") => wire::ON,
             _ => return Err("unknown mode"),
@@ -63,7 +77,6 @@ impl Config {
                 .map_err(|_| "expected a nonnegative integer MiB budget")?,
             None if mode == wire::PROBE => TIERS[TIERS.len() - 1],
             None if name == Some("fixed") => return Err("fixed requires an explicit MiB tier"),
-            None if mode == wire::MATERIAL => wire::GRAPH_MIB,
             None => wire::DEFAULT_MIB,
         };
         if mode != wire::PROBE && mode != wire::BOX && !TIERS.contains(&budget) {
@@ -260,13 +273,11 @@ fn plan(
     size: [u32; 2],
     camera: &[u8; 128],
 ) -> Request {
-    if config.mode == wire::MATERIAL
-        && (scene.gpu.fragment_target.is_none()
-            || options.sample_tiles.is_some()
-            || options.viewport_guides)
-    {
-        return Request::default();
-    }
+    let config = config.for_target(
+        options.sample_tiles.is_none()
+            && !options.viewport_guides
+            && has_deferred_materials(&scene.scene),
+    );
     if config.mode == 0 || !eligible(scene, options, reflected) {
         return Request::default();
     }
@@ -318,7 +329,15 @@ impl Cache {
             return Request::default();
         }
         let limit = config.budget.min(crate::memory_budget::bytes() / MIB);
-        let available = headroom(device);
+        // The existing volume survey needs Metal working-set telemetry. Material
+        // scratch also has a fixed budget and a checked allocation on compute devices.
+        let available = if gpu.info.backend == wgpu::Backend::Metal {
+            headroom(device)
+        } else if config.mode == wire::MATERIAL {
+            crate::memory_budget::bytes()
+        } else {
+            return Request::default();
+        };
         let limits = device.limits();
         let reuse = |mode, bytes: usize| {
             previous
@@ -444,9 +463,18 @@ pub(crate) struct Viewport {
     usage: Option<Usage>,
 }
 impl Viewport {
-    pub(crate) fn request(&self, gpu: &GpuDevice, size: [u32; 2], camera: &[u8; 128]) -> Request {
-        let config = Config::read();
-        if !matches!(config.mode, wire::ON | wire::SURFACE | wire::PROBE) {
+    pub(crate) fn request(
+        &self,
+        snapshot: &crate::denoiser_inputs::ProducerScene,
+        size: [u32; 2],
+        camera: &[u8; 128],
+    ) -> Request {
+        let gpu = &snapshot.gpu;
+        let config = Config::read().for_target(has_deferred_materials(&snapshot.scene));
+        if !matches!(
+            config.mode,
+            wire::ON | wire::SURFACE | wire::PROBE | wire::MATERIAL
+        ) {
             return Request::default();
         }
         self.cache
@@ -475,9 +503,10 @@ impl Viewport {
 }
 
 pub(crate) fn supports_queue(scene: &GpuScene, additional_storage: usize) -> bool {
-    scene.hwrt_shader
-        && scene.hardware.is_some()
-        && scene.gpu.info.backend == wgpu::Backend::Metal
+    (has_deferred_materials(&scene.scene)
+        || (scene.hwrt_shader
+            && scene.hardware.is_some()
+            && scene.gpu.info.backend == wgpu::Backend::Metal))
         && fits(
             &scene.gpu.device.limits(),
             scene.storage_count(false, false) + additional_storage,
@@ -668,7 +697,7 @@ impl Queue {
     }
 }
 fn argument_bytes(fragment: bool, mode: usize) -> usize {
-    if mode == wire::MATERIAL {
+    if fragment && mode == wire::MATERIAL {
         wire::DRAW_ARGS + wire::ARGS
     } else if fragment {
         wire::DRAW_ARGS

@@ -16,13 +16,12 @@ export interface SceneShader {
 export function productionShader(id: number, shader: SceneShader, split = false): Uint8Array {
   const {constants, variantFlags, isEmpty, hardware, opaqueClosest} = shader;
   const features = split ? shader.features : nativeGraphFeatures(shader.features, shader.graphs);
-  // Keep both modules in one cached target payload. NUL cannot occur in WGSL.
   const extra = split ? features.materialHooks?.deferred : undefined;
   return nativeShaderVariant(id, constants, features, extra ? variantFlags | CONTINUATION.MATERIAL : variantFlags,
-    () => (id === RESOURCE.HWRT_SHADER
+    () => id === RESOURCE.HWRT_SHADER
     ? 'enable wgpu_ray_query;\n' + wgpuShaderSource(constants, {...features, samplingEntry: samplingEntry(features.workgroupSize)}, true,
         transparentShadows => nativeIntersections({...features, transparentShadows}, isEmpty, false, false, hardware, opaqueClosest))
-    : wgpuShaderSource(constants, features, true)) + (extra ? '\0' + extra : ''), shader.graphs?.key ?? '');
+    : wgpuShaderSource(constants, features, true), shader.graphs?.key ?? '');
 }
 export function nativeGraphFeatures(features: Parameters<typeof wgpuShaderSource>[1], plan: NativeGraphPlan | undefined, split = false): Parameters<typeof wgpuShaderSource>[1] {
   const caustics=!!features.lightTracing||!!features.photonMapping;

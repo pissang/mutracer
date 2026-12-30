@@ -148,7 +148,7 @@ describe('code structure rules (AGENTS.md)', () => {
     'src/renderer/WGPURayTracePass.ts': 3090,
     'native/host/src/scene.rs': 3282,
     'native/host/src/api/abi.rs': 2922,
-    'native/host/src/lib.rs': 2061,
+    'native/host/src/lib.rs': 2060,
     'src/renderer/WGPURenderingPipeline.ts': 1961,
     'native/src/scene-core.ts': 2009,
     'native/host/src/scene_api/mod.rs': 1778,

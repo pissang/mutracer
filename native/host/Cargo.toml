@@ -48,8 +48,6 @@ naga = { version = "=30.0.1", features = ["spv-out", "hlsl-out"] }
 default = ["gltf"]
 gltf = ["dep:gltf", "dep:image", "dep:meshopt", "dep:base64", "dep:percent-encoding"]
 viewer-support = ["gltf"]
-# Disabled in release builds unless explicitly requested by the diagnostic harness.
-experimental-material-queue = []
 # Opt in to Vulkan interop on macOS for portability-driver validation.
 vulkan-interop = ["wgpu/vulkan-portability"]
 

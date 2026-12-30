@@ -21,7 +21,10 @@ export function nativeShaderVariant(id: number, constants: Record<string, boolea
   if (previous?.signature === signature) {hits++; return previous.bytes;}
   const original = source();
   const wgsl = original.includes('fn mtIndices(') ? specializeMotionIndices(original) : original;
-  const bytes = new TextEncoder().encode(wgsl); generated++;
+  // Both beauty and temporal targets carry the optional material module in the
+  // same cached packet. NUL cannot occur in WGSL.
+  const material = features.materialHooks?.deferred;
+  const bytes = new TextEncoder().encode(material ? wgsl + '\0' + material : wgsl); generated++;
   variants.set(hash, {signature, bytes});
   if (!previous) order.push(hash);
   if (order.length > 32) variants.delete(order.shift()!);

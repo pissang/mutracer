@@ -114,9 +114,8 @@ impl FrameProducer {
             .gpu
             .device
             .push_error_scope(wgpu::ErrorFilter::Validation);
-        if let Some(q) = &scene.continuation {
-            crate::continuation::extend(&mut description, q.mode());
-        }
+        let mode = scene.continuation.as_ref().map_or(0, |q| q.mode());
+        crate::continuation::extend(&mut description, mode);
         let trace = compile_pipeline(
             &scene.gpu,
             &description,
@@ -124,6 +123,7 @@ impl FrameProducer {
             scene.hwrt_shader,
             false,
             false,
+            mode,
         );
         let resolve = if records {
             let shader = scene
@@ -165,7 +165,7 @@ impl FrameProducer {
         }
         let (trace, _) = trace?;
         let viewport = viewport
-            .then(|| super::viewport::Capture::new(&scene.gpu, &trace))
+            .then(|| super::viewport::Capture::new(scene, &trace))
             .transpose()?;
         Ok(Self {
             trace,
@@ -187,7 +187,7 @@ impl FrameProducer {
         trace: &[u8],
     ) -> Result<(Arc<GpuFrame>, ProducerDependency)> {
         self.produce_snapshot(
-            &ProducerScene::snapshot(scene),
+            &mut ProducerScene::snapshot(scene),
             history,
             metadata,
             geometry,
@@ -200,7 +200,7 @@ impl FrameProducer {
     }
     pub fn produce_snapshot(
         &self,
-        scene: &ProducerScene,
+        scene: &mut ProducerScene,
         history: &mut GpuFrameHistory,
         mut metadata: FrameMetadata,
         geometry: GeometrySnapshot,
@@ -443,6 +443,29 @@ impl FrameProducer {
             );
             // Retire strips before lazy initialization of downstream textures.
             aborted = aborted || strips.drain();
+        }
+        if !aborted
+            && let Some(queue) = &scene.continuation
+            && let Some(packet) = queue.frame_retry(gpu)?
+        {
+            // Nothing has been published. Replay this input with the same
+            // jitter and sample index, before the AOV pass and history.prepare.
+            scene.continuation = None;
+            let producer = Self::new_snapshot(
+                scene,
+                packet.shader.ok_or("Missing inline frame shader")?,
+                true,
+            )?;
+            return producer.produce_snapshot(
+                scene,
+                history,
+                metadata,
+                geometry,
+                &packet.camera,
+                &packet.trace,
+                window,
+                aov_samples,
+            );
         }
         let viewport_buffers = if aborted {
             commands.clear();
@@ -735,6 +758,10 @@ impl FrameProducer {
                             Some(TEMPORAL_BEAUTY),
                         );
                         trace.encode(&mut pass, grid, std::slice::from_ref(group));
+                        drop(pass);
+                        if let Some(q) = trace.queue {
+                            q.capture_material(&gpu.device, &mut encoder);
+                        }
                     }
                     Some(encoder.finish())
                 },
@@ -742,7 +769,13 @@ impl FrameProducer {
             ) {
                 return true;
             }
-            if samples > 1 && !commands.is_empty() {
+            // Non-streaming devices must submit before frame_retry waits on the receipt.
+            if !commands.is_empty()
+                && (samples > 1
+                    || trace
+                        .queue
+                        .is_some_and(|q| q.mode() == layout::continuation::MATERIAL))
+            {
                 gpu.queue.submit(std::mem::take(commands));
             }
         }

@@ -240,12 +240,12 @@ export function sceneTargetParameters(bytes: Uint8Array, token: number): Uint8Ar
     // Match WGPURayTracePass: deterministic source-over specializes only scenes
     // with blend coverage. The shared scene retains the stochastic base shader.
     const hasAlpha = u[5] === 1 && Boolean(constants.HAS_ALPHA_BLEND);
-    const frameInputs=(configuration.variants & 16)!==0;
+    const frameInputs = !!(configuration.variants & 16), viewport = !!(configuration.variants & VIEWPORT.CAPTURE_VARIANT);
     const radianceOutputs = u[6] === 1;
     const centerMaterialAov = u[7] === 1;
-    const split = !!(configuration.variants & CONTINUATION.MATERIAL) && !frameInputs && !hasAlpha &&
+    const split = !!(configuration.variants & CONTINUATION.MATERIAL) && (!frameInputs || viewport) && !hasAlpha &&
       !configuration.causticFlags && !raster && !radianceOutputs && !centerMaterialAov &&
-      shaderId === RESOURCE.HWRT_SHADER && !constants.SPECTRAL && !!constants.HAS_VOLUMES &&
+      !constants.SPECTRAL && !!constants.HAS_VOLUMES &&
       volumeShaderMode(constants) === 'analytic' && configuration.sampling.code === samplingPatternCode('sobol');
     let frameFeatures = nativeGraphFeatures({...state.shader.features, hasAlpha,
       shareSpectralPrefix: Boolean(constants.SPECTRAL) && !!(qualityFlags & 2)}, state.shader.graphs, split);
@@ -263,7 +263,7 @@ export function sceneTargetParameters(bytes: Uint8Array, token: number): Uint8Ar
       frameFeatures.workgroupSize=caustics.metadata.workgroupSize;
       frameFeatures.lightTracing=!!(caustics.metadata.flags&2);frameFeatures.photonMapping=!!(caustics.metadata.flags&4);
       frameFeatures.materialHooks=nativeGraphFeatures(frameFeatures,state.shader.graphs).materialHooks;
-      if ((configuration.variants & VIEWPORT.CAPTURE_VARIANT) && !constants.HAS_VOLUMES) {
+      if (viewport && !constants.HAS_VOLUMES) {
         frameFeatures = nativeFrameFeatures(frameFeatures, shaderId === RESOURCE.HWRT_SHADER);
         rt.views.reflectedMetalGuides[0] = VIEWPORT.GUIDE_RULE;
       }
@@ -272,11 +272,11 @@ export function sceneTargetParameters(bytes: Uint8Array, token: number): Uint8Ar
     }
     const volume = split && frameFeatures.materialHooks?.deferred ? CONTINUATION.MATERIAL :
       volumeTarget(configuration.variants, targetConstants, frameFeatures,
-      configuration.bounces, state.shader.singleBox, shaderId === RESOURCE.HWRT_SHADER && (!frameInputs || (!!(configuration.variants & VIEWPORT.CAPTURE_VARIANT) && !constants.HAS_VOLUMES)) && !configuration.causticFlags && !raster && !radianceOutputs && !centerMaterialAov);
+      configuration.bounces, state.shader.singleBox, shaderId === RESOURCE.HWRT_SHADER && (!frameInputs || (viewport && !constants.HAS_VOLUMES)) && !configuration.causticFlags && !raster && !radianceOutputs && !centerMaterialAov);
     const variant=!!volume||!!raster||radianceOutputs||centerMaterialAov||!!caustics||frameFeatures.shareSpectralPrefix!==state.shader.features.shareSpectralPrefix||constants.SAMPLING_PATTERN!==configuration.sampling.code||constants.BEVEL_SAMPLES!==configuration.bevelSamples||hasAlpha!==state.shader.features.hasAlpha;
     const frameShader=()=>nativeShaderVariant(shaderId===RESOURCE.HWRT_SHADER?RESOURCE.HWRT_FRAME_SHADER:RESOURCE.SOFTWARE_FRAME_SHADER,targetConstants,nativeFrameFeatures(frameFeatures,shaderId===RESOURCE.HWRT_SHADER),configuration.variants,()=>
       (shaderId===RESOURCE.HWRT_SHADER?'enable wgpu_ray_query;\n':'')+wgpuShaderSource(targetConstants,nativeFrameFeatures(frameFeatures,shaderId===RESOURCE.HWRT_SHADER),true,
-        shaderId===RESOURCE.HWRT_SHADER ? transparentShadows => nativeIntersections({...frameFeatures, transparentShadows},state.shader.isEmpty,false,false,true,state.shader.opaqueClosest) : undefined,false,(configuration.variants & VIEWPORT.CAPTURE_VARIANT) ? nativeViewportHooks() : nativeFrameInputHooks()),state.shader.graphs?.key??'');
+        shaderId===RESOURCE.HWRT_SHADER ? transparentShadows => nativeIntersections({...frameFeatures, transparentShadows},state.shader.isEmpty,false,false,true,state.shader.opaqueClosest) : undefined,false,viewport ? nativeViewportHooks() : nativeFrameInputHooks()),state.shader.graphs?.key??'');
     const shader = frameInputs ? frameShader() : variant ? productionShader(shaderId, {...state.shader,
       features: frameFeatures,
       constants: targetConstants}, volume === CONTINUATION.MATERIAL) : new Uint8Array(0);

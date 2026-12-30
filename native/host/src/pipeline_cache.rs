@@ -8,6 +8,7 @@ pub(crate) struct PipelineKey {
     pub(crate) source: String,
     material: Option<String>,
     defer_inline: bool,
+    raster: bool,
     pub(crate) entry: String,
     pub(crate) layout: Vec<Vec<wgpu::BindGroupLayoutEntry>>,
     pub(crate) hardware: bool,
@@ -164,6 +165,7 @@ fn compile_caustic(gpu: &GpuDevice, key: &CausticKey, label: &str) -> CausticPip
                 compilation_options: Default::default(),
                 cache: gpu.pipeline_cache.as_ref(),
             }),
+            Vec::new(),
         )
     };
     CausticPipeline { pipeline, layout }
@@ -177,18 +179,33 @@ pub(super) fn compile_pipeline(
     hardware: bool,
     checked: bool,
     scene_only: bool,
+    mode: usize,
 ) -> Result<(CachedPipeline, bool)> {
-    let mut key = PipelineKey::new(scene, source, hardware, checked);
-    key.defer_inline = scene_only && checked && continuation::defer_inline(scene);
+    let mut key = PipelineKey::new(scene, source, hardware, checked).with_continuation(mode)?;
+    key.defer_inline = scene_only && continuation::defer_inline(scene);
     compile_key(gpu, key)
 }
 
 impl PipelineKey {
+    fn with_continuation(mut self, mode: usize) -> Result<Self> {
+        if mode == layout::continuation::MATERIAL {
+            let boundary = self
+                .source
+                .find('\0')
+                .ok_or("Missing deferred material module")?;
+            self.material = Some(self.source.split_off(boundary + 1));
+            self.source.truncate(boundary);
+        }
+        Ok(self)
+    }
+
     fn new(scene: &Scene, source: String, hardware: bool, checked: bool) -> Self {
         Self {
             source,
             material: None,
             defer_inline: false,
+            // Keep stage visibility identical across the scene, queued targets and retries.
+            raster: hardware || continuation::has_deferred_materials(scene),
             entry: if checked {
                 probe::ENTRY.into()
             } else {
@@ -294,7 +311,7 @@ impl GpuScene {
             (Some(source), _) => source,
             // Includes queue retries. Use the same error scopes, worker and
             // device cache as any other target before publishing the result.
-            (None, RayPipeline::InlineSource(source)) => source.to_string(),
+            (None, RayPipeline::InlineSource(source, _)) => source.to_string(),
             (None, _) => return Ok(None),
         };
         let mut target_scene = packet
@@ -328,19 +345,8 @@ impl GpuScene {
                 .push(storage_layout(REFLECTED_RADIANCE_BINDING, false));
         }
         continuation::extend(&mut target_scene, packet.volume);
-        let material = if packet.volume == layout::continuation::MATERIAL {
-            let boundary = source
-                .find('\0')
-                .ok_or("Missing deferred material module")?;
-            let module = source.split_off(boundary + 1);
-            source.truncate(boundary);
-            Some(module)
-        } else {
-            None
-        };
-        let mut key =
-            PipelineKey::new(&target_scene, source, self.hardware.is_some(), self.checked);
-        key.material = material;
+        let key = PipelineKey::new(&target_scene, source, self.hardware.is_some(), self.checked)
+            .with_continuation(packet.volume)?;
         match pending {
             Some(slot) => PendingPipeline::poll(&self.gpu, key, slot).map(Some),
             None => compile_key(&self.gpu, key).map(|(pipeline, _)| Some(pipeline)),
@@ -396,7 +402,7 @@ fn build_pipeline(
     let device = &gpu.device;
     let checked = key.entry == probe::ENTRY;
     let pixel = if checked { "main" } else { &key.entry };
-    let augmented = (key.hardware && gpu.fragment_target.is_some()).then(|| {
+    let augmented = (key.raster && gpu.fragment_target.is_some()).then(|| {
         fragment_hwrt::augment_wgsl(
             shader_source,
             &[pixel, "aovTrace", "aovTraceCenter", "depthQuery"],
@@ -462,8 +468,8 @@ fn build_pipeline(
                     augmented.map_or_else(|| shader_source.into(), |(s, _)| s.into()),
                 ),
             });
-            let mut pipeline = if fragment && key.defer_inline {
-                RayPipeline::InlineSource(Arc::from(shader_source))
+            let mut pipeline = if key.defer_inline {
+                RayPipeline::InlineSource(Arc::from(shader_source), fragment)
             } else {
                 RayPipeline::new(
                     gpu,
@@ -475,15 +481,17 @@ fn build_pipeline(
                 )
             };
             if let Some(extra) = &key.material {
-                let RayPipeline::Fragment(main) = &mut pipeline else {
-                    return Err("Deferred materials require a fragment target".into());
+                let graphs = match &mut pipeline {
+                    RayPipeline::Fragment(main) => &mut main.graphs,
+                    RayPipeline::Compute(_, graphs) => graphs,
+                    RayPipeline::InlineSource(..) => unreachable!(),
                 };
                 let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
                     label: Some("Deferred materials"),
                     source: wgpu::ShaderSource::Wgsl(extra.as_str().into()),
                 });
                 for entry in ["countHits", "orderHits", "graphPass"] {
-                    main.graphs.push(
+                    graphs.push(
                         RayPipeline::new(gpu, &layout, &module, entry, &[], false).into_compute(),
                     );
                 }
