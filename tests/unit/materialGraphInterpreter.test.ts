@@ -150,65 +150,6 @@ describe('material graph interpreter programs', () => {
         expect(buildGraphProgram(flattenGraph(wide), 64).program!.registers).toBeLessThanOrEqual(level + 2);
     });
 
-    it('rechecks every instance when packing a shared fractal mix after parameter edits', () => {
-        const graph = () => new MaterialGraph({nodes: [
-            {id: 'p', category: 'position', type: 'vector3'},
-            ...['short', 'long'].map((id, i) => ({id, category: 'fractal3d', type: 'float' as const, inputs: {
-                position: {type: 'vector3' as const, connection: {node: 'p'}},
-                octaves: {type: 'integer' as const, value: i + 3},
-                amplitude: {type: 'float' as const, value: i ? 0.25 : 0.4}
-            }})),
-            {id: 'blend', category: 'mix', type: 'float', inputs: {
-                bg: {type: 'float', connection: {node: 'short'}}, fg: {type: 'float', connection: {node: 'long'}},
-                mix: {type: 'float', value: 0.4}
-            }}
-        ], terminal: {specularRoughness: {node: 'blend'}, opacity: {node: 'blend'}}});
-        setMaterialGraphPlanner({tier: 'interpreter'});
-        try {
-            const state = new MaterialGraphState();
-            state.interpreterAvailable = true;
-            const a = graph(), b = graph(), materials = [a, b].map(graph => new OpenPBRMaterial({graph, alphaMode: 'blend'}));
-            let size = 0;
-            const counts = () => {
-                state.request(materials);
-                state.install(state.requested, state.revision);
-                const data = state.pack(new Float32Array(materials.length * MATERIAL_FLOAT_COUNT), []);
-                if (!size) size = data.length;
-                expect(data.length).toBe(size);
-                const id = data[field('_padding1')];
-                expect(id).toBeLessThan(0);
-                expect(data[MATERIAL_FLOAT_COUNT + field('_padding1')]).toBe(id);
-                const header = -id * MATERIAL_FLOAT_COUNT + field('color');
-                return Array.from(data.slice(header, header + 2));
-            };
-            expect(counts()).toEqual([3, 3]);
-            const key = state.active.shaderKey;
-            for (const [port, changed, original] of [['lacunarity', 2.5, 2], ['diminish', 0.4, 0.5], ['octaves', 3, 4]] as const) {
-                const type = port === 'octaves' ? 'integer' : 'float';
-                b.setInput('long', port, {type, value: changed});
-                expect(counts()).toEqual([5, 5]);
-                b.setInput('long', port, {type, value: original});
-                expect(counts()).toEqual([3, 3]);
-                expect(state.active.shaderKey).toBe(key);
-            }
-            // A second edge can point to a different position even when
-            // their values happen to agree in the test scene.
-            size = 0;
-            for (const g of [a, b]) {
-                g.setNode({id: 'q', category: 'position', type: 'vector3', inputs: {space: {type: 'string', value: 'object'}}});
-                g.setInput('long', 'position', {type: 'vector3', connection: {node: 'q'}});
-            }
-            // Identical positions share a read, but the two fractals remain independent.
-            expect(counts()).toEqual([5, 5]);
-            b.setInput('q', 'space', {type: 'string', value: 'world'});
-            expect(counts()).toEqual([6, 6]);
-            size = 0;
-            for (const g of [a, b]) g.setInput('long', 'position', {type: 'vector3', connection: {node: 'p'}});
-            for (const g of [a, b]) g.setTerminal({...g.terminal, baseWeight: {node: 'short'}});
-            expect(counts()).toEqual([6, 3]);
-        } finally { setMaterialGraphPlanner(); }
-    });
-
     it('packs programs behind negative topology IDs and keeps one shader key across structure sets', () => {
         const graph = (k: number, unary: string) => new MaterialGraph({nodes: [
             {id: 'uv', category: 'texcoord', type: 'vector2'},

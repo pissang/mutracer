@@ -80,21 +80,18 @@ fn mx_noise(p:vec3f,dim:i32,n:i32,fractal:bool) -> vec4f {
 }
 // Fractal octaves; with one octave and \`fractal\` false it is mx_noise, so the
 // interpreter evaluates both through one mx_noise_channels call site.
-struct MXOctaves { previous:vec4f, total:vec4f, }
-fn mx_noise_octaves(p:vec3f,dim:i32,n:i32,fractal:bool,octaves:i32,lacunarity:f32,diminish:f32) -> MXOctaves {
+fn mx_noise_octaves(p:vec3f,dim:i32,n:i32,fractal:bool,octaves:i32,lacunarity:f32,diminish:f32) -> vec4f {
   var offset:vec3f=vec3f(19.0,73.0,29.0);if(fractal){offset=vec3f(19.0,193.0,17.0);}
   var position:vec3f=p;var shifted:vec3f=p+offset;var amplitude:f32=1.0;var result:vec4f=vec4f(0.0);
-  var previous=vec4f(0.0);
   for(var i:i32=0;i<octaves;i++){
-    previous=result;
     // The fractal's 2- and 4-channel offsets follow the scaled shifted point.
     let s=select(position+offset,shifted,fractal && (n==2 || n==4));
     result+=amplitude*mx_noise_channels(position,s,dim,n,fractal);amplitude*=diminish;position*=lacunarity;shifted*=lacunarity;
   }
-  return MXOctaves(previous,result);
+  return result;
 }
 fn mx_fractal(p:vec3f,n:i32,octaves:i32,lacunarity:f32,diminish:f32) -> vec4f {
-  return mx_noise_octaves(p,3,n,true,octaves,lacunarity,diminish).total;
+  return mx_noise_octaves(p,3,n,true,octaves,lacunarity,diminish);
 }
 fn mx_cell(p:vec3f,dim:i32,channel:i32) -> f32 {
   let base:vec3i=vec3i(floor(p));var h:u32=0u;

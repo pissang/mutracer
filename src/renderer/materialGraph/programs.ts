@@ -4,8 +4,7 @@ import {terminalTypes} from './nodes.js';
 import {generateGraphIR} from './generate.js';
 import type {GraphCompileModel} from './planner.js';
 import {graphMathShaderIR} from './specialize.js';
-import {consecutiveOctaves} from './fractalMix.js';
-import {graphInterpreterHelpers, graphInterpreterShader, graphProgramFamilies, GraphOp, lowerBrowserGeometryOperands, graphTerminalMask, GRAPH_INSTRUCTION_FLOATS, type GraphProgram, type GraphProgramEntry} from './interpreter.js';
+import {graphInterpreterHelpers, graphInterpreterShader, graphProgramFamilies, GraphOp, lowerBrowserGeometryOperands, graphTerminalMask, GRAPH_INSTRUCTION_FLOATS, type GraphProgram} from './interpreter.js';
 import {optimizeEntry, alphaTerminal, shadowTerminal} from './optimize.js';
 import {LANES, packInstruction} from './bytecode.js';
 
@@ -62,27 +61,10 @@ export function graphInterpreterBytes(config: InterpreterConfig, operandLoop = f
 
 export type GraphBinding = [material: number, key: string, base: number];
 
-export function fuseFractalMixes(entry: GraphProgramEntry, chunks: (number[] | Float32Array)[], bases: number[]) {
-    const code = entry.instructions;
-    if (!entry.fractalMixes?.length) return code;
-    const packed: number[] = [];
-    let start = 0;
-    for (const mix of entry.fractalMixes) {
-        if (!consecutiveOctaves(mix, chunks, bases)) continue;
-        for (let i = start; i < mix.at; i++) packed.push(code[i]);
-        packed.push(...mix.instruction);
-        start = mix.at + 3 * GRAPH_INSTRUCTION_FLOATS;
-    }
-    if (!start) return code;
-    for (let i = start; i < code.length; i++) packed.push(code[i]);
-    return packed;
-}
-
 // The shared surface site consumes ordinary opacity immediately after surface.
 // Shadow-only code follows emission, leaving all three existing offsets intact.
 function packedEntries(program: GraphProgram, chunks: (number[] | Float32Array)[], bases: number[]) {
-    const entries = [program.surface, program.opacity, program.emission];
-    const logical = entries.map(entry => fuseFractalMixes(entry, chunks, bases));
+    const logical = [program.surface.instructions, program.opacity.instructions, program.emission.instructions];
     const split = program.directOperands && program.opacity.terminals.includes('shadowOpacity') && program.opacity.terminals.includes('opacity');
     const pack = (index: number, terminal: number) => program.directOperands
         ? optimizeEntry(logical[index], chunks, bases, program.registers, terminal) : logical[index];

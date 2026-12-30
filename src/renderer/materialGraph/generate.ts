@@ -1,5 +1,4 @@
 // MaterialX 1.39.4 stdlib semantics; see THIRD_PARTY_NOTICES.md and LICENSES/MaterialX-*.txt.
-import {fractalPair} from './fractalMix.js';
 import {varyingCategory} from './fold.js';
 import {validateGraphIR} from './validate.js';
 import {width} from './types.js';
@@ -29,7 +28,6 @@ export function generateGraphIR(graph: GraphIR, name = 'mx_eval', directional = 
     const foldedWidths: number[] = [];
     const param = (slot: number, type: Type) => `${directional ? `world_parameters_${name}[${slot}]` : `mx_parameter(base, ${slot})`}${width(type) === 4 ? '' : `.${'xyzw'.slice(0, width(type))}`}`;
     const ref = (i: number, output: string) => output === 'out' ? refs[i] : `(${refs[i]}).${(output === 'outcolor' ? 'rgb' : output.slice(3)).replace('r', 'x').replace('g', 'y').replace('b', 'z').replace('a', 'w')}`;
-    let paired = -1;
     for (let i=0; i<graph.nodes.length/5; i++) {
         const at=i*5;
         const node = {category: graphCategories[graph.nodes[at]], type: graphTypes[graph.nodes[at+2]], inputs: {} as Record<string, {type: Type}>};
@@ -70,22 +68,7 @@ export function generateGraphIR(graph: GraphIR, name = 'mx_eval', directional = 
                 if(c.startsWith('cellnoise'))expr=`mx_cell(${p},${dim},-1)`;
                 else if(c.startsWith('worley'))expr=`mx_worley(${p},${dim},${n},${a.jitter},i32(${a.style}))${swizzle(3)}`;
                 else {
-                    let value=c==='fractal3d'?`mx_fractal(${p},${n},i32(${a.octaves}),${a.lacunarity},${a.diminish})`:`mx_noise(${p},${dim},${n},false)`;
-                    if (c === 'fractal3d' && !directional) {
-                        const pair = paired === i ? undefined : fractalPair(graph, i);
-                        if (paired === i) value = `mx_pair${i}.total`;
-                        else if (pair) {
-                            paired = i + 1;
-                            const {octaves, lacunarity, diminish} = pair.high;
-                            const count = param(octaves, 'integer'), lac = param(lacunarity, 'float'), dim = param(diminish, 'float');
-                            // The longer endpoint is always needed. A parameter edit
-                            // can make the first one independent without recompiling.
-                            lines.push(`  let mx_pair${paired}=mx_noise_octaves(${p},3,${n},true,i32(${count}),${lac},${dim});`,
-                                `  var mx_short${i}=mx_pair${paired}.previous;`,
-                                `  if(i32(${a.octaves})!=i32(${count})-1 || ${a.lacunarity}!=${lac} || ${a.diminish}!=${dim}){mx_short${i}=${value};}`);
-                            value = `mx_short${i}`;
-                        }
-                    }
+                    const value=c==='fractal3d'?`mx_fractal(${p},${n},i32(${a.octaves}),${a.lacunarity},${a.diminish})`:`mx_noise(${p},${dim},${n},false)`;
                     expr=`(${value}${swizzle(4)} * ${fit('amplitude')}${c==='fractal3d'?'':` + ${width(node.type)===1?a.pivot:vec(n,a.pivot)}`})`;
                 }
                 break;
