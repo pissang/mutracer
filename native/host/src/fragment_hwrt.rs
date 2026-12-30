@@ -201,7 +201,7 @@ pub(crate) enum RayPipeline {
 
 #[derive(Clone)]
 pub(crate) struct Fragment {
-    pub(super) graphs: Option<wgpu::ComputePipeline>,
+    pub(super) graphs: Vec<wgpu::ComputePipeline>,
     pipeline: wgpu::RenderPipeline,
     target: DummyTarget,
     device: wgpu::Device,
@@ -260,7 +260,7 @@ impl RayPipeline {
                 cache: gpu.pipeline_cache.as_ref(),
             });
         Self::Fragment(Fragment {
-            graphs: None,
+            graphs: Vec::new(),
             pipeline,
             target: gpu.fragment_target.clone().unwrap(),
             device: gpu.device.clone(),
@@ -372,7 +372,7 @@ impl Fragment {
             label,
             begin.filter(|w| w.beginning_of_pass_write_index.is_some()),
         );
-        let waves = if self.graphs.is_some() {
+        let waves = if !self.graphs.is_empty() {
             crate::layout::continuation::GRAPH_WAVES
         } else {
             1
@@ -383,7 +383,7 @@ impl Fragment {
                 crate::layout::continuation::RESUME_WIDTH as u32,
                 dispatch.height,
             ];
-            if let Some(graphs) = &self.graphs {
+            for graphs in &self.graphs {
                 // Only the trace and resume stages issue ray queries. The material
                 // pass consumes the same compact range using the compute grid
                 // appended to the indirect draw arguments by prepareDraw.

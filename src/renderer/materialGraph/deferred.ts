@@ -1,5 +1,5 @@
 import {continuationRecord} from '../wgsl/chunks/continuation.wgsl.js';
-import {CONTINUATION_BINDING, graphCounters, queueHeaderFields, WORKGROUP_SIZE} from '../continuationLayout.js';
+import {CONTINUATION_BINDING, graphBins, graphCounters, queueHeaderFields, WORKGROUP_SIZE} from '../continuationLayout.js';
 import {materialBufferWgsl} from '../materialLayoutSchema.js';
 import {graphCategories, graphTerminals, type GraphIR} from './ir.js';
 
@@ -57,12 +57,21 @@ struct GraphQueue { ${queueHeaderFields}
 @group(3) @binding(${CONTINUATION_BINDING}) var<storage, read_write> graphQ: GraphQueue;
 // Only indices circulate. Current and following waves have at most capacity
 // tickets each, so the two live ranges never overlap. First hits own their slots.
-fn graphIndex(ticket: u32) -> u32 {
-  if (graphQ.first == 0u) { return ticket; }
+fn readGraphIndex(ticket: u32) -> u32 {
   let cap = arrayLength(&graphQ.paths);
   let i = ticket % (cap * 2u);
   if (i < cap) { return graphQ.paths[i].firstIndex; }
   return graphQ.paths[i-cap].secondIndex;
+}
+fn graphIndex(ticket: u32) -> u32 {
+  if (graphQ.first == 0u) { return ticket; }
+  return readGraphIndex(ticket);
+}
+fn writeGraphIndex(ticket: u32, index: u32) {
+  let cap = arrayLength(&graphQ.paths);
+  let i = ticket % (cap * 2u);
+  if (i < cap) { graphQ.paths[i].firstIndex = index; }
+  else { graphQ.paths[i-cap].secondIndex = index; }
 }
 `;
 export const deferredTrace = queue + /* wgsl */ `
@@ -94,9 +103,7 @@ fn saveSurface(si:ptr<function,SurfaceInteraction>, layer:i32) -> bool {
   if (graphLast != 0u) {
     // This invocation has finished reading its previous hit and result.
     index = graphLast - 1u;
-    let i = ticket % (cap * 2u);
-    if (i < cap) { graphQ.paths[i].firstIndex = index; }
-    else { graphQ.paths[i-cap].secondIndex = index; }
+    writeGraphIndex(ticket, index);
     atomicAdd(&graphQ.repeated,1u);
   }
   graphSave = index + 1u;
@@ -198,12 +205,47 @@ ${queue}
 
 ${helpers}
 ${functions}
+fn graphLane(g: vec3u) -> u32 {
+  return select(g.x * ${WORKGROUP_SIZE}u + g.y, g.x + g.y * graphQ.resume, graphQ.resume > 1u);
+}
+// Bins affect locality only. Programs sharing a bin still use their own IDs.
+fn graphBin(index: u32) -> u32 {
+  let id = i32(materialsBuffer[graphQ.paths[index].material]._padding1);
+  if (id < 0) {
+    return (${ids[ids.length - 1]}u + u32(materialsBuffer[-id].normalMapScale.x)) % ${graphBins}u;
+  }
+  return u32(id) % ${graphBins}u;
+}
 @compute @workgroup_size(${WORKGROUP_SIZE},${WORKGROUP_SIZE},1)
-fn graphPass(@builtin(global_invocation_id) globalId:vec3u) {
-  let lane = select(globalId.x * ${WORKGROUP_SIZE}u + globalId.y, globalId.x + globalId.y * graphQ.resume, graphQ.resume > 1u);
-  let ticket = graphQ.first + lane;
+fn countHits(@builtin(global_invocation_id) g: vec3u) {
+  let ticket = graphQ.first + graphLane(g);
   if (ticket >= graphQ.attempted) { return; }
   let index = graphIndex(ticket);
+  let bin = graphBin(index);
+  let rank = atomicAdd(&graphQ.bins[bin], 1u);
+  // Color is unused until graphPass. Both integers fit exactly in f32.
+  graphQ.paths[index].color = vec3f(f32(rank), f32(bin), 0.);
+}
+// The opposite half of the index ring is free until tracing resumes.
+// Only graphPass consumes the permutation. Resume keeps the original order.
+fn sortedTicket(lane: u32) -> u32 {
+  return graphQ.first + arrayLength(&graphQ.paths) + lane;
+}
+@compute @workgroup_size(${WORKGROUP_SIZE},${WORKGROUP_SIZE},1)
+fn orderHits(@builtin(global_invocation_id) g: vec3u) {
+  let ticket = graphQ.first + graphLane(g);
+  if (ticket >= graphQ.attempted) { return; }
+  let index = graphIndex(ticket);
+  let pair = vec2u(graphQ.paths[index].color.xy);
+  var offset = pair.x;
+  for (var i = 0u; i < pair.y; i++) { offset += atomicLoad(&graphQ.bins[i]); }
+  writeGraphIndex(sortedTicket(offset), index);
+}
+@compute @workgroup_size(${WORKGROUP_SIZE},${WORKGROUP_SIZE},1)
+fn graphPass(@builtin(global_invocation_id) g: vec3u) {
+  let lane = graphLane(g);
+  if (graphQ.first + lane >= graphQ.attempted) { return; }
+  let index = readGraphIndex(sortedTicket(lane));
   let h = &graphQ.paths[index];
   let id = i32(materialsBuffer[(*h).material]._padding1);
   let base = i32(materialsBuffer[(*h).material]._padding2)+2;

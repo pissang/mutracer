@@ -16,15 +16,18 @@ export const queueHeaderFields = /* wgsl */ `
 export const CONTINUATION_HEADER_BYTES = 32;
 export const CONTINUATION_BYTES = 128;
 // Deferred material hits retain the path and thirteen more 16-byte blocks.
-export const graphHeader = CONTINUATION_HEADER_BYTES + 16;
+export const graphReceiptBytes = CONTINUATION_HEADER_BYTES + 16;
+export const graphBins = 32;
+export const graphHeader = graphReceiptBytes + graphBins * Uint32Array.BYTES_PER_ELEMENT;
 export const graphCounters = `first: u32, repeated: atomic<u32>, fast: atomic<u32>,
-      misses: atomic<u32>, lights: atomic<u32>, mismatch: atomic<u32>,`;
+      misses: atomic<u32>, lights: atomic<u32>, mismatch: atomic<u32>,
+      bins: array<atomic<u32>, ${graphBins}>,`;
 export const graphStride = CONTINUATION_BYTES + 13 * 16;
 export const materialWaves = 24;
 export const graphMiB = 128;
-export const graphCapacity = Math.floor((graphMiB * 1024 * 1024 - graphHeader) / graphStride);
-export const graphBytes = graphHeader + graphCapacity * graphStride;
 export const argsBytes = 3 * Uint32Array.BYTES_PER_ELEMENT;
+export const graphCapacity = Math.floor((graphMiB * 1024 * 1024 - graphHeader - argsBytes) / graphStride);
+export const graphBytes = graphHeader + graphCapacity * graphStride;
 export const defaultMiB = 64;
 const budget = defaultMiB * 1024 * 1024;
 export const continuationCapacity = Math.floor((budget - CONTINUATION_HEADER_BYTES - argsBytes) / CONTINUATION_BYTES);
@@ -38,7 +41,8 @@ export function continuationDispatch(edge: number, includeDraw = false, graph = 
   const lanes = edge * edge;
   const computeOffset = drawArgsBytes / Uint32Array.BYTES_PER_ELEMENT;
   // Tickets are cumulative. A path can enqueue at most once per wave.
-  const range = graph ? `q.first = q.attempted;
+  const range = graph ? `for (var i = 0u; i < ${graphBins}u; i++) { atomicStore(&q.bins[i], 0u); }
+      q.first = q.attempted;
       // An overflow leaves holes in the ticket stream. Stop this sample before reading them.
       q.attempted = select(q.first, atomicLoad(&q.count), atomicLoad(&q.other) == 0u);
       let valid = q.attempted - q.first;` : `q.attempted = atomicLoad(&q.count);

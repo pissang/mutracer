@@ -1111,10 +1111,9 @@ class WGPURayTracePass {
       const {clock} = deviceCompileProfile(device), timing = clock.start(shaderCompilationNow());
       const request = requestTracePipelines(this._shaderCache, layout, {module, constants: pipelineConstants},
         variant.diagnostics, startedAt);
-      const graphRequest = deferred ? this._shaderCache.createComputePipelineAsync({
-        label: 'Deferred graphs', layout, compute: {entryPoint: 'graphPass',
-          module: this._shaderCache.createShaderModule({label: 'Deferred graphs', code: deferred})}
-      }) : undefined;
+      const graphModule = deferred && this._shaderCache.createShaderModule({label: 'Deferred graphs', code: deferred});
+      const graphRequest = graphModule ? Promise.all(['countHits', 'orderHits', 'graphPass'].map(entryPoint =>
+        this._shaderCache.createComputePipelineAsync({label: 'Deferred graphs', layout, compute: {entryPoint, module: graphModule}}))) : undefined;
       const scope = device.popErrorScope().catch(() => null);
       let pipeline: GPUComputePipeline;
       try {

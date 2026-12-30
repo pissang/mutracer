@@ -82,15 +82,15 @@ function bindTrace(pass: GPUComputePassEncoder, pipeline: GPUComputePipeline, gr
 
 export function dispatchTrace(pass: GPUComputePassEncoder, pipeline: GPUComputePipeline,
   groups: GPUBindGroup[], width: number, height: number, edge: number,
-  queue?: ReturnType<typeof createContinuation>, owner?: object, material?: GPUComputePipeline) {
+  queue?: ReturnType<typeof createContinuation>, owner?: object, material?: readonly GPUComputePipeline[]) {
   queue?.reset(pass);
   bindTrace(pass, pipeline, groups);
   if (owner) researchTransport()?.capture(owner);
   pass.dispatchWorkgroups(Math.ceil(width / edge), Math.ceil(height / edge), 1);
   if (queue) for (let i = 0; i < (material ? materialWaves : 1); i++) {
     queue.prepare(pass);
-    if (material) {
-      bindTrace(pass, material, groups);
+    if (material) for (const graph of material) {
+      bindTrace(pass, graph, groups);
       pass.dispatchWorkgroupsIndirect(queue.args, 0);
     }
     bindTrace(pass, pipeline, groups);

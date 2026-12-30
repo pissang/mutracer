@@ -470,9 +470,11 @@ fn build_pipeline(
                     label: Some("Deferred materials"),
                     source: wgpu::ShaderSource::Wgsl(extra.as_str().into()),
                 });
-                main.graphs = Some(
-                    RayPipeline::new(gpu, &layout, &module, "graphPass", &[], false).into_compute(),
-                );
+                for entry in ["countHits", "orderHits", "graphPass"] {
+                    main.graphs.push(
+                        RayPipeline::new(gpu, &layout, &module, entry, &[], false).into_compute(),
+                    );
+                }
             }
             Ok(CachedPipeline {
                 aov_pipelines: aov::pipeline_cache(&key.source),

@@ -95,7 +95,7 @@ export function requestTracePipelines(cache: WGPUShaderCache, layout: GPUPipelin
 
 /** One compiled shader configuration. Its compilation task owns all of these fields. */
 export interface TraceVariant {
-  material?: GPUComputePipeline;
+  material?: GPUComputePipeline[];
   guidePipeline?: GPUComputePipeline;
   continuation?: TraceContinuation;
   graphKey: string;

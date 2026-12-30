@@ -4,7 +4,8 @@
   count: atomic<u32>, resume: u32, attempted: u32,
   medium: atomic<u32>, other: atomic<u32>, resumed: atomic<u32>,
       first: u32, repeated: atomic<u32>, fast: atomic<u32>,
-      misses: atomic<u32>, lights: atomic<u32>, mismatch: atomic<u32>, records: array<array<vec4u, 21>>
+      misses: atomic<u32>, lights: atomic<u32>, mismatch: atomic<u32>,
+      bins: array<atomic<u32>, 32>, records: array<array<vec4u, 21>>
     }
     @group(0) @binding(0) var<storage, read_write> q: Header;
     @group(0) @binding(1) var<storage, read_write> args: array<u32>;
@@ -23,6 +24,7 @@
       atomicStore(&q.resumed, 0u);
     }
     @compute @workgroup_size(1) fn prepare() {
+      for (var i = 0u; i < 32u; i++) { atomicStore(&q.bins[i], 0u); }
       q.first = q.attempted;
       // An overflow leaves holes in the ticket stream. Stop this sample before reading them.
       q.attempted = select(q.first, atomicLoad(&q.count), atomicLoad(&q.other) == 0u);
@@ -32,6 +34,7 @@
       args[1] = 1u; args[2] = 1;
     }
     @compute @workgroup_size(1) fn prepareDraw() {
+      for (var i = 0u; i < 32u; i++) { atomicStore(&q.bins[i], 0u); }
       q.first = q.attempted;
       // An overflow leaves holes in the ticket stream. Stop this sample before reading them.
       q.attempted = select(q.first, atomicLoad(&q.count), atomicLoad(&q.other) == 0u);

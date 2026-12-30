@@ -57,7 +57,7 @@ impl Queue {
         };
         let copy = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("Material queue receipt"),
-            size: wire::GRAPH_HEADER as u64,
+            size: wire::GRAPH_RECEIPT as u64,
             usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
             mapped_at_creation: false,
         });

@@ -1,6 +1,6 @@
 import {expect, it, vi} from 'vitest';
 import {makeShaderDataDefinitions} from 'webgpu-utils';
-import {CONTINUATION_BINDING, argsBytes, graphMiB, graphBytes, graphCapacity, graphHeader, graphStride,
+import {CONTINUATION_BINDING, argsBytes, graphMiB, graphBytes, graphCapacity, graphHeader, graphReceiptBytes, graphBins, graphStride,
   continuationDispatch, materialWaves, WORKGROUP_SIZE} from '../../src/renderer/continuationLayout';
 import {deferredTrace, deferGraph, supportsDeferredResults} from '../../src/renderer/materialGraph/deferred';
 import {emptyGraphIR, graphCategories, graphTerminals} from '../../src/renderer/materialGraph/ir';
@@ -13,10 +13,12 @@ it('matches the hit buffer to both indirect dispatch layouts', () => {
     const {structs, storages} = makeShaderDataDefinitions(deferredTrace);
     expect(storages.graphQ.binding).toBe(CONTINUATION_BINDING);
     expect(structs.GraphQueue.fields.paths.offset).toBe(graphHeader);
+    expect(structs.GraphQueue.fields.bins.offset).toBe(graphReceiptBytes);
+    expect(graphHeader - graphReceiptBytes).toBe(graphBins * Uint32Array.BYTES_PER_ELEMENT);
     expect(structs.GraphHit.size).toBe(graphStride);
     expect(graphBytes).toBe(graphHeader + graphCapacity * graphStride);
     expect(graphBytes + argsBytes).toBeLessThanOrEqual(graphMiB * 1024 * 1024);
-    expect(graphBytes + graphStride).toBeGreaterThan(graphMiB * 1024 * 1024);
+    expect(graphBytes + argsBytes + graphStride).toBeGreaterThan(graphMiB * 1024 * 1024);
     const {firstIndex, secondIndex, shading, extra} = structs.GraphHit.fields;
     expect(firstIndex.offset).toBe(shading.offset + 12);
     expect(secondIndex.offset).toBe(extra.offset + 12);
@@ -50,7 +52,7 @@ it('only coalesces normal outputs that refer to exactly the same edge', () => {
 it('uses the same compact range for each material evaluation and its resume', () => {
   const calls: string[] = [];
   const trace = {label: 'trace'} as GPUComputePipeline;
-  const material = {label: 'material'} as GPUComputePipeline;
+  const material = ['count', 'order', 'evaluate'].map(label => ({label} as GPUComputePipeline));
   const queue = {
     reset: () => calls.push('reset'), prepare: () => calls.push('prepare'), args: {}
   } as unknown as NonNullable<Parameters<typeof dispatchTrace>[6]>;
@@ -64,7 +66,7 @@ it('uses the same compact range for each material evaluation and its resume', ()
   } as unknown as GPUComputePassEncoder;
   dispatchTrace(pass, trace, [], 16, 16, WORKGROUP_SIZE, queue, undefined, material);
   expect(calls).toEqual(['reset', 'trace', 'direct',
-    ...Array.from({length: materialWaves}, () => ['prepare', 'material', 'trace']).flat()]);
+    ...Array.from({length: materialWaves}, () => ['prepare', 'count', 'order', 'evaluate', 'trace']).flat()]);
 });
 
 it('rejects truncated, pending or unsupported material receipts before publication', () => {
@@ -104,7 +106,7 @@ it('waits for submission and rejects unverified samples when the header cannot b
     const encoder = {copyBufferToBuffer: vi.fn()} as unknown as GPUCommandEncoder;
     const queue = {} as GPUBuffer;
     const submitted = captureMaterialQueue(device, encoder, queue, false);
-    expect(encoder.copyBufferToBuffer).toHaveBeenCalledWith(queue, 0, copy, 0, graphHeader);
+    expect(encoder.copyBufferToBuffer).toHaveBeenCalledWith(queue, 0, copy, 0, graphReceiptBytes);
     expect(copy.mapAsync).not.toHaveBeenCalled();
     const receipt = submitted();
     expect(receipt.valid).toBeUndefined();
