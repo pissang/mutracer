@@ -1,4 +1,5 @@
 mod dispatch;
+mod pipelines;
 mod scatter;
 use super::*;
 use crate::pipeline_cache::{CausticPipeline, caustic_pipeline as pipeline};
@@ -188,8 +189,7 @@ fn buffer_group(
 }
 fn emitter(
     gpu: &GpuDevice,
-    source: &str,
-    layouts: &[wgpu::BindGroupLayout],
+    CausticPipeline { pipeline, layout }: CausticPipeline,
     distribution: &wgpu::Texture,
     storage: Option<&wgpu::Buffer>,
     photon_texture: Option<&wgpu::Texture>,
@@ -198,76 +198,6 @@ fn emitter(
     probe: Option<&probe::Probe>,
 ) -> Emission {
     let device = &gpu.device;
-    let mut layout_entries = vec![
-        wgpu::BindGroupLayoutEntry {
-            binding: 0,
-            visibility: wgpu::ShaderStages::COMPUTE,
-            ty: wgpu::BindingType::Buffer {
-                ty: wgpu::BufferBindingType::Uniform,
-                has_dynamic_offset: false,
-                min_binding_size: None,
-            },
-            count: None,
-        },
-        if photon_texture.is_some() {
-            wgpu::BindGroupLayoutEntry {
-                binding: 1,
-                visibility: wgpu::ShaderStages::COMPUTE,
-                ty: wgpu::BindingType::StorageTexture {
-                    access: wgpu::StorageTextureAccess::WriteOnly,
-                    format: wgpu::TextureFormat::Rgba32Uint,
-                    view_dimension: wgpu::TextureViewDimension::D2,
-                },
-                count: None,
-            }
-        } else {
-            storage_layout(1, false)
-        },
-        wgpu::BindGroupLayoutEntry {
-            binding: 2,
-            visibility: wgpu::ShaderStages::COMPUTE,
-            ty: wgpu::BindingType::Texture {
-                sample_type: wgpu::TextureSampleType::Float { filterable: false },
-                view_dimension: wgpu::TextureViewDimension::D2,
-                multisampled: false,
-            },
-            count: None,
-        },
-    ];
-    if photon_texture.is_some() {
-        layout_entries.push(wgpu::BindGroupLayoutEntry {
-            binding: 3,
-            visibility: wgpu::ShaderStages::COMPUTE,
-            ty: wgpu::BindingType::StorageTexture {
-                access: wgpu::StorageTextureAccess::WriteOnly,
-                format: wgpu::TextureFormat::R32Uint,
-                view_dimension: wgpu::TextureViewDimension::D2,
-            },
-            count: None,
-        });
-    }
-    if probe.is_some() {
-        layout_entries.extend(probe::layout_entries());
-        if gpu.fragment_target.is_some() {
-            for entry in &mut layout_entries {
-                entry.visibility |= wgpu::ShaderStages::FRAGMENT;
-            }
-        }
-    }
-    let CausticPipeline { pipeline, layout } = pipeline(
-        gpu,
-        source,
-        if probe.is_some() && storage.is_some() && gpu.fragment_target.is_some() {
-            LIGHT_RECORDS
-        } else if probe.is_some() {
-            probe::ENTRY
-        } else {
-            "main"
-        },
-        &[&layouts[0], &layouts[1], &layouts[2]],
-        Some(&layout_entries),
-        "Caustic emission",
-    );
     let layout = layout.expect("explicit caustic emission layout");
     let uniform = buffer(device, 112, true);
     let photon_view = photon_texture.map(|t| t.create_view(&Default::default()));
@@ -434,7 +364,10 @@ impl State {
                     .max(1);
             }
         };
-        let photons = if m.flags & 4 != 0 {
+        let compiled = std::thread::scope(|scope| {
+            pipelines::compile(scope, gpu, &m, layouts, probe.is_some(), pixels)
+        })?;
+        let photons = if let Some(compiled) = compiled.photons {
             let n = count(m.photon_map_photons);
             let buckets = (n.saturating_mul(2).max(256).next_power_of_two()).min(262144);
             let grid = buffer(device, u64::from(buckets + buckets / 256) * 32, false);
@@ -458,58 +391,13 @@ impl State {
                 true,
                 wgpu::TextureFormat::R32Uint,
             );
-            let entries = [
-                wgpu::BindGroupLayoutEntry {
-                    binding: 0,
-                    visibility: wgpu::ShaderStages::COMPUTE,
-                    ty: wgpu::BindingType::Texture {
-                        sample_type: wgpu::TextureSampleType::Uint,
-                        view_dimension: wgpu::TextureViewDimension::D2,
-                        multisampled: false,
-                    },
-                    count: None,
-                },
-                storage_layout(1, false),
-                wgpu::BindGroupLayoutEntry {
-                    binding: 2,
-                    visibility: wgpu::ShaderStages::COMPUTE,
-                    ty: wgpu::BindingType::Buffer {
-                        ty: wgpu::BufferBindingType::Uniform,
-                        has_dynamic_offset: false,
-                        min_binding_size: None,
-                    },
-                    count: None,
-                },
-                wgpu::BindGroupLayoutEntry {
-                    binding: 4,
-                    visibility: wgpu::ShaderStages::COMPUTE,
-                    ty: wgpu::BindingType::StorageTexture {
-                        access: wgpu::StorageTextureAccess::WriteOnly,
-                        format: wgpu::TextureFormat::R32Uint,
-                        view_dimension: wgpu::TextureViewDimension::D2,
-                    },
-                    count: None,
-                },
-            ];
-            let compiled: Vec<_> = ["count", "scanBlocks", "scanSums", "scatter"]
-                .into_iter()
-                .map(|entry| {
-                    pipeline(
-                        gpu,
-                        &m.grid_shader,
-                        entry,
-                        &[],
-                        Some(&entries),
-                        "Photon grid",
-                    )
-                })
-                .collect();
+            let grid_passes = compiled.grid;
             // Identical layout descriptors are interchangeable across the passes.
-            let layout = compiled[0]
+            let layout = grid_passes[0]
                 .layout
                 .clone()
                 .expect("explicit photon grid layout");
-            let pipelines = compiled
+            let pipelines = grid_passes
                 .into_iter()
                 .map(|c| c.pipeline.into_compute())
                 .collect();
@@ -542,8 +430,7 @@ impl State {
             Some(Photons {
                 emit: emitter(
                     gpu,
-                    &m.photon_shader,
-                    layouts,
+                    compiled.emit,
                     &distribution,
                     None,
                     Some(&data),
@@ -652,68 +539,61 @@ impl State {
             entries: &emission_entries,
         });
         let accumulation_bytes = u64::from(pixels) * 16;
-        let pt_color = (m.flags & 2 != 0).then(|| buffer(device, accumulation_bytes, false));
-        let light = if let Some(pt) = &pt_color {
-            let splats = buffer(device, u64::from(pixels) * 12, false);
+        let (pt_color, light) = if let Some(compiled) = compiled.light {
+            let pt = buffer(device, accumulation_bytes, false);
+            let splats = compiled.splats;
             let accumulation = buffer(device, accumulation_bytes, false);
-            let resolve = pipeline(
-                gpu,
-                &m.accumulate_shader,
-                "main",
-                &[],
-                None,
-                "Caustic resolve",
-            )
-            .pipeline
-            .into_compute();
+            let resolve = compiled.resolve;
             let resolve_group = buffer_group(
                 device,
                 &resolve.get_bind_group_layout(0),
                 &[&splats, &accumulation],
             );
-            let compose = pipeline(gpu, &m.compose_shader, "main", &[], None, "Caustic compose")
-                .pipeline
-                .into_compute();
+            let compose = compiled.compose;
             let compose_group = buffer_group(
                 device,
                 &compose.get_bind_group_layout(0),
                 &[
-                    pt,
+                    &pt,
                     &accumulation,
                     &target_buffers[&layout::resource::NORMAL],
                     &target_buffers[&layout::resource::COLOR],
                 ],
             );
-            let count = m.light_photons.min(4_194_240);
-            let scatter = Scatter::new(gpu, &m, &splats, count, probe.is_some())?;
-            Some(Light {
-                emit: emitter(
-                    gpu,
-                    &m.light_shader,
-                    layouts,
-                    &distribution,
-                    Some(scatter.as_ref().map_or(&splats, |s| &s.records)),
-                    None,
-                    None,
-                    count,
-                    probe,
-                ),
-                scatter,
-                splats,
-                accumulation,
-                resolve,
-                resolve_group,
-                compose,
-                compose_group,
-            })
+            let count = compiled.count;
+            let scatter = compiled.scatter;
+            (
+                Some(pt),
+                Some(Light {
+                    emit: emitter(
+                        gpu,
+                        compiled.emit,
+                        &distribution,
+                        Some(scatter.as_ref().map_or(&splats, |s| &s.records)),
+                        None,
+                        None,
+                        count,
+                        probe,
+                    ),
+                    scatter,
+                    splats,
+                    accumulation,
+                    resolve,
+                    resolve_group,
+                    compose,
+                    compose_group,
+                }),
+            )
         } else {
-            None
+            (None, None)
         };
         Ok(Self {
             material_graphs: m.material_graphs.clone(),
             textures: texture_group,
             emission_textures,
-            emission_workgroup_size: m.emission_workgroup_size,
+            // Only the checked entry reads the photon offset from the frame.
+            // Splitting plain compute would replay the first chunk each time.
+            emission_workgroup_size: probe.and(m.emission_workgroup_size),
             pt_color,
             light,
             photons,

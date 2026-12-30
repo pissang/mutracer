@@ -17,7 +17,7 @@ pub(crate) struct CachedPipeline {
     pub(crate) layouts: Vec<wgpu::BindGroupLayout>,
     pub(crate) pipeline: RayPipeline,
 }
-// A caustic target compiles up to eight kernels; keep a few scene variants.
+// A caustic target compiles up to nine kernels; keep a few scene variants.
 const MAX_CAUSTIC_PIPELINES: usize = 32;
 /// Compiled caustic kernels outlive their target. Animation rebuilds the target
 /// for every camera or sample-sequence change; the kernels depend only on the
@@ -36,39 +36,98 @@ pub(crate) struct CausticPipeline {
     pub(crate) layout: Option<wgpu::BindGroupLayout>,
 }
 pub(crate) type CausticCache = Arc<Mutex<HashMap<CausticKey, CausticPipeline>>>;
+pub(crate) enum CausticBuild<'scope> {
+    Ready(CausticPipeline),
+    Compiling(std::thread::ScopedJoinHandle<'scope, CausticPipeline>),
+}
+
+impl CausticBuild<'_> {
+    pub(crate) fn finish(self) -> CausticPipeline {
+        match self {
+            Self::Ready(p) => p,
+            Self::Compiling(job) => job.join().unwrap(),
+        }
+    }
+}
+
 /// `parents` precede the pass's own group `own`; without `own` the pipeline
 /// derives its layout from the shader.
 pub(crate) fn caustic_pipeline(
     gpu: &GpuDevice,
     source: &str,
     entry: &'static str,
-    parents: &[&wgpu::BindGroupLayout],
-    own: Option<&[wgpu::BindGroupLayoutEntry]>,
+    parents: &[wgpu::BindGroupLayout],
+    own: Option<Vec<wgpu::BindGroupLayoutEntry>>,
     label: &str,
 ) -> CausticPipeline {
-    let key = CausticKey {
-        source: source.to_owned(),
-        entry,
-        parents: parents.iter().map(|layout| (*layout).clone()).collect(),
-        own: own.map(<[_]>::to_vec),
-    };
-    let mut cache = gpu.caustic_pipelines.lock().unwrap();
-    if let Some(cached) = cache.get(&key) {
-        return cached.clone();
+    let key = CausticKey::new(source, entry, parents, own);
+    key.cached(gpu).unwrap_or_else(|| key.compile(gpu, label))
+}
+
+pub(crate) fn queue_caustic<'scope>(
+    scope: &'scope std::thread::Scope<'scope, '_>,
+    gpu: &'scope GpuDevice,
+    source: &str,
+    entry: &'static str,
+    parents: &[wgpu::BindGroupLayout],
+    own: Option<Vec<wgpu::BindGroupLayoutEntry>>,
+    label: &'static str,
+) -> CausticBuild<'scope> {
+    let key = CausticKey::new(source, entry, parents, own);
+    // Camera updates normally hit every key. Only start workers for misses.
+    if let Some(cached) = key.cached(gpu) {
+        return CausticBuild::Ready(cached);
     }
+    CausticBuild::Compiling(scope.spawn(move || key.compile(gpu, label)))
+}
+
+impl CausticKey {
+    fn new(
+        source: &str,
+        entry: &'static str,
+        parents: &[wgpu::BindGroupLayout],
+        own: Option<Vec<wgpu::BindGroupLayoutEntry>>,
+    ) -> Self {
+        Self {
+            source: source.to_owned(),
+            entry,
+            parents: parents.to_vec(),
+            own,
+        }
+    }
+
+    fn cached(&self, gpu: &GpuDevice) -> Option<CausticPipeline> {
+        gpu.caustic_pipelines.lock().unwrap().get(self).cloned()
+    }
+
+    fn compile(self, gpu: &GpuDevice, label: &str) -> CausticPipeline {
+        // Compile outside the device cache lock. Concurrent misses for the
+        // same key must agree on the pipeline and its inferred layout.
+        let compiled = compile_caustic(gpu, &self, label);
+        let mut cache = gpu.caustic_pipelines.lock().unwrap();
+        if let Some(existing) = cache.get(&self) {
+            return existing.clone();
+        }
+        if cache.len() >= MAX_CAUSTIC_PIPELINES {
+            cache.clear();
+        }
+        cache.insert(self, compiled.clone());
+        compiled
+    }
+}
+
+fn compile_caustic(gpu: &GpuDevice, key: &CausticKey, label: &str) -> CausticPipeline {
+    let entry = key.entry;
+    let source = key.source.as_str();
     let device = &gpu.device;
-    let layout = own.map(|entries| {
+    let layout = key.own.as_deref().map(|entries| {
         device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some(label),
             entries,
         })
     });
     let full = layout.as_ref().map(|own| {
-        let groups: Vec<_> = parents
-            .iter()
-            .map(|l| Some(*l))
-            .chain([Some(own)])
-            .collect();
+        let groups: Vec<_> = key.parents.iter().map(Some).chain([Some(own)]).collect();
         device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some(label),
             bind_group_layouts: &groups,
@@ -105,12 +164,7 @@ pub(crate) fn caustic_pipeline(
             }),
         )
     };
-    let cached = CausticPipeline { pipeline, layout };
-    if cache.len() >= MAX_CAUSTIC_PIPELINES {
-        cache.clear();
-    }
-    cache.insert(key, cached.clone());
-    cached
+    CausticPipeline { pipeline, layout }
 }
 
 /// Returns the pipeline and whether the device cache already held it.
