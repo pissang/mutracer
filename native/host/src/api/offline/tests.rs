@@ -558,15 +558,24 @@ fn metal_hangs_replay_once_without_changing_temporal_output() {
 #[test]
 #[ignore = "requires a real Metal GPU"]
 fn repeated_metal_hangs_fail_without_publishing() {
+    // A verified sampling replay rearms the shared allowance once.
+    // The next AOV failure may recover. A failed AOV replay must not.
+    for first in ["sampling", "sample upload"] {
+        let (engine, render) = execution_fixture();
+        let hook = &engine.inner.gpu.completion_test;
+        hook.lock().unwrap().hangs = [first, "surface AOV"].into();
+        assert_eq!(render.converge(ConvergeOptions::new(2)).unwrap().samples, 2);
+        assert!(hook.lock().unwrap().hangs.is_empty());
+    }
     for stages in [
-        ["surface AOV"; 2],
-        ["sampling"; 2],
-        ["sampling", "surface AOV"],
-        ["sample upload", "surface AOV"],
+        &["surface AOV"; 2][..],
+        &["sampling"; 2],
+        &["sampling", "surface AOV", "surface AOV"],
+        &["sample upload", "surface AOV", "surface AOV"],
     ] {
         let (engine, render) = execution_fixture();
         let hook = &engine.inner.gpu.completion_test;
-        hook.lock().unwrap().hangs = stages.into();
+        hook.lock().unwrap().hangs = stages.iter().copied().collect();
         let error = render.converge(ConvergeOptions::new(2)).unwrap_err();
         assert_eq!(error.status, Status::ContextFailed);
         assert!(error.message.contains("controlled Metal hang"));

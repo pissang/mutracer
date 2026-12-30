@@ -1,4 +1,4 @@
-//! Device-scoped caches of compiled compute pipelines.
+//! Device-scoped caches of compiled pipelines.
 use super::*;
 
 // Device-local keys compare the full source/layout as well as hashing them, so
@@ -15,7 +15,7 @@ pub(crate) struct CachedPipeline {
     pub(crate) aov_pipelines: aov::PipelineCache,
     pub(crate) _shader: wgpu::ShaderModule,
     pub(crate) layouts: Vec<wgpu::BindGroupLayout>,
-    pub(crate) pipeline: wgpu::ComputePipeline,
+    pub(crate) pipeline: RayPipeline,
 }
 // A caustic target compiles up to eight kernels; keep a few scene variants.
 const MAX_CAUSTIC_PIPELINES: usize = 32;
@@ -31,7 +31,7 @@ pub(crate) struct CausticKey {
 }
 #[derive(Clone)]
 pub(crate) struct CausticPipeline {
-    pub(crate) pipeline: wgpu::ComputePipeline,
+    pub(crate) pipeline: RayPipeline,
     /// The pipeline's last bind group, when it has an explicit layout.
     pub(crate) layout: Option<wgpu::BindGroupLayout>,
 }
@@ -75,18 +75,36 @@ pub(crate) fn caustic_pipeline(
             ..Default::default()
         })
     });
+    // Only the checked emitter traces rays. Scan, scatter and composition
+    // keep their native workgroup layouts and compute pipelines.
+    let fragment =
+        gpu.fragment_target.is_some() && matches!(entry, probe::ENTRY | caustics::LIGHT_RECORDS);
+    let pixel = if entry == probe::ENTRY { "main" } else { entry };
+    let source = if fragment {
+        fragment_hwrt::augment_wgsl(source, &[pixel], fragment_hwrt::Launch::Photons)
+            .0
+            .into()
+    } else {
+        source.into()
+    };
     let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
         label: Some("Shared caustic WGSL"),
-        source: wgpu::ShaderSource::Wgsl(source.into()),
+        source: wgpu::ShaderSource::Wgsl(source),
     });
-    let pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
-        label: Some(label),
-        layout: full.as_ref(),
-        module: &module,
-        entry_point: Some(entry),
-        compilation_options: Default::default(),
-        cache: gpu.pipeline_cache.as_ref(),
-    });
+    let pipeline = if fragment {
+        RayPipeline::new(gpu, full.as_ref().unwrap(), &module, pixel, &[], true)
+    } else {
+        RayPipeline::Compute(
+            device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+                label: Some(label),
+                layout: full.as_ref(),
+                module: &module,
+                entry_point: Some(entry),
+                compilation_options: Default::default(),
+                cache: gpu.pipeline_cache.as_ref(),
+            }),
+        )
+    };
     let cached = CausticPipeline { pipeline, layout };
     if cache.len() >= MAX_CAUSTIC_PIPELINES {
         cache.clear();
@@ -128,6 +146,32 @@ impl PipelineKey {
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         Some(cached)
     }
+}
+
+/// Maps each workgroup to consecutive entries of the compact pixel list,
+/// leaving the image-sized dispatch and the per-pixel target test unchanged.
+fn compact_dispatch_shader(source: &str, workgroup: u32) -> Result<String> {
+    let anchor = "  let coord = globalId.xy * vec2u(scaleOffset.xy) + vec2u(scaleOffset.zw);";
+    let entry = source
+        .find(anchor)
+        .filter(|_| source.matches(anchor).count() == 1)
+        .and_then(|at| source[..at].rfind("\n@compute"));
+    let Some(entry) = entry else {
+        return Err("Shared shader changed; update compact dispatch anchors".into());
+    };
+    let lanes = workgroup * workgroup;
+    let lookup = format!(
+        "  let mtGroups = (u32(outputSize.x) + {workgroup}u - 1u) / {workgroup}u;\n  let mtEntry = ((globalId.y / {workgroup}u) * mtGroups + globalId.x / {workgroup}u) * {lanes}u + (globalId.y % {workgroup}u) * {workgroup}u + globalId.x % {workgroup}u;\n  if (mtEntry >= mtPixelList[0]) {{ return; }}\n  let mtPixel = mtPixelList[1u + mtEntry];\n  let coord = vec2u(mtPixel & 65535u, mtPixel >> 16u);"
+    );
+    let declaration = format!(
+        "\n@group({}) @binding({PIXEL_LIST_BINDING}) var<storage, read> mtPixelList: array<u32>;\n",
+        layout::group::OUTPUT
+    );
+    let mut patched = String::with_capacity(source.len() + 512);
+    patched.push_str(&source[..entry]);
+    patched.push_str(&declaration);
+    patched.push_str(&source[entry..]);
+    Ok(patched.replace(anchor, &lookup))
 }
 
 // At most one outstanding specialization per target. A completed build only
@@ -274,6 +318,18 @@ fn build_pipeline(
     shader_source: &str,
 ) -> Result<CachedPipeline> {
     let device = &gpu.device;
+    let checked = key.entry == probe::ENTRY;
+    let pixel = if checked { "main" } else { &key.entry };
+    let augmented = (key.hardware && gpu.fragment_target.is_some()).then(|| {
+        fragment_hwrt::augment_wgsl(
+            shader_source,
+            &[pixel, "aovTrace", "aovTraceCenter", "depthQuery"],
+            fragment_hwrt::Launch::Raster { checked },
+        )
+    });
+    let fragment = augmented
+        .as_ref()
+        .is_some_and(|(_, entries)| entries.iter().any(|name| name == pixel));
     let layouts: Vec<_> = key
         .layout
         .iter()
@@ -305,6 +361,11 @@ fn build_pipeline(
             if index == layout::group::OUTPUT && key.entry == probe::ENTRY {
                 entries.extend(probe::layout_entries());
             }
+            if fragment {
+                for entry in &mut entries {
+                    entry.visibility |= wgpu::ShaderStages::FRAGMENT;
+                }
+            }
             device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
                 label: Some("MuTracer capture layout"),
                 entries: &entries,
@@ -321,16 +382,18 @@ fn build_pipeline(
         || {
             let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
                 label: Some("MuTracer path tracer"),
-                source: wgpu::ShaderSource::Wgsl(shader_source.into()),
+                source: wgpu::ShaderSource::Wgsl(
+                    augmented.map_or_else(|| shader_source.into(), |(s, _)| s.into()),
+                ),
             });
-            let pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
-                label: Some("MuTracer native path tracer"),
-                layout: Some(&layout),
-                module: &shader,
-                entry_point: Some(&key.entry),
-                compilation_options: Default::default(),
-                cache: gpu.pipeline_cache.as_ref(),
-            });
+            let pipeline = RayPipeline::new(
+                gpu,
+                &layout,
+                &shader,
+                if fragment { pixel } else { &key.entry },
+                &[],
+                fragment,
+            );
             Ok(CachedPipeline {
                 aov_pipelines: aov::pipeline_cache(&key.source),
                 pipeline,

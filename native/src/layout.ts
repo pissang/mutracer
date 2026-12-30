@@ -433,6 +433,8 @@ export const CONTINUATION = {
   "BINDING": 15,
   "BYTES": 67108768,
   "ARGS": 12,
+  "DRAW_ARGS": 16,
+  "RESUME_WIDTH": 1024,
   "STRIDE": 128,
   "HEADER": 32,
   "DEFAULT_MIB": 64,

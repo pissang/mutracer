@@ -56,6 +56,8 @@ impl Wake {
 pub(crate) struct Batch {
     pub(crate) sampling_done: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
     sampling: Vec<usize>,
+    #[cfg(target_os = "macos")]
+    fragment_sampling: bool,
     #[cfg(all(test, target_os = "macos"))]
     injected_hangs: Vec<usize>,
     #[cfg(target_os = "macos")]
@@ -75,34 +77,6 @@ impl Batch {
             let compute = compute.as_ref()?;
             Some((compute.label.as_deref(), compute.timing(buffer)))
         })
-    }
-
-    pub(crate) fn sampling_gpu_ms(&self) -> Option<f64> {
-        #[cfg(target_os = "macos")]
-        {
-            use objc2_metal::{MTLCommandBuffer, MTLCommandBufferStatus};
-            self.sampling_started?;
-            // A replayable sampling copy is not a second timed trace.
-            let traces = self.sampling.iter().filter_map(|&i| {
-                let (buffer, compute) = &self.buffers[i];
-                compute.as_ref().map(|_| buffer)
-            });
-            let mut ms = 0.;
-            for cb in traces {
-                let start = cb.GPUStartTime();
-                let end = cb.GPUEndTime();
-                if cb.status() != MTLCommandBufferStatus::Completed || !(start > 0. && end > start)
-                {
-                    return None;
-                }
-                ms += (end - start) * 1000.;
-            }
-            (ms > 0.).then_some(ms)
-        }
-        #[cfg(not(target_os = "macos"))]
-        {
-            None
-        }
     }
 }
 // SAFETY: the retained Metal objects are never encoded or committed through
@@ -124,6 +98,13 @@ impl Recording {
         #[cfg(target_os = "macos")]
         RECORDINGS.with_borrow_mut(|stack| stack.push(Batch::default()));
         Self(std::marker::PhantomData)
+    }
+    pub(crate) fn sampling(_fragment: bool) -> Self {
+        Self::resume(Batch {
+            #[cfg(target_os = "macos")]
+            fragment_sampling: _fragment,
+            ..Batch::default()
+        })
     }
     // Append the next queue submission to the original flight. The deadline,
     // checkpoint, command indices and accumulated GPU time cover the whole sample.
@@ -332,6 +313,10 @@ pub(crate) fn request_device(
     Ok(pollster::block_on(adapter.request_device(descriptor))?)
 }
 
+pub(crate) fn command_status() -> bool {
+    std::env::var_os("MUTRACER_NATIVE_COMMAND_STATUS").as_deref() == Some(std::ffi::OsStr::new("1"))
+}
+
 impl Batch {
     #[cfg(test)]
     fn inject_hang(&mut self, hook: &mut TestState, stage: &str) {
@@ -488,8 +473,7 @@ impl Batch {
             use objc2_metal::{MTLCommandBuffer, MTLCommandBufferStatus};
             let mut complete = true;
             let mut failures = Vec::new();
-            let diagnostic = std::env::var_os("MUTRACER_NATIVE_COMMAND_STATUS").as_deref()
-                == Some(std::ffi::OsStr::new("1"));
+            let diagnostic = command_status();
             if diagnostic && self.buffers.is_empty() {
                 eprintln!(
                     "NATIVE_COMMAND_STATUS {}",
@@ -518,6 +502,7 @@ impl Batch {
                             "error": error, "compute": compute.is_some(),
                             "stage": compute.as_ref().and_then(|c| c.label.as_deref()),
                             "gpuMs": compute.as_ref().and_then(|_| pacing::gpu_ms(buffer)),
+                            "gpuInterval": compute.as_ref().and_then(|_| pacing::gpu_interval(buffer)),
                             "wallMs": compute.as_ref().and_then(Compute::wall_ms),
                             "label": buffer.label().map(|label| label.to_string()),
                         })

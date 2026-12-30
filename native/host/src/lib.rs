@@ -53,6 +53,8 @@ fn create_scene_buffer_reserved(
 #[macro_use]
 pub mod logging;
 mod aov;
+mod fragment_hwrt;
+use fragment_hwrt::RayPipeline;
 mod aov_scheduled;
 pub mod api;
 mod caustics;
@@ -410,6 +412,7 @@ struct GpuDevice {
     queue: GpuQueue,
     info: wgpu::AdapterInfo,
     hardware_ray_query: bool,
+    fragment_target: Option<fragment_hwrt::DummyTarget>,
     adapter: wgpu::Adapter,
     pipelines: Arc<Mutex<HashMap<PipelineKey, CachedPipeline>>>,
     pipeline_cache: Option<wgpu::PipelineCache>,
@@ -469,6 +472,9 @@ impl GpuDevice {
         queue: &wgpu::Queue,
         gate: Option<Arc<submission::SubmissionGate>>,
     ) -> Self {
+        let hardware_ray_query = device
+            .features()
+            .contains(wgpu::Features::EXPERIMENTAL_RAY_QUERY);
         Self {
             frame_device: denoiser_inputs::DeviceKey::new(),
             probe_triangle: Default::default(),
@@ -481,9 +487,12 @@ impl GpuDevice {
             queue: GpuQueue::new(queue.clone(), gate),
             info: adapter.get_info(),
             adapter: adapter.clone(),
-            hardware_ray_query: device
-                .features()
-                .contains(wgpu::Features::EXPERIMENTAL_RAY_QUERY),
+            fragment_target: fragment_hwrt::DummyTarget::for_adapter(
+                adapter,
+                hardware_ray_query,
+                fragment_hwrt::requested(),
+            ),
+            hardware_ray_query,
             pipelines: Arc::new(Mutex::new(HashMap::new())),
             caustic_pipelines: Default::default(),
             compilation: Default::default(),
@@ -494,6 +503,9 @@ impl GpuDevice {
         Self::with_backend(if use_hwrt { 1 } else { 0 })
     }
     fn with_backend(mode: u32) -> Result<Self> {
+        Self::with_fragment_request(mode, fragment_hwrt::requested())
+    }
+    fn with_fragment_request(mode: u32, fragment: bool) -> Result<Self> {
         let instance =
             wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env());
         let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
@@ -502,7 +514,7 @@ impl GpuDevice {
             compatible_surface: None,
             ..Default::default()
         }))?;
-        Self::for_adapter(&adapter, mode)
+        Self::create(&adapter, mode, fragment)
     }
     fn adapters(instance: &wgpu::Instance) -> Vec<wgpu::Adapter> {
         let mut adapters = pollster::block_on(instance.enumerate_adapters(wgpu::Backends::all()));
@@ -518,6 +530,9 @@ impl GpuDevice {
         adapters
     }
     fn for_adapter(adapter: &wgpu::Adapter, mode: u32) -> Result<Self> {
+        Self::create(adapter, mode, fragment_hwrt::requested())
+    }
+    fn create(adapter: &wgpu::Adapter, mode: u32, fragment: bool) -> Result<Self> {
         let info = adapter.get_info();
         native_log!(
             "Native adapter: {} ({:?}, {:?})",
@@ -528,6 +543,7 @@ impl GpuDevice {
         let supported = adapter.features();
         let hardware_ray_query = supported.contains(wgpu::Features::EXPERIMENTAL_RAY_QUERY);
         let use_hwrt = mode != 0 && hardware_ray_query;
+        let fragment_target = fragment_hwrt::DummyTarget::for_adapter(adapter, use_hwrt, fragment);
         let profile_features = supported & wgpu::Features::TIMESTAMP_QUERY
             | if profiling::gpu_enabled() {
                 supported & wgpu::Features::TIMESTAMP_QUERY_INSIDE_ENCODERS
@@ -614,6 +630,7 @@ impl GpuDevice {
             queue: GpuQueue::new(queue, None),
             info,
             hardware_ray_query,
+            fragment_target,
         })
     }
 }
@@ -627,31 +644,6 @@ pub(crate) static FAIL_GRAPH_PIPELINES: std::sync::atomic::AtomicU32 =
 const REFLECTED_RADIANCE_BINDING: u32 = 14;
 /// Experimental compact pixel list of a per-pixel supplement target.
 const PIXEL_LIST_BINDING: u32 = 17;
-/// Maps each workgroup to consecutive entries of the compact pixel list,
-/// leaving the image-sized dispatch and the per-pixel target test unchanged.
-fn compact_dispatch_shader(source: &str, workgroup: u32) -> Result<String> {
-    let anchor = "  let coord = globalId.xy * vec2u(scaleOffset.xy) + vec2u(scaleOffset.zw);";
-    let entry = source
-        .find(anchor)
-        .filter(|_| source.matches(anchor).count() == 1)
-        .and_then(|at| source[..at].rfind("\n@compute"));
-    let Some(entry) = entry else {
-        return Err("Shared shader changed; update compact dispatch anchors".into());
-    };
-    let lanes = workgroup * workgroup;
-    let lookup = format!(
-        "  let mtGroups = (u32(outputSize.x) + {workgroup}u - 1u) / {workgroup}u;\n  let mtEntry = ((globalId.y / {workgroup}u) * mtGroups + globalId.x / {workgroup}u) * {lanes}u + (globalId.y % {workgroup}u) * {workgroup}u + globalId.x % {workgroup}u;\n  if (mtEntry >= mtPixelList[0]) {{ return; }}\n  let mtPixel = mtPixelList[1u + mtEntry];\n  let coord = vec2u(mtPixel & 65535u, mtPixel >> 16u);"
-    );
-    let declaration = format!(
-        "\n@group({}) @binding({PIXEL_LIST_BINDING}) var<storage, read> mtPixelList: array<u32>;\n",
-        layout::group::OUTPUT
-    );
-    let mut patched = String::with_capacity(source.len() + 512);
-    patched.push_str(&source[..entry]);
-    patched.push_str(&declaration);
-    patched.push_str(&source[entry..]);
-    Ok(patched.replace(anchor, &lookup))
-}
 
 struct Target {
     probe: Option<probe::Probe>,
@@ -670,7 +662,7 @@ struct Target {
     width: u32,
     height: u32,
     buffers: HashMap<usize, wgpu::Buffer>,
-    pipeline: Option<wgpu::ComputePipeline>,
+    pipeline: Option<RayPipeline>,
     /// FRAME and OUTPUT groups.
     groups: [wgpu::BindGroup; 2],
     samples: u32,
@@ -714,7 +706,7 @@ struct GpuScene {
     gpu: GpuDevice,
     scene: Scene,
     buffers: HashMap<usize, wgpu::Buffer>,
-    pipeline: wgpu::ComputePipeline,
+    pipeline: RayPipeline,
     /// Layouts of `pipeline`; render targets bind their frame/output groups with them.
     layouts: Vec<wgpu::BindGroupLayout>,
     /// Whether `pipeline` is the HWRT production shader.
@@ -1085,7 +1077,8 @@ impl GpuScene {
                     gpu.info.backend,
                     [scene.width, scene.height],
                     layout::continuation::EDGE as u32,
-                ),
+                )
+                .with_fragment(pipeline.fragment()),
                 caustic_sequence_offset: 0,
                 caustics: None,
                 aov_shader: depth_shader.clone(),
@@ -1392,7 +1385,8 @@ impl GpuScene {
                 self.gpu.info.backend,
                 size,
                 workgroup_size,
-            ),
+            )
+            .with_fragment(pipeline.as_ref().unwrap_or(&self.pipeline).fragment()),
             caustic_sequence_offset,
             caustics,
             aov_shader,

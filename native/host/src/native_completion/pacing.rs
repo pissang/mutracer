@@ -74,12 +74,17 @@ impl Compute {
 
 #[cfg(target_os = "macos")]
 pub(super) fn gpu_ms(cb: &MetalBuffer) -> Option<f64> {
+    gpu_interval(cb).map(|(start, end)| (end - start) * 1000.)
+}
+
+#[cfg(target_os = "macos")]
+pub(super) fn gpu_interval(cb: &MetalBuffer) -> Option<(f64, f64)> {
     use objc2_metal::{MTLCommandBuffer, MTLCommandBufferStatus};
     if cb.status() != MTLCommandBufferStatus::Completed {
         return None;
     }
     let (start, end) = (cb.GPUStartTime(), cb.GPUEndTime());
-    (start > 0. && end > start).then_some((end - start) * 1000.)
+    (start > 0. && end > start).then_some((start, end))
 }
 
 /// Allow fewer than `limit` outstanding compute buffers, or drain at zero.

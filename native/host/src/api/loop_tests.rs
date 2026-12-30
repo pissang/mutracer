@@ -2174,9 +2174,15 @@ fn sdk_oidn3_sequence_replays_once_and_keeps_tightened_budget() {
         .and_then(|c| crate::context::temporal_query(c, true).ok())
         .map(|(s, _)| s.scene_id)
         .unwrap();
-    let before_hang =
-        gpu.schedule
-            .ray_budget(crate::gpu_schedule::WorkloadKind::Beauty, scene_id, false);
+    let budget = || {
+        let kind = crate::gpu_schedule::WorkloadKind::Beauty;
+        if gpu.fragment_target.is_some() {
+            gpu.schedule.fragment_budget(kind, scene_id, false)
+        } else {
+            gpu.schedule.ray_budget(kind, scene_id, false)
+        }
+    };
+    let before_hang = budget();
     gpu.completion_test
         .lock()
         .unwrap()
@@ -2205,9 +2211,7 @@ fn sdk_oidn3_sequence_replays_once_and_keeps_tightened_budget() {
     }
 
     // Subsequent frame must retain the tightened strip budget on the governor.
-    let after_hang =
-        gpu.schedule
-            .ray_budget(crate::gpu_schedule::WorkloadKind::Beauty, scene_id, false);
+    let after_hang = budget();
     assert!(
         gpu.schedule
             .has_hang(crate::gpu_schedule::WorkloadKind::Beauty, scene_id),
@@ -2222,11 +2226,7 @@ fn sdk_oidn3_sequence_replays_once_and_keeps_tightened_budget() {
     engine.update().unwrap();
     assert_eq!(seq.render_frame(ConvergeOptions::new(1)).unwrap(), 2);
     // Even after a fast healthy frame, the sticky hang cap must hold.
-    assert!(
-        gpu.schedule
-            .ray_budget(crate::gpu_schedule::WorkloadKind::Beauty, scene_id, false)
-            <= after_hang
-    );
+    assert!(budget() <= after_hang);
 
     // Repeated fault must fail cleanly without infinite retry.
     gpu.completion_test

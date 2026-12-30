@@ -1,4 +1,4 @@
-//! AOV compute pipeline creation and display-storage WGSL selection.
+//! AOV pipeline creation and display-storage WGSL selection.
 use super::Pipelines;
 use crate::{GpuDevice, Result};
 
@@ -15,6 +15,7 @@ pub(crate) fn create_pipelines(
     layouts: &[wgpu::BindGroupLayout],
     module: &wgpu::ShaderModule,
     checked: bool,
+    fragment: bool,
     constants: &[(&str, f64)],
 ) -> Result<Pipelines> {
     let device = &gpu.device;
@@ -37,6 +38,11 @@ pub(crate) fn create_pipelines(
     if checked {
         entries.extend(crate::probe::layout_entries());
     }
+    if fragment {
+        for entry in &mut entries {
+            entry.visibility |= wgpu::ShaderStages::FRAGMENT;
+        }
+    }
     let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
         label: Some("AOV output"),
         entries: &entries,
@@ -51,21 +57,14 @@ pub(crate) fn create_pipelines(
         ],
         ..Default::default()
     });
-    let pipeline = |entry| {
-        device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
-            label: Some(entry),
-            layout: Some(&pipeline_layout),
-            module,
-            entry_point: Some(entry),
-            compilation_options: wgpu::PipelineCompilationOptions {
-                constants,
-                ..Default::default()
-            },
-            cache: gpu.pipeline_cache.as_ref(),
-        })
-    };
-    let trace = pipeline(if checked { "mtAov" } else { "aovTrace" });
-    let center = pipeline(if checked {
+    let pipeline =
+        |entry| crate::RayPipeline::new(gpu, &pipeline_layout, module, entry, constants, fragment);
+    let trace = pipeline(if checked && !fragment {
+        "mtAov"
+    } else {
+        "aovTrace"
+    });
+    let center = pipeline(if checked && !fragment {
         "mtAovCenter"
     } else {
         "aovTraceCenter"

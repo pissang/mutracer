@@ -687,3 +687,55 @@ fn metal_first_surface_splits_independent_trace_without_losing_tail_rows() {
         assert_eq!(color[4 * i + 3], 1., "missing color on row {y}");
     }
 }
+
+#[cfg(target_os = "macos")]
+#[test]
+#[ignore = "requires real Metal ray queries"]
+fn metal_fragment_hwrt_matches_compute_pixel_by_pixel() {
+    let _lock = crate::abi_test_lock();
+    let _entry = crate::entry_lock();
+    let compute = GpuDevice::with_fragment_request(1, false).unwrap();
+    let fragment = GpuDevice::with_fragment_request(1, true).unwrap();
+    for [width, height] in [[64, 48], [65, 49], [520, 516], [521, 515]] {
+        let mut input = plane(false, true, false);
+        set(&mut input, layout::header::WIDTH, width);
+        set(&mut input, layout::header::HEIGHT, height);
+        let (mut description, mut assets, _) = scene::prepare_retained(&input, true).unwrap();
+        description.hwrt = Some(
+            hardware::capture_from_resources(
+                &mut assets,
+                description.native_layout.as_ref().unwrap(),
+            )
+            .unwrap(),
+        );
+        let run = |gpu: &GpuDevice, fragment: bool| {
+            let (scene, mut target) = GpuScene::new(
+                description.clone(),
+                &RenderOptions {
+                    flags: 4,
+                    ..Default::default()
+                },
+                &assets,
+                gpu.clone(),
+            )
+            .unwrap();
+            assert_eq!(scene.pipeline.fragment(), fragment);
+            scene.add_samples(&mut target, 1).unwrap();
+            scene.add_samples(&mut target, 3).unwrap();
+            (0..4)
+                .map(|kind| scene.read_target(&target, kind).unwrap())
+                .collect::<Vec<_>>()
+        };
+        let expected = run(&compute, false);
+        let actual = run(&fragment, true);
+        assert!(values(&expected[0]).chunks_exact(4).any(|p| p[0] > 0.));
+        for (kind, (a, b)) in expected.iter().zip(&actual).enumerate() {
+            assert_eq!(a.len(), b.len());
+            let mismatch = a
+                .chunks_exact(16)
+                .zip(b.chunks_exact(16))
+                .position(|(p, q)| p != q);
+            assert_eq!(mismatch, None, "{width}x{height} output {kind}");
+        }
+    }
+}

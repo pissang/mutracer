@@ -222,8 +222,8 @@ fn repeated_convergence_consumes_the_survey_without_changing_the_image() {
         (mode, image.data)
     };
     let (first, reference) = sample();
-    assert_eq!(first, PROBE);
     let (next, pixels) = sample();
+    assert_eq!(first, PROBE);
     assert_ne!(next, PROBE);
     assert!(pixels == reference);
 }

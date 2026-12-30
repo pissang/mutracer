@@ -64,6 +64,11 @@ static void registerForwarders(Class cls, Protocol *protocol) {
     _compute = YES;
     return [_buffer computeCommandEncoderWithDescriptor:descriptor];
 }
+// MuTracer ray-query render passes share compute timing and replay accounting.
+- (id<MTLRenderCommandEncoder>)renderCommandEncoderWithDescriptor:(MTLRenderPassDescriptor *)descriptor {
+    if (_stage) _compute = YES;
+    return [_buffer renderCommandEncoderWithDescriptor:descriptor];
+}
 - (void)commit { _record((__bridge void *)_buffer, _stage.UTF8String, _compute != NO); [_buffer commit]; }
 @end
 

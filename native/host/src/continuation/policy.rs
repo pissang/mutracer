@@ -19,6 +19,7 @@ const _: () = assert!(LANES == u32::BITS as usize);
 
 #[derive(Default, Debug, Clone, Copy)]
 pub(super) struct Survey {
+    pub fragment: bool,
     pub groups: usize,
     pub sampled: usize,
     pub eligible: usize,
@@ -64,9 +65,18 @@ impl Survey {
     // workgroups emptied or how far the paths travelled. Keep the original
     // masks as the cost anchor and reject drift relative to that survey.
     pub fn update(self, words: &[u32], capacity: usize, size: [u32; 2]) -> Option<Self> {
-        let &[queued, 1, attempted, ..] = words else {
+        let &[queued, resume, attempted, ..] = words else {
             return None;
         };
+        if resume
+            != if self.fragment {
+                wire::RESUME_WIDTH as u32
+            } else {
+                1
+            }
+        {
+            return None;
+        }
         let n = attempted as usize;
         let estimate = self.projected();
         if n == 0
@@ -87,6 +97,12 @@ impl Survey {
     // before shrinking. A reduced budget always wins over hysteresis.
     pub fn choose(&self, previous: usize, tiers: &[(usize, usize)]) -> usize {
         if self.eligible == 0 || self.sampled == 0 {
+            return 0;
+        }
+        // A resume writes and reloads 128 bytes per survivor and starts
+        // another render pass. Reject dense tails even when many groups
+        // could empty. Sparse long tails still need to pass the cost test.
+        if self.fragment && self.eligible * 3 >= self.sampled * LANES {
             return 0;
         }
         let estimated = self.attempts.map_or_else(|| self.projected(), |n| n as f64);
@@ -168,6 +184,35 @@ mod tests {
         ] {
             assert!(update(observed, invalid).is_none());
         }
+    }
+
+    #[test]
+    fn fragment_requires_a_sparse_long_tail() {
+        let mut s = Survey {
+            sampled: 1024,
+            groups: 16384,
+            clear: 1024,
+            eligible: 16384,
+            tail: 14000,
+            ..Survey::default()
+        };
+        let tiers = [(64, wire::CAPACITY)];
+        assert_eq!(s.choose(0, &tiers), 64);
+        s.fragment = true;
+        assert_eq!(s.choose(0, &tiers), 0);
+        s.eligible = 4096;
+        s.tail = 3000;
+        assert_eq!(s.choose(0, &tiers), 64);
+        assert!(
+            s.update(
+                &[65536, wire::RESUME_WIDTH as u32, 65536],
+                wire::CAPACITY,
+                [1024, 512]
+            )
+            .is_some()
+        );
+        s.tail = 48;
+        assert_eq!(s.choose(0, &tiers), 0);
     }
 
     #[test]

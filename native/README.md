@@ -279,6 +279,20 @@ Acceleration structures add build time and memory; any speedup depends on the
 scene and hardware. Coplanar or overlapping surfaces can resolve to different
 triangles in the two backends.
 
+On macOS, Metal HWRT uses fragment shaders by default to reduce the risk
+of GPU resets when other apps are using the GPU. Other GPU workloads
+can experience longer waits during heavy renders. Caustic light tracing
+on this path needs an extra 16 bytes per light photon per target.
+To switch back to compute shaders for troubleshooting, set
+`MUTRACER_METAL_FRAGMENT_HWRT=0` before starting the application.
+This setting has no effect on software traversal or other backends.
+
+Both Metal HWRT paths can automatically group long paths to speed up later
+renders of similar views. The first render can take longer, and grouping
+can use an extra 64–512 MiB per target. For one-off images or limited
+GPU memory, set `MUTRACER_NATIVE_VOLUME_CONTINUATION=off` before startup
+to disable automatic grouping.
+
 Metal HWRT can miss intersections even when the GPU reports success. The SDK
 can [retry interrupted work](docs/context.md#jobs) after a detected miss
 or a reported tracing hang. On observed Metal queues, saving completed

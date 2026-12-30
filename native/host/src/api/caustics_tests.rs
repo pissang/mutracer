@@ -14,6 +14,17 @@ fn plane_geometry() -> Geometry {
 #[test]
 #[ignore = "requires a real GPU"]
 fn light_tracing_covers_images_beyond_one_dispatch_row() {
+    check_light_tracing_rows(Backend::Software);
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+#[ignore = "requires real Metal ray queries"]
+fn metal_light_tracing_covers_images_beyond_one_dispatch_row() {
+    check_light_tracing_rows(Backend::Hardware);
+}
+
+fn check_light_tracing_rows(backend: Backend) {
     // 2736×1536 needs 65,664 workgroups, just above the WebGPU per-dimension limit.
     const WIDTH: usize = 2736;
     const HEIGHT: usize = 1536;
@@ -58,10 +69,7 @@ fn light_tracing_covers_images_beyond_one_dispatch_row() {
         .inverse()
         .to_cols_array();
     scene.set_default_camera(Some(camera));
-    let engine = Engine::new(EngineOptions {
-        backend: Backend::Software,
-    })
-    .unwrap();
+    let engine = Engine::new(EngineOptions { backend }).unwrap();
     engine.set_scene_object(&scene).unwrap();
     engine.set_camera(Some(camera)).unwrap();
     engine.update().unwrap();

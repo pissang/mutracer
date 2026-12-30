@@ -137,23 +137,30 @@ impl<'a> FrameStrips<'a> {
             .begin_sweep(self.viewport && scene.hwrt_shader && kind == WorkloadKind::SurfaceAov);
         let mut y = 0;
         loop {
-            let limit = self.pressure.ahead();
+            let limit = self.raster.ahead().min(self.pressure.ahead());
             if self.streaming()
                 && (self.pace(limit) || (limit > self.pressure.ahead() && self.drain()))
             {
                 return true;
             }
-            let budget = gpu.schedule.temporal_budget(
-                kind,
-                scene.scene_id,
-                scene.recovering,
-                self.viewport,
-                &self.pressure,
-            );
+            let budget = if self.raster.fragment {
+                gpu.schedule
+                    .fragment_budget(kind, scene.scene_id, scene.recovering)
+            } else {
+                gpu.schedule.temporal_budget(
+                    kind,
+                    scene.scene_id,
+                    scene.recovering,
+                    self.viewport,
+                    &self.pressure,
+                )
+            };
             let Some((row, grid, rays)) = self.raster.next_strip(&mut y, budget) else {
                 break;
             };
-            if let Some(interval) = self.pressure.yield_interval() {
+            if !self.raster.fragment
+                && let Some(interval) = self.pressure.yield_interval()
+            {
                 std::thread::sleep(interval);
             }
             let Some(command) = encode(&(self.group)(row), grid) else {

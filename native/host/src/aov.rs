@@ -46,8 +46,8 @@ pub(crate) fn pipeline_cache(source: &str) -> PipelineCache {
 pub(crate) static DISPLAY_COMPILE_GATE: std::sync::RwLock<()> = std::sync::RwLock::new(());
 pub(crate) struct Pipelines {
     pub(super) layout: wgpu::BindGroupLayout,
-    pub(super) trace: wgpu::ComputePipeline,
-    pub(super) center: wgpu::ComputePipeline,
+    pub(super) trace: RayPipeline,
+    pub(super) center: RayPipeline,
 }
 /// AOV kinds that compact display storage holds: depth, diffuse and specular reflectance.
 pub(crate) const COMPACT_MASK: u32 = 1 | 8 | 16;
@@ -72,6 +72,7 @@ pub(crate) struct Query {
     pipelines: PipelineCache,
     pub(crate) gpu: GpuDevice,
     shader: wgpu::ShaderModule,
+    fragment: bool,
     pub(super) layouts: Vec<wgpu::BindGroupLayout>,
     pub(super) groups: Vec<wgpu::BindGroup>,
     pub(super) frame_buffers: [wgpu::Buffer; 3],
@@ -86,6 +87,11 @@ impl Query {
             pipelines: target.aov_pipelines.clone(),
             gpu: scene.gpu.clone(),
             shader: target.aov_shader.clone(),
+            fragment: target
+                .pipeline
+                .as_ref()
+                .unwrap_or(&scene.pipeline)
+                .fragment(),
             layouts: (0..3)
                 .map(|i| {
                     target
@@ -146,6 +152,7 @@ impl Query {
     pub(crate) fn pipelines(&self, layout: Layout) -> Result<Option<Arc<Pipelines>>> {
         let mut cached = self.pipelines.lock().unwrap_or_else(|e| e.into_inner());
         let checked = self.probe.is_some();
+        let fragment = self.fragment;
         let tile_offset = f64::from(u8::from(self.gpu.info.backend == wgpu::Backend::Metal));
         if !layout.display {
             let index = usize::from(layout.primary);
@@ -157,6 +164,7 @@ impl Query {
                 &self.layouts,
                 &self.shader,
                 checked,
+                fragment,
                 &[
                     ("DEPTH_QUERY_MODE", 1.),
                     ("AOV_PRIMARY", f64::from(u8::from(layout.primary))),
@@ -199,6 +207,16 @@ impl Query {
                 let result = shader
                     .get_or_init(|| {
                         let source = display_source(&source).map_err(|e| e.to_string())?;
+                        let source = if fragment {
+                            fragment_hwrt::augment_wgsl(
+                                &source,
+                                &["aovTrace", "aovTraceCenter"],
+                                fragment_hwrt::Launch::Raster { checked },
+                            )
+                            .0
+                        } else {
+                            source
+                        };
                         // Error scopes belong to this thread.
                         let validation = gpu.device.push_error_scope(wgpu::ErrorFilter::Validation);
                         let module =
@@ -219,6 +237,7 @@ impl Query {
                             &layouts,
                             &module,
                             checked,
+                            fragment,
                             &[
                                 ("DEPTH_QUERY_MODE", 1.),
                                 ("AOV_DISPLAY", 1.),
@@ -635,8 +654,8 @@ impl Output {
             return None;
         }
         let outputs = self.prepare_single(query, mask);
-        let workgroups = [self.size[0].div_ceil(8), self.size[1].div_ceil(8)];
-        let pass = |pipeline: &wgpu::ComputePipeline| crate::aov_scheduled::ScheduledPass {
+        let grid = sampling_batch::dispatch::Grid::full(self.size, 8);
+        let pass = |pipeline: &RayPipeline| crate::aov_scheduled::ScheduledPass {
             pipeline: pipeline.clone(),
             groups: [
                 query.groups[0].clone(),
@@ -644,7 +663,7 @@ impl Output {
                 query.groups[2].clone(),
                 outputs.clone(),
             ],
-            workgroups,
+            grid,
         };
         Some(crate::aov_scheduled::ScheduledAov {
             center: need_center.then(|| pass(&self.pipelines.center)),

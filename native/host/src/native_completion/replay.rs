@@ -28,7 +28,33 @@ pub(crate) enum VerifyError {
     Fatal(Box<dyn std::error::Error>),
 }
 
+// Prepared samples can enqueue several strips at once. Metal overlaps
+// tiling with rasterization. Count that time only once in the batch sum
+// and the governor's peak strip estimate.
+#[cfg(any(target_os = "macos", test))]
+fn strip_seconds(previous_end: &mut f64, start: f64, end: f64) -> f64 {
+    let seconds = (end - start.max(*previous_end)).max(0.);
+    *previous_end = previous_end.max(end);
+    seconds
+}
+
+#[test]
+fn overlapping_fragment_strips_exclude_duplicates_and_idle_gaps() {
+    let mut end = 0.;
+    assert_eq!(strip_seconds(&mut end, 1., 5.), 4.);
+    assert_eq!(strip_seconds(&mut end, 3., 4.), 0.);
+    assert_eq!(strip_seconds(&mut end, 4., 7.), 2.);
+    assert_eq!(strip_seconds(&mut end, 9., 12.), 3.);
+}
+
 impl Batch {
+    pub(crate) fn sampling_gpu_ms(&self) -> Option<f64> {
+        self.sampling_started?;
+        let mut total = 0.;
+        let valid = self.for_each_compute_ms(true, |_, ms| total += ms);
+        (valid && total > 0.).then_some(total)
+    }
+
     /// Visit each completed compute command buffer's `(label, gpu_ms)`.
     /// Returns `false` if any compute buffer is uncompleted or lacks valid timestamps.
     #[cfg(target_os = "macos")]
@@ -37,13 +63,19 @@ impl Batch {
         sampling_only: bool,
         mut visit: impl FnMut(Option<&str>, f64),
     ) -> bool {
+        let mut previous_end = 0.0_f64;
         let mut inspect = |index: usize| -> bool {
             let (cb, compute) = &self.buffers[index];
             let Some(compute) = compute else { return true };
-            let Some(ms) = super::pacing::gpu_ms(cb) else {
+            let Some((start, end)) = super::pacing::gpu_interval(cb) else {
                 return false;
             };
-            visit(compute.label.as_deref(), ms);
+            let seconds = if self.fragment_sampling {
+                strip_seconds(&mut previous_end, start, end)
+            } else {
+                end - start
+            };
+            visit(compute.label.as_deref(), seconds * 1000.);
             true
         };
         if sampling_only {

@@ -163,12 +163,15 @@ export function suspend(mode: PathContinuation | undefined, viewport: boolean) {
   return viewport ? '  if (suspended) { accumulateGuideMaterial(idx); return; }\n' : '  if (suspended) { return; }\n';
 }
 
-export function coordinates(edge: number, mode: PathContinuation) {
+export function coordinates(edge: number, mode: PathContinuation, native = false) {
   if (probing(mode)) return surveyCoordinates(edge);
   return /* wgsl */ `
   var coord = globalId.xy * vec2u(scaleOffset.xy) + vec2u(scaleOffset.zw);
   if (queue.resume != 0u) {
-    slot = globalId.x * ${edge}u + globalId.y;
+    slot = globalId.x * ${edge}u + globalId.y;${native ? `
+    if (queue.resume > 1u) {
+      slot = globalId.x + globalId.y * queue.resume;
+    }` : ''}
     if (slot >= atomicLoad(&queue.count)) { return; }
     ${mode === 'count' ? 'atomicAdd(&queue.resumed, 1u);' : ''}
     let pixel = queue.paths[slot].pixel;

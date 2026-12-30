@@ -13,6 +13,46 @@ import type {AnalyticLightState} from '../../src/scene/lightState.js';
 import type {WGPUShaderFeatures} from '../../src/renderer/wgpuShaderSource.js';
 import {EMISSION_WORKGROUP_SIZE,samplingEntry} from './sampling-probe.wgsl.js';
 import {decodeCamera} from './camera-core.js';
+import atomic from '../../src/renderer/wgsl/chunks/causticAtomic.wgsl.js';
+
+// A light path terminates at its first camera connection. The compute ABI
+// commits it directly. A fragment writes its own record so helper invocations
+// never enter the floating-point compare/exchange loop.
+const commit = /* wgsl */ `
+fn mtCommitLight(record: vec4u) {
+  let value = bitcast<vec3f>(record.yzw);
+  causticAtomicAdd(record.x, value.x);
+  causticAtomicAdd(record.x + 1u, value.y);
+  causticAtomicAdd(record.x + 2u, value.z);
+}
+`;
+const lightEntry = /* wgsl */ `
+var<private> mtLightRecord: vec4u;
+${commit}
+@compute @workgroup_size(${EMISSION_WORKGROUP_SIZE})
+fn mtLightRecords(@builtin(global_invocation_id) id: vec3u) {
+  if (id.x >= caustic.photonCount) { return; }
+  mtTraceLight(id);
+  let base = id.x * 4u;
+  atomicStore(&splats[base], mtLightRecord.x);
+  atomicStore(&splats[base+1u], mtLightRecord.y);
+  atomicStore(&splats[base+2u], mtLightRecord.z);
+  atomicStore(&splats[base+3u], mtLightRecord.w);
+}
+${samplingEntry(undefined,true)} {
+  mtTraceLight(id);
+  mtCommitLight(mtLightRecord);
+}
+fn mtTraceLight(id: vec3u)`;
+const scatter = /* wgsl */ `
+${atomic}
+${commit}
+@group(0) @binding(2) var<storage,read> mtRecords: array<vec4u>;
+@compute @workgroup_size(${EMISSION_WORKGROUP_SIZE})
+fn mtScatter(@builtin(global_invocation_id) id: vec3u) {
+  if (id.x < arrayLength(&mtRecords)) { mtCommitLight(mtRecords[id.x]); }
+}
+`;
 export function nativeCausticTarget(input:{meshes:Mesh[];bindings:EmissiveMeshBinding[];materials:Material[];lights:AnalyticLightState[];emissive:EmissiveTriangle[];environmentPower:number;lighting:Float32Array;cacheKey:object},
  settings:{causticFlags:number;lightPhotons:number;photonMapPhotons:number;photonMapRadius:number},width:number,height:number,cameraRecord:Uint8Array,cameraUniform:Uint8Array,constants:Record<string,boolean|number>,features:WGPUShaderFeatures,intersections:string,hardware:boolean){
  const isCaster=(material:Material)=>!nativeGraphAffectsCausticCaster(material)&&isCausticSpecular(material);
@@ -33,8 +73,8 @@ export function nativeCausticTarget(input:{meshes:Mesh[];bindings:EmissiveMeshBi
   lightPhotons:settings.lightPhotons||Math.max(1,Math.round(width*height/4)),photonMapPhotons:settings.photonMapPhotons||defaultPhotonMapPhotons(width,height),
   initialRadius:settings.photonMapRadius||Math.max(bounds[3]*.03,1e-4),
   perCasterRadius:settings.photonMapRadius||Math.max(maximumCasterRadius*.03,1e-4),
-  lightShader:flags&2?preamble+causticLightCompute(constants,features.blasLayoutMask,features.hasDisplacement,'lightTracing',intersections,true,false,!!features.compactVertices,!!features.independentTextures,!!features.analyticLightStorage,materialHooks,true,entry):'',
+  lightShader:flags&2?preamble+causticLightCompute(constants,features.blasLayoutMask,features.hasDisplacement,'lightTracing',intersections,true,false,!!features.compactVertices,!!features.independentTextures,!!features.analyticLightStorage,materialHooks,true,hardware?lightEntry:undefined,hardware?'record':'atomic'):'',
   photonShader:flags&4?preamble+causticLightCompute(constants,features.blasLayoutMask,features.hasDisplacement,'photonMapping',intersections,true,false,!!features.compactVertices,!!features.independentTextures,!!features.analyticLightStorage,materialHooks,true,entry):'',
-  composeShader:causticBufferCompositeCompute,gridShader:flags&4?photonGridCompute:'',accumulateShader:causticAccumulateCompute};
+  composeShader:causticBufferCompositeCompute,gridShader:flags&4?photonGridCompute:'',accumulateShader:causticAccumulateCompute+(hardware&&flags&2?scatter:'')};
  return {metadata,uniform,distribution:new Uint8Array(distribution.buffer),lighting:new Uint8Array(lighting.buffer)};
 }

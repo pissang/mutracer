@@ -388,7 +388,8 @@ impl FrameProducer {
         } else {
             vec![0; 52]
         };
-        let raster = Raster::new(gpu.info.backend, size, layout::continuation::EDGE as u32);
+        let raster = Raster::new(gpu.info.backend, size, layout::continuation::EDGE as u32)
+            .with_fragment(self.trace.pipeline.fragment());
         let mut tile_uniforms = Vec::new();
         // Both grids address the same raster. Share immutable uniforms whenever
         // their starting rows coincide, including the full-frame fast path.
@@ -706,7 +707,21 @@ impl FrameProducer {
                             .create_command_encoder(&wgpu::CommandEncoderDescriptor {
                                 label: Some(TEMPORAL_BEAUTY),
                             });
-                    {
+                    if let crate::RayPipeline::Fragment(pipeline) = trace.pipeline {
+                        crate::profiling::viewer::record(
+                            crate::profiling::viewer::Stage::Trace,
+                            |writes| {
+                                pipeline.trace(
+                                    &mut encoder,
+                                    trace.groups(group),
+                                    grid.extent,
+                                    TEMPORAL_BEAUTY,
+                                    writes,
+                                    trace.queue,
+                                );
+                            },
+                        );
+                    } else {
                         let mut pass = crate::profiling::viewer::named_pass(
                             &mut encoder,
                             crate::profiling::viewer::Stage::Trace,

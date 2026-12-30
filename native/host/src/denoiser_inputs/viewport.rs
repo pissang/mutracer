@@ -17,6 +17,7 @@ impl Capture {
             &trace.layouts,
             &trace._shader,
             false,
+            trace.pipeline.fragment(),
             &[
                 ("DEPTH_QUERY_MODE", 1.),
                 ("AOV_PRIMARY", 1.),
@@ -160,21 +161,13 @@ impl Capture {
                                     label: Some(label),
                                 })
                         });
-                        let mut pass = crate::profiling::viewer::named_pass(
+                        pipeline.encode(
                             encoder.as_mut().unwrap_or(&mut resolve),
+                            [scene_groups[0], scene_groups[1], frame_group, &group],
+                            grid,
                             crate::profiling::viewer::Stage::Temporal,
-                            Some(label),
+                            label,
                         );
-                        pass.set_pipeline(pipeline);
-                        for (i, group) in scene_groups
-                            .into_iter()
-                            .chain([frame_group, &group])
-                            .enumerate()
-                        {
-                            pass.set_bind_group(i as u32, group, &[]);
-                        }
-                        grid.dispatch(&mut pass);
-                        drop(pass);
                         encoder.map(wgpu::CommandEncoder::finish)
                     },
                     commands,

@@ -22,3 +22,18 @@
       args[0] = (valid + 63u) / 64u;
       args[1] = 1u; args[2] = 1;
     }
+    @compute @workgroup_size(1) fn prepareDraw() {
+      q.attempted = atomicLoad(&q.count);
+      let capacity = arrayLength(&q.records);
+      let valid = min(q.attempted, capacity);
+      atomicStore(&q.count, valid);
+      q.resume = 1024u;
+      let rows = (valid + q.resume - 1u) / q.resume;
+      let height = (capacity + q.resume - 1u) / q.resume;
+      // The vertex shader needs both heights to clip a single quad. Pack
+      // them in firstVertex, leaving the indirect firstInstance at zero.
+      args[0] = 6u;
+      args[1] = min(1u, valid);
+      args[2] = ((height << 16u) | rows) * 6u;
+      args[3] = 0u;
+    }
