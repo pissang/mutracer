@@ -134,7 +134,7 @@ impl<'a> FrameStrips<'a> {
         let scene = self.scene;
         let gpu = &scene.gpu;
         self.pressure
-            .begin_sweep(self.viewport && scene.hwrt_shader && kind == WorkloadKind::SurfaceAov);
+            .begin_sweep(self.viewport && kind == WorkloadKind::SurfaceAov);
         let mut y = 0;
         loop {
             let limit = self.raster.ahead().min(self.pressure.ahead());

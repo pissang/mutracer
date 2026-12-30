@@ -1,4 +1,4 @@
-//! Group short HWRT dispatches without adding a normal CPU wait. Each
+//! Group short sampling dispatches without adding a normal CPU wait. Each
 //! dispatch reads its own uniform range; uploads are ordered before its buffer.
 //! Callers retire the whole flight before submitting another sample.
 mod direct;
@@ -7,13 +7,20 @@ mod encode;
 use crate::gpu_schedule::{COMPUTE_TARGET_MS, Governor, WorkloadKind};
 use crate::{GpuDevice, GpuScene, Result, Target, layout, native_completion, profiling};
 pub(super) use encode::Commands;
+use std::sync::{
+    Arc, MutexGuard,
+    atomic::{AtomicBool, Ordering},
+};
+
 const DEFAULT_DISPATCHES: u32 = 4;
 
 impl Target {
-    // Caustics use the same device admission and feedback as other HWRT
-    // samples. Their photon grids must still be rebuilt between samples.
+    pub(super) fn batch(&self) -> MutexGuard<'_, State> {
+        self.sampling_batch.lock().unwrap()
+    }
+    // Caustics rebuild their photon grids between samples.
     pub(super) fn batched(&self) -> bool {
-        self.sampling_batch.is_some() && self.caustics.is_none()
+        self.caustics.is_none()
     }
     pub(super) fn workload_kind(&self) -> WorkloadKind {
         if self.caustics.is_some() {
@@ -23,38 +30,46 @@ impl Target {
         }
     }
     pub(super) fn sampling_flight_samples(&self, gpu: &GpuDevice, additional: u32) -> u32 {
-        self.sampling_batch.as_ref().map_or(additional, |state| {
-            additional.min(state.lock().unwrap().flight_limit(gpu, self))
-        })
+        additional.min(self.batch().flight_limit(gpu, self))
     }
     pub(super) fn timer_pairs(&self, additional: u32) -> u32 {
-        if self.batched() {
-            1
-        } else {
-            additional * self.caustics.as_ref().map_or(1, |c| c.pass_count())
-        }
+        self.caustics
+            .as_ref()
+            .map_or(1, |c| additional * c.pass_count())
     }
 }
 
 pub(crate) struct Pending {
     native: native_completion::Batch,
-    done: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    done: Arc<AtomicBool>,
 }
 impl Pending {
-    pub(super) fn new(
-        native: native_completion::Batch,
-        done: std::sync::Arc<std::sync::atomic::AtomicBool>,
-    ) -> Self {
+    pub(super) fn new(native: native_completion::Batch, done: Arc<AtomicBool>) -> Self {
         Self { native, done }
     }
+    pub(super) fn track(
+        gpu: &GpuDevice,
+        native: &native_completion::Batch,
+        slot: &mut Option<Self>,
+    ) -> Arc<AtomicBool> {
+        let done = native.sampling_done.clone().unwrap_or_else(|| {
+            let done = Arc::new(AtomicBool::new(false));
+            let signal = done.clone();
+            gpu.queue
+                .on_submitted_work_done(move || signal.store(true, Ordering::Release));
+            done
+        });
+        *slot = Some(Self::new(native.clone(), done.clone()));
+        done
+    }
     pub(super) fn is_retired(&self) -> bool {
-        self.done.load(std::sync::atomic::Ordering::Acquire) && self.native.is_retired()
+        self.done.load(Ordering::Acquire) && self.native.is_retired()
     }
     pub(super) fn check_deadline(&self) -> Result<()> {
         self.native.check_deadline()
     }
-    pub(super) fn belongs_to(&self, done: &std::sync::Arc<std::sync::atomic::AtomicBool>) -> bool {
-        std::sync::Arc::ptr_eq(&self.done, done)
+    pub(super) fn belongs_to(&self, done: &Arc<AtomicBool>) -> bool {
+        Arc::ptr_eq(&self.done, done)
     }
 }
 
@@ -342,17 +357,15 @@ pub(super) fn completed(
             );
         }
     }
-    if let Some(state) = &target.sampling_batch {
-        let mut state = state.lock().unwrap();
-        if let Some(usage) = state.continuation.take() {
-            usage.finish();
-        }
-        state.observe(
-            samples,
-            gpu_ms,
-            batch.sampling_started.map(|start| start.elapsed()),
-        );
+    let mut state = target.batch();
+    if let Some(usage) = state.continuation.take() {
+        usage.finish();
     }
+    state.observe(
+        samples,
+        gpu_ms,
+        batch.sampling_started.map(|start| start.elapsed()),
+    );
 }
 
 #[cfg(target_os = "macos")]
@@ -588,16 +601,16 @@ pub(super) struct Prepared {
 }
 impl Prepared {
     pub(super) fn matches(&self, gpu: &GpuDevice, target: &Target, start: u32, count: u32) -> bool {
-        self.start == start
-            && self.count == count
-            && target.sampling_batch.as_ref().is_some_and(|state| {
-                let s = state.lock().unwrap();
-                s.limit == self.limit
-                    && s.bindings.is_some()
-                    && s.standby
-                        .as_ref()
-                        .is_some_and(|b| b.sweep == s.sweep(gpu, target))
-            })
+        if self.start != start || self.count != count {
+            return false;
+        }
+        let state = target.batch();
+        state.limit == self.limit
+            && state.bindings.is_some()
+            && state
+                .standby
+                .as_ref()
+                .is_some_and(|b| b.sweep == state.sweep(gpu, target))
     }
     pub(super) fn commit(
         self,
@@ -606,7 +619,7 @@ impl Prepared {
     ) -> (native_completion::Batch, Option<profiling::GpuTimer>) {
         let begun = std::time::Instant::now();
         let completion = native_completion::Recording::sampling(target.raster.fragment);
-        let mut state = target.sampling_batch.as_ref().unwrap().lock().unwrap();
+        let mut state = target.batch();
         let State {
             bindings, standby, ..
         } = &mut *state;
@@ -644,16 +657,11 @@ fn timed_completion(
 
 impl GpuScene {
     pub(super) fn flush_sample_uniform(&self, target: &Target) {
-        if let Some(state) = &target.sampling_batch {
-            let mut state = state.lock().unwrap();
-            if state.mirror_pending && target.samples > 0 {
-                Uploads::mirror(&self.gpu, target);
-                state.mirror_pending = false;
-            }
+        let mut state = target.batch();
+        if state.mirror_pending && target.samples > 0 {
+            Uploads::mirror(&self.gpu, target);
+            state.mirror_pending = false;
         }
-    }
-    pub(super) fn native_sampling_time(&self, target: &Target) -> bool {
-        target.sampling_batch.is_some() && self.gpu.queue.observed.available()
     }
     pub(super) fn prepare_next(
         &self,
@@ -673,7 +681,7 @@ impl GpuScene {
         {
             return None;
         }
-        let mut state = target.sampling_batch.as_ref()?.lock().unwrap();
+        let mut state = target.batch();
         if count > state.flight_limit(&self.gpu, target) {
             return None;
         }
@@ -699,7 +707,7 @@ impl GpuScene {
             .shared
             .as_mut()?
             .fill_idle(&bindings.bytes[.._used]);
-        let timer = if self.native_sampling_time(target) {
+        let timer = if self.gpu.queue.observed.available() {
             None
         } else {
             profiling::GpuTimer::realtime(&self.gpu.device, 1, false)
@@ -739,7 +747,7 @@ impl GpuScene {
     ) -> Result<native_completion::Batch> {
         let started = std::time::Instant::now();
         let end = start + additional;
-        let mut state = target.sampling_batch.as_ref().unwrap().lock().unwrap();
+        let mut state = target.batch();
         state.mirror_pending = false;
         if additional > state.flight_limit(&self.gpu, target) {
             return Err("Sampling flight exceeds the dispatch limit".into());

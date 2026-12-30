@@ -668,7 +668,7 @@ struct Target {
     groups: [wgpu::BindGroup; 2],
     samples: u32,
     frame: runtime::FrameTemplate,
-    sampling_batch: Option<Mutex<sampling_batch::State>>,
+    sampling_batch: Mutex<sampling_batch::State>,
     /// Disabled targets allocate no frame guides or geometry history.
     frame_inputs: Option<Box<denoiser_inputs::GpuFrameHistory>>,
 }
@@ -1094,7 +1094,7 @@ impl GpuScene {
                 ],
                 samples: 0,
                 frame: runtime::FrameTemplate::new(None, options.bounces, options.seed)?,
-                sampling_batch: raster.sampling_batch(use_hwrt, &display_trace),
+                sampling_batch: raster.sampling_batch(&display_trace),
                 frame_inputs: None,
                 reflected_radiance: None,
             })
@@ -1394,7 +1394,7 @@ impl GpuScene {
             pipeline,
             groups: [frame, output],
             samples: 0,
-            sampling_batch: raster.sampling_batch(self.hwrt_shader, &packet.trace),
+            sampling_batch: raster.sampling_batch(&packet.trace),
             frame: packet.frame,
             frame_inputs,
         })
@@ -1464,12 +1464,9 @@ impl GpuScene {
                     ADAPTIVE_SAMPLING as u64,
                     &1i32.to_le_bytes(),
                 );
-                if let Some(batch) = &target.sampling_batch {
-                    batch
-                        .lock()
-                        .unwrap()
-                        .write_trace(ADAPTIVE_SAMPLING, &1i32.to_le_bytes());
-                }
+                target
+                    .batch()
+                    .write_trace(ADAPTIVE_SAMPLING, &1i32.to_le_bytes());
                 target.sample_targets = Some(group);
                 Ok(())
             },
@@ -1943,8 +1940,8 @@ impl GpuScene {
                 self.display_trace[at..at + data.len()].copy_from_slice(data);
                 // All persistent target-uniform changes pass through this upload.
                 // Per-sample metadata is patched separately from Target::frame.
-                if let Some(state) = target.and_then(|t| t.sampling_batch.as_ref()) {
-                    state.lock().unwrap().write_trace(at, data);
+                if let Some(target) = target {
+                    target.batch().write_trace(at, data);
                 }
             }
             if *id < layout::resource::ATLAS {

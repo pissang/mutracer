@@ -20,36 +20,18 @@ impl GpuScene {
     }
 
     fn add_samples_flight(&self, target: &mut Target, additional: u32) -> Result<()> {
-        let mut admission = if target.sampling_batch.is_some() {
-            Some(
-                self.gpu
-                    .schedule
-                    .flight
-                    .lock()
-                    .map_err(|_| "Sampling admission is poisoned")?,
-            )
-        } else {
-            None
-        };
-        if admission
-            .as_ref()
-            .and_then(|slot| slot.as_ref())
-            .is_some_and(|batch| !batch.is_retired())
-        {
-            admission
-                .as_ref()
-                .and_then(|slot| slot.as_ref())
-                .unwrap()
-                .check_deadline()?;
-            // This API already blocks. An asynchronous job on the same device
-            // may own the previous buffer even if its caller has not polled it.
+        let mut admission = self
+            .gpu
+            .schedule
+            .flight
+            .lock()
+            .map_err(|_| "Sampling admission is poisoned")?;
+        if let Some(previous) = admission.as_ref().filter(|batch| !batch.is_retired()) {
+            previous.check_deadline()?;
+            // An asynchronous job may still own the queue before its next poll.
             GpuDevice::wait(&self.gpu.device)?;
             self.gpu.loss.check()?;
-            if admission
-                .as_ref()
-                .and_then(|slot| slot.as_ref())
-                .is_some_and(|batch| !batch.is_retired())
-            {
+            if !previous.is_retired() {
                 return Err("Previous sampling buffer did not retire after GPU wait".into());
             }
         }
@@ -57,23 +39,11 @@ impl GpuScene {
             profiling::GpuTimer::new(&self.gpu.device, target.timer_pairs(additional), false);
         let completion =
             self.dispatch_target(target, target.samples, additional, timer.as_ref())?;
-        let sampling_done = admission
-            .as_ref()
-            .map(|_| std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)));
-        if let Some(slot) = admission.as_mut() {
-            let done = sampling_done.as_ref().unwrap().clone();
-            let signal = done.clone();
-            self.gpu.queue.on_submitted_work_done(move || {
-                signal.store(true, std::sync::atomic::Ordering::Release)
-            });
-            **slot = Some(Pending::new(completion.clone(), done));
-        }
+        let done = Pending::track(&self.gpu, &completion, &mut admission);
         drop(admission);
         GpuDevice::wait(&self.gpu.device)?;
         let result = completion.require_success("blocking render");
-        if let Some(done) = &sampling_done {
-            self.gpu.release_sampling(done);
-        }
+        self.gpu.release_sampling(&done);
         if target.restart_sampling(&self.gpu, &completion, result)? {
             return Ok(());
         }
@@ -103,32 +73,18 @@ impl GpuScene {
     ) -> Result<native_completion::Batch> {
         let trace = dispatch::Trace::target(self, target);
         let started = std::time::Instant::now();
-        let mut state = target.sampling_batch.as_ref().map(|s| s.lock().unwrap());
-        let sweep = state.as_ref().map_or_else(
-            || {
-                target.raster.sweep(
-                    &self.gpu,
-                    target.workload_kind(),
-                    target.scene_id,
-                    target.recovering(),
-                )
-            },
-            |s| s.sweep(&self.gpu, target),
-        );
-        if let Some(s) = state.as_deref_mut() {
-            s.mirror_pending = false;
-        }
+        let mut state = target.batch();
+        let sweep = state.sweep(&self.gpu, target);
+        state.mirror_pending = false;
         let rows = target.sample_strips(sweep).len();
         let emission_plan = PhotonPlan::new(&self.gpu, target);
         let extra = emission_plan.extra;
         let slots = rows + extra as usize;
-        let mut local = None;
-        let (cache, template) = match state.as_deref_mut() {
-            Some(State {
-                bindings, trace, ..
-            }) => (bindings, Some(trace.as_slice())),
-            None => (&mut local, None),
-        };
+        let State {
+            bindings: cache,
+            trace: template,
+            ..
+        } = &mut *state;
         if slots > 1 && cache.as_ref().is_none_or(|b| b.groups.len() < slots) {
             *cache = Some(Bindings::new(self, target, slots as u32, false));
         }
@@ -141,19 +97,9 @@ impl GpuScene {
                 &target.groups[..1]
             } else {
                 let tiles = cache.as_mut().unwrap();
-                if let Some(trace) = template {
-                    let used = tiles.pack(trace, target, sample..sample + 1, sweep);
-                    let used = tiles.append_photons(trace.len(), used, emission_plan);
-                    uploads.write(&tiles.uniform, 0, &tiles.bytes[..used]);
-                } else {
-                    tiles.copy_frame(
-                        &self.gpu,
-                        target,
-                        sweep,
-                        emission_plan,
-                        &mut commands.encoder,
-                    );
-                }
+                let used = tiles.pack(template, target, sample..sample + 1, sweep);
+                let used = tiles.append_photons(template.len(), used, emission_plan);
+                uploads.write(&tiles.uniform, 0, &tiles.bytes[..used]);
                 &tiles.groups[..slots]
             };
             let (frames, offsets) = groups.split_at(rows);
@@ -223,11 +169,12 @@ impl GpuScene {
             let dispatch = commands.finished.into_iter().chain([encoder.finish()]);
             target.submit_sampling(&self.gpu, sample, uploads.commands(dispatch));
         }
-        Ok(if state.is_some() {
-            timed_completion(completion, &self.gpu, end - start, started)
-        } else {
-            completion.finish_sampling(&self.gpu, end - start)
-        })
+        Ok(timed_completion(
+            completion,
+            &self.gpu,
+            end - start,
+            started,
+        ))
     }
 }
 
@@ -298,33 +245,5 @@ impl Bindings {
             used += self.stride;
         }
         used
-    }
-    // Software traversal has no persistent batch template. Copy the live
-    // uniform after its frame upload.
-    fn copy_frame(
-        &self,
-        gpu: &GpuDevice,
-        target: &Target,
-        sweep: dispatch::Sweep,
-        plan: PhotonPlan,
-        encoder: &mut wgpu::CommandEncoder,
-    ) {
-        let original = &target.buffers[&layout::resource::TRACE_UNIFORM];
-        let rows = target
-            .sample_strips(sweep)
-            .map(|(y, _)| (dispatch::STRIP_Y, y));
-        let photons = (1..=plan.extra).map(|i| (dispatch::PHOTON_X, i * plan.step));
-        for (i, (field, start)) in rows.chain(photons).enumerate() {
-            let offset = (i * self.stride) as u64;
-            encoder.copy_buffer_to_buffer(original, 0, &self.uniform, offset, original.size());
-            if start != 0 {
-                gpu.stage_copy(
-                    encoder,
-                    &self.uniform,
-                    offset + field as u64,
-                    &(start as f32).to_le_bytes(),
-                );
-            }
-        }
     }
 }

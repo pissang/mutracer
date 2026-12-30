@@ -268,29 +268,24 @@ fn submit_flight(scene: &GpuScene, t: &Target, job: &mut RenderJob, budget: u32)
     let count = t.sampling_flight_samples(gpu, budget.min(goal - start));
     let end = start + count;
     let terminal = job.following == 0 && end == goal;
-    let mut admission = if t.sampling_batch.is_some() {
-        let slot = match gpu.schedule.flight.try_lock() {
-            Ok(slot) => slot,
-            Err(std::sync::TryLockError::WouldBlock) => return Ok(()),
-            Err(std::sync::TryLockError::Poisoned(_)) => {
-                return Err("Sampling admission is poisoned".into());
-            }
-        };
-        if let Some(batch) = slot.as_ref().filter(|batch| !batch.is_retired()) {
-            batch.check_deadline()?;
-            return Ok(());
+    let mut admission = match gpu.schedule.flight.try_lock() {
+        Ok(slot) => slot,
+        Err(std::sync::TryLockError::WouldBlock) => return Ok(()),
+        Err(std::sync::TryLockError::Poisoned(_)) => {
+            return Err("Sampling admission is poisoned".into());
         }
-        Some(slot)
-    } else {
-        None
     };
+    if let Some(batch) = admission.as_ref().filter(|batch| !batch.is_retired()) {
+        batch.check_deadline()?;
+        return Ok(());
+    }
     let aov = job.aov.as_ref().filter(|_| start == 0);
     let had_aov = aov.is_some();
     let mut remaining = std::collections::VecDeque::new();
     let pace_interactive = job.interactive
         && count == 1
         && aov.is_none()
-        && scene.native_sampling_time(t)
+        && gpu.queue.observed.available()
         && t.probe.is_some();
     let (native, timer) = if pace_interactive {
         (
@@ -314,7 +309,7 @@ fn submit_flight(scene: &GpuScene, t: &Target, job: &mut RenderJob, budget: u32)
     } {
         next.commit(scene, t)
     } else {
-        let timer = if scene.native_sampling_time(t) {
+        let timer = if gpu.queue.observed.available() {
             None
         } else {
             crate::profiling::GpuTimer::realtime(&gpu.device, t.timer_pairs(count), false)
@@ -326,24 +321,7 @@ fn submit_flight(scene: &GpuScene, t: &Target, job: &mut RenderJob, budget: u32)
     };
     // The native callback wakes the owner. Batch::check still verifies every
     // submitted command before publishing samples.
-    let done = if t.sampling_batch.is_some()
-        && let Some(done) = &native.sampling_done
-    {
-        done.clone()
-    } else {
-        let done = Arc::new(AtomicBool::new(false));
-        let signal = done.clone();
-        gpu.queue.on_submitted_work_done(move || {
-            signal.store(true, Ordering::Release);
-        });
-        done
-    };
-    if let Some(slot) = admission.as_mut() {
-        **slot = Some(crate::sampling_batch::Pending::new(
-            native.clone(),
-            done.clone(),
-        ));
-    }
+    let done = sampling_batch::Pending::track(gpu, &native, &mut admission);
     drop(admission);
     job.submitted = job.submitted.max(end.saturating_sub(job.base));
     job.flight = Some(Flight {
@@ -362,11 +340,7 @@ fn submit_flight(scene: &GpuScene, t: &Target, job: &mut RenderJob, budget: u32)
     let left = goal - end;
     let next = if left > 0 {
         left
-    } else if t
-        .sampling_batch
-        .as_ref()
-        .is_some_and(|s| s.lock().unwrap().long_flight())
-    {
+    } else if t.batch().long_flight() {
         0
     } else {
         job.following

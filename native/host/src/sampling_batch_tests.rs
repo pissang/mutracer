@@ -98,7 +98,7 @@ fn adaptive_large_flight_and_partial_tail_preserve_all_accumulations() {
     let expected = read(&target);
     renderer.reset_target(&mut target).unwrap();
     {
-        let mut state = target.sampling_batch.as_ref().unwrap().lock().unwrap();
+        let mut state = target.batch();
         state.adaptive = true;
         state.reset_adaptation();
         for _ in 0..2 {
@@ -116,7 +116,7 @@ fn adaptive_large_flight_and_partial_tail_preserve_all_accumulations() {
 
 #[test]
 #[ignore = "requires a real GPU; run npm run native:ci:gpu"]
-fn batch_uniform_updates_and_slot_reuse_match_unbatched_outputs() {
+fn batch_uniform_updates_and_slot_reuse_match_single_sample_calls() {
     let _test = crate::abi_test_lock();
     let _entry = crate::entry_lock();
     for backend in [0, 1] {
@@ -146,12 +146,6 @@ fn batch_uniform_updates_and_slot_reuse_match_unbatched_outputs() {
         )
         .unwrap();
         renderer.retained = Some(retained);
-        // Exercise the encoder on Software too, independently of its
-        // production eligibility (hardware ray queries only).
-        target.sampling_batch = Some(crate::Mutex::new(State::new(
-            &renderer.display_trace,
-            target.raster.fragment,
-        )));
         let read = |renderer: &GpuScene, target: &Target| {
             (0..3)
                 .map(|kind| renderer.read_target(target, kind).unwrap())
@@ -194,7 +188,6 @@ fn batch_uniform_updates_and_slot_reuse_match_unbatched_outputs() {
         renderer.add_samples(&mut target, 65).unwrap();
         let changed = read(&renderer, &target);
         assert_ne!(changed[0], before[0], "background update was not visible");
-        let cache = target.sampling_batch.take();
         renderer.reset_target(&mut target).unwrap();
         for _ in 0..65 {
             renderer.add_samples(&mut target, 1).unwrap();
@@ -204,15 +197,8 @@ fn batch_uniform_updates_and_slot_reuse_match_unbatched_outputs() {
             changed,
             "backend={backend}: stale trace parameters"
         );
-        target.sampling_batch = cache;
         for limit in [4, 8, 32] {
-            target
-                .sampling_batch
-                .as_ref()
-                .unwrap()
-                .lock()
-                .unwrap()
-                .set_limit(limit);
+            target.batch().set_limit(limit);
             renderer.reset_target(&mut target).unwrap();
             for count in [limit - 1, limit + 1, 65 - 2 * limit] {
                 renderer.add_samples(&mut target, count).unwrap();

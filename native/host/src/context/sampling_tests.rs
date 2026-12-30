@@ -98,13 +98,7 @@ fn metal_sampling_submits_the_next_buffer_only_after_flight_retirement() {
                 .target
                 .as_mut()
                 .unwrap();
-            target
-                .sampling_batch
-                .as_ref()
-                .unwrap()
-                .lock()
-                .unwrap()
-                .set_limit(limit);
+            target.batch().set_limit(limit);
             Ok(())
         })
         .unwrap();

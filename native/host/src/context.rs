@@ -496,13 +496,7 @@ pub(crate) fn denoise_buffers(
     blocking(|| {
         with_registry(|registry| {
             let (state, linked) = with_scene(registry, handle)?;
-            if state
-                .target
-                .as_ref()
-                .is_some_and(|t| t.probe.is_some() || t.sampling_batch.is_some())
-            {
-                idle(state)?;
-            }
+            idle(state)?;
             let (scene, target) = render_parts(state, linked)?;
             let [color, albedo, normal] = [0, 2, 1].map(|kind| target.output(kind).cloned());
             let buffers = [color?, albedo?, normal?];
@@ -531,12 +525,7 @@ pub(crate) fn capture_display_filtered(
     // from an execution failure while preparation publishes on another thread.
     let result = with_registry(|registry| {
         let (state, linked) = with_scene(registry, handle)?;
-        if state
-            .target
-            .as_ref()
-            .is_some_and(|t| t.probe.is_some() || t.sampling_batch.is_some())
-            && job_active(state)
-        {
+        if job_active(state) {
             return Ok(false);
         }
         let (scene, target) = render_parts(state, linked)?;
@@ -1873,13 +1862,11 @@ pub(crate) fn submit_chunk(
         let (context, linked) = with_scene(registry, handle)?;
         idle(context)?;
         let (_, target) = render_parts(context, linked)?;
-        let (additional, following) = if let Some(batch) = &target.sampling_batch {
-            let mut batch = batch.lock().unwrap();
+        let (additional, following) = {
+            let mut batch = target.batch();
             batch.continuous(mode == JobMode::Continuous);
             let count = batch.logical_count(additional);
             (count, following + additional - count)
-        } else {
-            (additional, following)
         };
         let base = target.samples;
         if additional == 0 || additional > 16384 - base {

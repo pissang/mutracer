@@ -374,9 +374,7 @@ impl Target {
         if saved.is_none() {
             self.samples = 0;
         }
-        if let Some(state) = &self.sampling_batch {
-            state.lock().unwrap().reset_accumulation();
-        }
+        self.batch().reset_accumulation();
         Ok(())
     }
 }

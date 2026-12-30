@@ -14,7 +14,7 @@ pub(crate) const FRAGMENT_MIN: u32 = 256 * 1024;
 /// exists for a scene and workload class.
 pub(crate) const FINE_RAYS: u32 = 80 * 1024;
 const VIEWPORT_RAYS: u32 = FINE_RAYS / 2;
-// Keep the conservative classification of cheap hardware guides
+// Keep the conservative classification of cheap guides
 // independent of the duration allowed for heavier compute work.
 const LIGHT_AOV_MS: f64 = 2.;
 const FULL_AOV_PROJECTION_MS: f64 = 5.;
@@ -369,15 +369,15 @@ pub(crate) struct StripPressure {
     contended: bool,
     pending: std::collections::VecDeque<u32>,
     previous_pending: usize,
-    hardware_aov: Option<GuideProbe>,
+    guide_probe: Option<GuideProbe>,
 }
 
 impl StripPressure {
     // Center and material traces can cost very different amounts. Probe
     // each independently without waiting for the previous sweep to drain.
-    pub(crate) fn begin_sweep(&mut self, hardware_guides: bool) {
+    pub(crate) fn begin_sweep(&mut self, guides: bool) {
         self.previous_pending = self.pending.len();
-        self.hardware_aov = hardware_guides.then(GuideProbe::default);
+        self.guide_probe = guides.then(GuideProbe::default);
     }
 
     pub(crate) fn ahead(&self) -> usize {
@@ -396,7 +396,7 @@ impl StripPressure {
         viewport: bool,
     ) -> u32 {
         let rays = profile.effective_rays(recovering);
-        if let Some(probe) = &self.hardware_aov
+        if let Some(probe) = &self.guide_probe
             && let Some(limit) = probe.limit(self.contended)
         {
             return rays.min(limit);
@@ -430,7 +430,7 @@ impl StripPressure {
         let current = self.previous_pending == 0;
         self.previous_pending = self.previous_pending.saturating_sub(1);
         let Some(ms) = timing.gpu_ms else { return };
-        if current && let Some(probe) = &mut self.hardware_aov {
+        if current && let Some(probe) = &mut self.guide_probe {
             probe.observe(rays, ms);
         }
         self.contended |= timing.queued();
@@ -550,7 +550,7 @@ mod tests {
     }
 
     #[test]
-    fn hardware_guide_budget_tracks_actual_probe_size_and_backs_off_in_sweep() {
+    fn guide_budget_tracks_actual_probe_size_and_backs_off_in_sweep() {
         let kind = WorkloadKind::SurfaceAov;
         let mut profile = Profile::cold(kind);
         for _ in 0..6 {
@@ -602,7 +602,7 @@ mod tests {
     }
 
     #[test]
-    fn cheap_hardware_guides_coalesce_under_pressure_without_lifting_replay_caps() {
+    fn cheap_guides_coalesce_under_pressure_without_lifting_replay_caps() {
         use sampling_batch::dispatch::Raster;
         let mut pressure = StripPressure::default();
         let kind = WorkloadKind::SurfaceAov;

@@ -59,12 +59,8 @@ impl Raster {
         }
     }
 
-    pub(crate) fn sampling_batch(
-        self,
-        hardware: bool,
-        trace: &[u8],
-    ) -> Option<crate::Mutex<super::State>> {
-        hardware.then(|| crate::Mutex::new(super::State::new(trace, self.fragment)))
+    pub(crate) fn sampling_batch(self, trace: &[u8]) -> crate::Mutex<super::State> {
+        crate::Mutex::new(super::State::new(trace, self.fragment))
     }
 
     pub(crate) fn ahead(self) -> usize {
