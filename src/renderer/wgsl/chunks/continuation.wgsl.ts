@@ -186,8 +186,9 @@ export function graphCoordinates(edge: number) {
     return /* wgsl */ `
   if (graphQ.resume != 0u) {
     let lane = select(globalId.x * ${edge}u + globalId.y, globalId.x + globalId.y * graphQ.resume, graphQ.resume > 1u);
-    let index = graphQ.first + lane;
-    if (index >= graphQ.attempted) { return; }
+    let ticket = graphQ.first + lane;
+    if (ticket >= graphQ.attempted) { return; }
+    let index = graphIndex(ticket);
     atomicAdd(&graphQ.resumed, 1u);
     let pixel = graphQ.paths[index].path.pixel;
     let width = u32(outputSize.x);

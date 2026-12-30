@@ -1,5 +1,5 @@
 import {getWebGPUErrorMessage, joinWebGPUErrors, isWebGPUPipelineSpecializationFailure,
-  type TraceRequest, type TraceVariant, deviceCompileProfile, shaderCompilationNow, traceDiagnostics, requestTracePipelines} from './traceCompilation.js';
+  editingStructure, editingShaderCapabilities, type TraceRequest, type TraceVariant, deviceCompileProfile, shaderCompilationNow, traceDiagnostics, requestTracePipelines} from './traceCompilation.js';
 export {getWebGPUErrorMessage, isWebGPUPipelineSpecializationFailure} from './traceCompilation.js';
 import {samplingPatternCode} from './sampling.js';
 import {guideOutputBytes, viewportGuideRule} from './guideLayout.js';
@@ -97,13 +97,11 @@ import {MaterialChangeTracker} from './materialChanges.js';
 import {WGPUEnvMapDistribution} from './WGPUEnvMapDistribution.js';
 import {WGPUShaderCache, retainedShaderCapacity} from './WGPUShaderCache.js';
 import {WGPUShaderCapabilities} from './WGPUShaderCapabilities.js';
-import {samplingFlags, wgpuSceneFeatureFlags, WGPU_SCENE_FEATURE_BITS} from './WGPUSceneFeatures.js';
-import {MATERIAL_TEXTURE_FEATURE_BITS} from './materialTextureSlots.js';
+import {samplingFlags, wgpuSceneFeatureFlags} from './WGPUSceneFeatures.js';
 import {
   lightShaderCapabilities,
   retainedShaderCapabilities,
-  ALL_MATERIAL_SHADER_CAPABILITIES, MATERIAL_SHADER_CAPABILITIES,
-  LIGHT_SHADER_CAPABILITIES,
+  MATERIAL_SHADER_CAPABILITIES,
   type ShaderCapabilities
 } from './shaderCapabilities.js';
 import {mat4} from '../math.js';
@@ -181,24 +179,6 @@ export function enableMaterialExperiment(enabled = true) { materialExperiment = 
 const MAX_TRACE_VARIANTS = 32;
 // Requests are cheap but drivers are not, and a running compilation cannot be cancelled.
 const MAX_CONCURRENT_COMPILES = 2;
-/** Structure flags the editing variant enables. Each only adds code that per-material data
- * gates, so scenes without the feature render the same through it. */
-const EDITING_STRUCTURE = {HAS_MEDIUM: true, USE_UV1: true, USE_ANISOTROPY_DIRECTIONS: true, USE_COAT_NORMAL_FRAMES: true};
-/** With the universal graph interpreter the editing variant also enables the features graph
- * terminals select: alpha for opacity (coverage is per-material data) and frames from vertex
- * tangents whenever the geometry has them, as graph frames do (see materialGraphConstants).
- * Without it these stay out: on slow compilers they cost more compile time than they save. */
-const editingStructure = (universal: boolean, geometry?: {tangent?: unknown}) => universal ?
-  {...EDITING_STRUCTURE, HAS_ALPHA: true, HAS_ALPHA_MASK: true, HAS_ALPHA_BLEND: true, USE_TANGENT: geometry?.tangent != null} : EDITING_STRUCTURE;
-const EDITING_SCENE_CAPABILITIES = WGPU_SCENE_FEATURE_BITS.HAS_COAT | WGPU_SCENE_FEATURE_BITS.HAS_FUZZ |
-  WGPU_SCENE_FEATURE_BITS.HAS_THIN_FILM | WGPU_SCENE_FEATURE_BITS.HAS_SUBSURFACE;
-const UNIVERSAL_TEXTURE_CAPABILITIES = Object.values(MATERIAL_TEXTURE_FEATURE_BITS).reduce((bits, bit) => bits | bit, 0);
-const editingShaderCapabilities = (required: ShaderCapabilities, universal: boolean): ShaderCapabilities => ({
-  SCENE_CAPABILITIES: required.SCENE_CAPABILITIES | EDITING_SCENE_CAPABILITIES | (universal ? UNIVERSAL_TEXTURE_CAPABILITIES : 0),
-  MATERIAL_CAPABILITIES: required.MATERIAL_CAPABILITIES | ALL_MATERIAL_SHADER_CAPABILITIES,
-  // Graph emission adds emissive triangles to light sampling.
-  LIGHT_CAPABILITIES: required.LIGHT_CAPABILITIES | (universal ? LIGHT_SHADER_CAPABILITIES.emissive : 0)
-});
 /** Scene stability before the lean variant replacing the editing variant compiles. */
 const EDITING_SETTLE_MS = 2000;
 /** Background compiles (gated upgrades, the editing-interpreter prefetch) leave this many
@@ -482,7 +462,19 @@ class WGPURayTracePass {
 
   // Fold scene invariants before backend inlining; runtime edits use uniforms.
   private _bakePipelineConstants = true;
-  private readonly _materialExperiment = materialExperiment;
+  private _materialExperiment = materialExperiment;
+  get materialQueue() {
+    return this._activeVariant?.material ? this._queues?.current?.buffer : undefined;
+  }
+
+  // Reject this variant for the pass lifetime. Compile the ordinary shader only on demand.
+  rejectMaterialQueue() {
+    this._materialExperiment = false;
+    this._activeInputs = undefined;
+    this._activeVariant = undefined;
+    this._rayTracePipeline = undefined;
+    this._needsUpdateBindGroups = true;
+  }
   private readonly _queues?: ContinuationResources;
   // Regional rays use full-frame coordinates. The tail queue also lacks the unoffset light-tree origin.
   private get _spatialLights() { return this._lightHitTree?.spatial ?? false; }
@@ -709,7 +701,7 @@ class WGPURayTracePass {
       this.graphs.tick(this._activeCompiles + this._queuedCompiles.length);
       const geometry = this._preparedMeshData?.geometry;
       if (this._rtUniform.vertexLayout) packWgpuVertexLayout(this._constants, this._rtUniform.vertexLayout);
-      const fallbackSignature = JSON.stringify([this._sceneEnvironment?.worldKey, this._constants, this._spatialLights, this._hasDisplacement, this._alphaBlendStrategy, this._blasLayoutMask, this._causticKey, !!this._bindless, ...(this._captureReflections ? ['reflections'] : [])]) + (this._localContinuation ?? '');
+      const fallbackSignature = JSON.stringify([this._sceneEnvironment?.worldKey, this._constants, this._spatialLights, this._hasDisplacement, this._alphaBlendStrategy, this._blasLayoutMask, this._causticKey, !!this._bindless, ...(this._captureReflections ? ['reflections'] : [])]) + (this._localContinuation ?? '') + (this._materialExperiment ? '/material' : '');
       // A variant request: lean (what the scene needs) or, with editing prefetch, the
       // editing variant that also enables every lobe and code-adding structure flag.
       const request = (editing: boolean, plan: GraphPlan) => this._traceRequest(editing, plan, fallbackSignature);
@@ -750,7 +742,7 @@ class WGPURayTracePass {
         this._causticKey,
         !!this._bindless,
         ...(this._captureReflections ? ['reflections'] : [])
-      ]) + (this._localContinuation ?? '');
+      ]) + (this._localContinuation ?? '') + (this._materialExperiment ? '/material' : '');
       // Steady rendering must not repeat capability retention and pipeline-key
       // preparation. Dirty resources still take the normal bind-group path.
       if (
@@ -860,6 +852,7 @@ class WGPURayTracePass {
       shareSpectralPrefix: Boolean(constants.SPECTRAL) && this._shareSpectralPrefix,
       hasDisplacement: runtimeVertexLayout || this._hasDisplacement,
       ...(runtimeVertexLayout ? {runtimeVertexLayout: true} : {}),
+      ...(this._materialExperiment ? {materialQueue: true} : {}),
       continuation: this._localContinuation, lightTree: this._spatialLights,
       caustics: this._causticKey,
       bindless: !!this._bindless,
@@ -1013,6 +1006,7 @@ class WGPURayTracePass {
     };
     const device = this._device, groupIndices = bindless ? [0, 1] : [0, 1, 2];
     let startedAt = 0;
+    const splitMaterial = this._materialExperiment;
     const compile = async () => {
       startedAt = shaderCompilationNow();
       // Both transports read the camera's packed graph parameters/programs from
@@ -1021,7 +1015,7 @@ class WGPURayTracePass {
       if (shader.world) await loadMaterialGraphRuntime();
       const materialHooks = {
         ...materialGraphShader(shader.graphPlan, !!constants.USE_ANISOTROPY_DIRECTIONS || !!constants.USE_COAT_NORMAL_FRAMES, !lightTracing && !photonMapping, shader.world,
-          this._materialExperiment && !continuation && !splitGuide && !bindless && !transport && !causticKey &&
+          splitMaterial && !continuation && !splitGuide && !bindless && !transport && !causticKey &&
           !captureReflections && !constants.SPECTRAL && bake && !unifiedEditingQueries &&
           !hasAlpha && !lightTracing && !photonMapping && causticDiagnostics.debugGroup < 0 &&
           !!constants.HAS_VOLUMES && volumeShaderMode(constants) === 'analytic' &&
@@ -1041,7 +1035,7 @@ class WGPURayTracePass {
       // quality edit can share the module that the driver has already parsed.
       const moduleKey = JSON.stringify([splitGuide, shader.worldKey, shader.lightTree, graphShaderKey(shader.graphPlan), causticKey, !!bindless, shareSpectralPrefix, Boolean(constants.SPECTRAL), hasAlpha, hasSceneAlpha, hasDisplacement, unifiedEditingQueries,
         constants.USE_ANISOTROPY_DIRECTIONS, constants.USE_COAT_NORMAL_FRAMES, blasLayoutMask, defineCode, pipelineConstantsKeys,
-        bake && pipelineConstantsKeys.map((key) => constants[key]), ...(captureReflections ? ['reflections'] : [])]) + (continuation ?? '');
+        bake && pipelineConstantsKeys.map((key) => constants[key]), ...(captureReflections ? ['reflections'] : [])]) + (continuation ?? '') + (materialHooks.deferred ? '/material' : '');
       let source = this._traceModules.get(moduleKey);
       if (!source) {
         let code = wgpuShaderSource(

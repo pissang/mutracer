@@ -201,7 +201,7 @@ pub(crate) enum RayPipeline {
 
 #[derive(Clone)]
 pub(crate) struct Fragment {
-    pub(super) graphs: Option<Box<Fragment>>,
+    pub(super) graphs: Option<wgpu::ComputePipeline>,
     pipeline: wgpu::RenderPipeline,
     target: DummyTarget,
     device: wgpu::Device,
@@ -384,13 +384,20 @@ impl Fragment {
                 dispatch.height,
             ];
             if let Some(graphs) = &self.graphs {
-                graphs.pass(
-                    encoder,
-                    groups,
-                    resume,
-                    auxiliary,
-                    None,
-                    Some(&dispatch.args),
+                // Only the trace and resume stages issue ray queries. The material
+                // pass consumes the same compact range using the compute grid
+                // appended to the indirect draw arguments by prepareDraw.
+                let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                    label: Some(auxiliary),
+                    timestamp_writes: None,
+                });
+                pass.set_pipeline(graphs);
+                for (i, group) in groups.into_iter().enumerate() {
+                    pass.set_bind_group(i as u32, group, &[]);
+                }
+                pass.dispatch_workgroups_indirect(
+                    &dispatch.args,
+                    crate::layout::continuation::DRAW_ARGS as u64,
                 );
             }
             self.pass(
@@ -402,6 +409,9 @@ impl Fragment {
                     .filter(|w| wave + 1 == waves && w.end_of_pass_write_index.is_some()),
                 Some(&dispatch.args),
             );
+        }
+        if let Some(q) = queue {
+            q.capture_material(&self.device, encoder);
         }
     }
 

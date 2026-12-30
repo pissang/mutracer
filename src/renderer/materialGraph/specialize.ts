@@ -1,4 +1,4 @@
-import {deferGraph, deferredModule, deferredTrace, requestFunction} from './deferred.js';
+import {deferGraph, deferredModule, deferredResult, deferredTrace, requestFunction, supportsDeferredResults} from './deferred.js';
 import {LANES} from './bytecode.js';
 import type {MaterialShaderHooks} from '../wgsl/materialShaderHooks.js';
 // MaterialX 1.39.4 operator semantics: https://github.com/AcademySoftwareFoundation/MaterialX/tree/v1.39.4/libraries/stdlib
@@ -8,7 +8,7 @@ import { INSTANCE_VEC4_STRIDE } from '../bvhAccel.js';
 import { terminalTypes, width } from './nodes.js';
 import {generateGraphIR} from './generate.js';
 import {GraphSource, graphGeometry, graphCategories, graphTerminals, type GraphIR} from './ir.js';
-import {graphInterpreterHelpers, graphInterpreterShader, graphTerminalMask, type GraphInterpreterRunner, type GraphOp} from './interpreter.js';
+import {graphInterpreterHelpers, graphInterpreterShader, graphTerminalMask, type GraphInterpreterRunner, GraphOp} from './interpreter.js';
 function terminalNames(graph: GraphIR) {
     const names: string[]=[];
     for(let i=0;i<graph.terminal.length;i+=3) names.push(graphTerminals[graph.terminal[i]]);
@@ -59,6 +59,7 @@ export function materialGraphShaderIR(structures: GraphIR[], frames = true, inte
     const sharedOpacity = sharedSite && !!interpreter?.operandLoop && !!interpreter.opacity && used.includes('opacity');
     const members = used.map(name => {const type=terminalTypes[name];return `  ${name}: ${width(type) === 1 ? 'f32' : v(width(type))},`;}).join('\n');
     let declarations = indexedResults ? `struct MXResult { values:array<vec4f,${graphTerminals.length}>, };\n` : `struct MXResult {\n${members}\n};\n`;
+    const record = declarations;
     const parameter = `fn mx_parameter(base: i32, slot: i32) -> vec4f { let m = materialsBuffer[base + slot]; return vec4f(m.color, m.matType); }\n`;
     declarations += parameter;
     declarations += `fn mx_image(index: i32, uv: vec2f, fallback: vec4f, color: bool) -> vec4f {
@@ -66,13 +67,18 @@ export function materialGraphShaderIR(structures: GraphIR[], frames = true, inte
   if(color) { texel = vec4f(decodeMapColor(index,texel.rgb),texel.a); } return texel;
 }
 `;
-    declarations += graphMathShaderIR(structures.concat(world), !!interpreter && !interpreter.families, interpreter?.families && graphInterpreterHelpers(interpreter.families), interpreter?.vectorCells, interpreter?.flatPerlin);
+    const graphMath = graphMathShaderIR(structures.concat(world), !!interpreter && !interpreter.families, interpreter?.families && graphInterpreterHelpers(interpreter.families), interpreter?.vectorCells, interpreter?.flatPerlin);
+    declarations += graphMath;
+    let surfaceRunner = '';
+    const canPack = split && sharedSite && frames && !sharedOpacity && !indexedResults &&
+        !!interpreter?.emission && !!interpreter.families && !interpreter.families.has(GraphOp.Image) &&
+        supportsDeferredResults(used);
     const deferredIds: number[] = [];
     let functions = '';
     structures.forEach((g, index) => {
         const id = index + 1;
         const source = generateGraphIR(g, `mx_eval_${id}`).source + '\n';
-        if (split && sharedSite && frames && deferGraph(g)) {
+        if (canPack && deferGraph(g)) {
             if (!deferredIds.length) declarations += deferredTrace;
             deferredIds.push(id);
             declarations += requestFunction(g, id);
@@ -92,10 +98,15 @@ export function materialGraphShaderIR(structures: GraphIR[], frames = true, inte
         const runners: Record<string, GraphInterpreterRunner> = {};
         if (interpreter.emission && !sharedSite) runners.emission = {fields: emission.filter(field => used.includes(field)), families: interpreter.emission};
         if (interpreter.opacity && used.includes('opacity')) runners.opacity = {fields: used.filter(t => t === 'opacity' || t === 'shadowOpacity'), families: interpreter.opacity};
-        declarations += graphInterpreterShader(used, interpreter.salt, interpreter.families, runners, {
+        const options = {
             operandLoop: interpreter.operandLoop, sharedOpacity, indexedResults,
             geometryRegisters: interpreter.geometryRegisters, directOperands: interpreter.directOperands
-        });
+        };
+        if (deferredIds.length) {
+            surfaceRunner = graphInterpreterShader(used, interpreter.salt, interpreter.families, {}, options);
+            declarations += graphInterpreterShader(emission, interpreter.salt, interpreter.emission, runners, options);
+            declarations += deferredResult;
+        } else declarations += graphInterpreterShader(used, interpreter.salt, interpreter.families, runners, options);
     }
     const programHeader = (id: string) => `let mx_program = -${id}; let mx_header = vec4f(materialsBuffer[mx_program].color, materialsBuffer[mx_program].matType);`;
     const si = 'mx_si';
@@ -134,8 +145,13 @@ export function materialGraphShaderIR(structures: GraphIR[], frames = true, inte
         const tangents = frames ? `normalize(${si}.geometryTangent), normalize(${si}.geometryBitangent)` : `${v(3)}(1.0,0.0,0.0), ${v(3)}(0.0,1.0,0.0)`;
         if (interpreter) {
             body += `    if(mx_id < 0) {\n      ${programHeader('mx_id')}\n      let mx_mask = ${mask};\n`;
-            body += pre ? used.map(field => `      if((mx_mask & ${bit(field)}) != 0u) { ${resultWrite('mx_result', field, resultRead('mx_pre', field))} }\n`).join('')
-                : `      mx_run((mx_program + 1) * ${LANES}, i32(mx_header.x), mx_base + 2, MXContext(uv, uv1, ${si}.position, ${si}.instanceIndex, ${si}.vertexNormal, ${tangents}), ${sharedOpacity ? '-1, ' : ''}&mx_result);\n`;
+            if (pre || deferredIds.length) {
+                const source = pre ? 'mx_pre' : 'stored';
+                if (!pre) body += '      let stored = graphResult(mx_id, mx_base + 2);\n';
+                body += used.map(field => `      if((mx_mask & ${bit(field)}) != 0u) { ${resultWrite('mx_result', field, resultRead(source, field))} }\n`).join('');
+            } else {
+                body += `      mx_run((mx_program + 1) * ${LANES}, i32(mx_header.x), mx_base + 2, MXContext(uv, uv1, ${si}.position, ${si}.instanceIndex, ${si}.vertexNormal, ${tangents}), ${sharedOpacity ? '-1, ' : ''}&mx_result);\n`;
+            }
             for (const field of used)
                 if (surfaceField(field))
                     body += `      if((mx_mask & ${bit(field)}) != 0u) {\n  ${assignment(field)}      }\n`;
@@ -211,6 +227,7 @@ ${init}
     ${programHeader('id')}
     var start = (mx_program + 1) * ${LANES}; var count = i32(mx_header.x)${sharedOpacity ? ' + i32(mx_header.y)' : ''};
     if(emission) { start += i32(mx_header.x) + i32(mx_header.y); count = i32(mx_header.z); }
+    ${deferredIds.length ? 'if (!emission) { return graphResult(id, base + 2); }' : ''}
     if(count > 0) { mx_run(start, count, base + 2, MXContext(uv, uv1, position, instanceIndex, normal, tangent, bitangent), ${sharedOpacity ? 'select(i32(mx_header.x), -1, emission), ' : ''}&result); *emits = emission; }
   }
 ` : '';
@@ -297,7 +314,7 @@ fn mx_nee_random(candidate:u32) -> vec3f {
             `select(mx_opacity(materialIndex,uv,uv1,mx_si.position,instanceIndex,matData.alpha,false), clamp(${resultRead('mx_pre','opacity')},0.0,1.0), i32(matData._padding1) < 0)` :
             `clamp(${resultRead('mx_pre','opacity')},0.0,1.0)`} : {})}};
     if (deferredIds.length) hooks.deferred = deferredModule(parameter + matrix(true) + matrix(false) +
-        graphMathShaderIR(structures.filter(deferGraph)), functions, deferredIds);
+        record + graphMath + surfaceRunner, functions, deferredIds, bit, LANES);
     return hooks;
 }
 

@@ -15,13 +15,14 @@ export const queueHeaderFields = /* wgsl */ `
   medium: atomic<u32>, other: atomic<u32>, resumed: atomic<u32>,`;
 export const CONTINUATION_HEADER_BYTES = 32;
 export const CONTINUATION_BYTES = 128;
-// Deferred material hits retain the path and twelve more 16-byte blocks.
+// Deferred material hits retain the path and thirteen more 16-byte blocks.
 export const graphHeader = CONTINUATION_HEADER_BYTES + 16;
 export const graphCounters = `first: u32, repeated: atomic<u32>, fast: atomic<u32>,
       misses: atomic<u32>, lights: atomic<u32>, mismatch: atomic<u32>,`;
-export const graphStride = CONTINUATION_BYTES + 12 * 16;
-export const materialWaves = 8;
-export const graphCapacity = Math.floor((128 * 1024 * 1024 - graphHeader) / graphStride);
+export const graphStride = CONTINUATION_BYTES + 13 * 16;
+export const materialWaves = 24;
+export const graphMiB = 128;
+export const graphCapacity = Math.floor((graphMiB * 1024 * 1024 - graphHeader) / graphStride);
 export const graphBytes = graphHeader + graphCapacity * graphStride;
 export const argsBytes = 3 * Uint32Array.BYTES_PER_ELEMENT;
 export const defaultMiB = 64;
@@ -35,9 +36,11 @@ export const resumeWidth = 1024;
 export const drawArgsBytes = 4 * Uint32Array.BYTES_PER_ELEMENT;
 export function continuationDispatch(edge: number, includeDraw = false, graph = false) {
   const lanes = edge * edge;
-  // Each wave appends to the same array. Only dispatch its newly written range.
+  const computeOffset = drawArgsBytes / Uint32Array.BYTES_PER_ELEMENT;
+  // Tickets are cumulative. A path can enqueue at most once per wave.
   const range = graph ? `q.first = q.attempted;
-      q.attempted = min(atomicLoad(&q.count), arrayLength(&q.records));
+      // An overflow leaves holes in the ticket stream. Stop this sample before reading them.
+      q.attempted = select(q.first, atomicLoad(&q.count), atomicLoad(&q.other) == 0u);
       let valid = q.attempted - q.first;` : `q.attempted = atomicLoad(&q.count);
       let valid = min(q.attempted, arrayLength(&q.records));
       atomicStore(&q.count, valid);`;
@@ -78,6 +81,9 @@ export function continuationDispatch(edge: number, includeDraw = false, graph = 
       args[0] = 6u;
       args[1] = min(1u, valid);
       args[2] = ((height << 16u) | rows) * 6u;
-      args[3] = 0u;
+      args[3] = 0u;${graph ? `
+      args[${computeOffset}] = ${resumeWidth / edge}u;
+      args[${computeOffset + 1}] = (rows + ${edge - 1}u) / ${edge}u;
+      args[${computeOffset + 2}] = 1u;` : ''}
     }` : ''}`;
 }

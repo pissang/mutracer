@@ -4,7 +4,7 @@
   count: atomic<u32>, resume: u32, attempted: u32,
   medium: atomic<u32>, other: atomic<u32>, resumed: atomic<u32>,
       first: u32, repeated: atomic<u32>, fast: atomic<u32>,
-      misses: atomic<u32>, lights: atomic<u32>, mismatch: atomic<u32>, records: array<array<vec4u, 20>>
+      misses: atomic<u32>, lights: atomic<u32>, mismatch: atomic<u32>, records: array<array<vec4u, 21>>
     }
     @group(0) @binding(0) var<storage, read_write> q: Header;
     @group(0) @binding(1) var<storage, read_write> args: array<u32>;
@@ -24,7 +24,8 @@
     }
     @compute @workgroup_size(1) fn prepare() {
       q.first = q.attempted;
-      q.attempted = min(atomicLoad(&q.count), arrayLength(&q.records));
+      // An overflow leaves holes in the ticket stream. Stop this sample before reading them.
+      q.attempted = select(q.first, atomicLoad(&q.count), atomicLoad(&q.other) == 0u);
       let valid = q.attempted - q.first;
       q.resume = 1u;
       args[0] = (valid + 63u) / 64u;
@@ -32,7 +33,8 @@
     }
     @compute @workgroup_size(1) fn prepareDraw() {
       q.first = q.attempted;
-      q.attempted = min(atomicLoad(&q.count), arrayLength(&q.records));
+      // An overflow leaves holes in the ticket stream. Stop this sample before reading them.
+      q.attempted = select(q.first, atomicLoad(&q.count), atomicLoad(&q.other) == 0u);
       let valid = q.attempted - q.first;
       let capacity = arrayLength(&q.records);
       q.resume = 1024u;
@@ -44,4 +46,7 @@
       args[1] = min(1u, valid);
       args[2] = ((height << 16u) | rows) * 6u;
       args[3] = 0u;
+      args[4] = 128u;
+      args[5] = (rows + 7u) / 8u;
+      args[6] = 1u;
     }

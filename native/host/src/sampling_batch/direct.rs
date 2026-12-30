@@ -44,7 +44,9 @@ impl GpuScene {
         GpuDevice::wait(&self.gpu.device)?;
         let result = completion.require_success("blocking render");
         self.gpu.release_sampling(&done);
-        if target.restart_sampling(&self.gpu, &completion, result)? {
+        if target.restart_sampling(&self.gpu, &completion, result)?
+            || self.retry_material(target)?
+        {
             return Ok(());
         }
         let gpu_ms = timer

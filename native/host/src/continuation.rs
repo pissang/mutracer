@@ -4,6 +4,7 @@ use super::*;
 use layout::continuation as wire;
 
 mod adaptive;
+mod material;
 mod policy;
 use adaptive::History;
 pub(super) use adaptive::Usage;
@@ -54,6 +55,7 @@ impl Config {
                 .map_err(|_| "expected a nonnegative integer MiB budget")?,
             None if mode == wire::PROBE => TIERS[TIERS.len() - 1],
             None if name == Some("fixed") => return Err("fixed requires an explicit MiB tier"),
+            None if mode == wire::MATERIAL => wire::GRAPH_MIB,
             None => wire::DEFAULT_MIB,
         };
         if mode != wire::PROBE && mode != wire::BOX && !TIERS.contains(&budget) {
@@ -120,7 +122,7 @@ impl Request {
         &self,
         build: impl Fn(usize) -> Result<scene::TargetPacket>,
     ) -> Result<scene::TargetPacket> {
-        self.try_packet(build, |plan, mode| {
+        let mut packet = self.try_packet(&build, |plan, mode| {
             let history = self.history.as_ref();
             let check = history.filter(|h| h.check.is_some());
             if let Some(queue) = &plan.reuse
@@ -149,7 +151,16 @@ impl Request {
                 },
                 |error| error.to_string().into(),
             )
-        })
+        })?;
+        if packet.volume == wire::MATERIAL {
+            // Prepare metadata outside the registry. Compile only if verification fails.
+            packet
+                .scratch
+                .as_mut()
+                .ok_or("Missing material queue")?
+                .guard = Some(Arc::new(material::Guard::new(build(0)?)));
+        }
+        Ok(packet)
     }
 
     fn try_packet(
@@ -242,7 +253,9 @@ fn plan(
     camera: &[u8; 128],
 ) -> Request {
     if config.mode == wire::MATERIAL
-        && (scene.gpu.fragment_target.is_none() || options.sample_tiles.is_some())
+        && (scene.gpu.fragment_target.is_none()
+            || options.sample_tiles.is_some()
+            || options.viewport_guides)
     {
         return Request::default();
     }
@@ -314,7 +327,7 @@ impl Cache {
                 break;
             }
             if let Some(bytes) = allocation(&limits, mib) {
-                if bytes + argument_bytes(fragment) > available
+                if bytes + argument_bytes(fragment, queued_mode) > available
                     && reuse(queued_mode, bytes).is_none()
                 {
                     continue;
@@ -389,7 +402,7 @@ impl Cache {
         } else if mode == wire::PROBE {
             2 * bytes
         } else {
-            bytes + argument_bytes(fragment)
+            bytes + argument_bytes(fragment, mode)
         };
         let extra = if transfer.is_none() && history.as_ref().is_some_and(|h| h.check.is_some()) {
             wire::HEADER
@@ -522,6 +535,7 @@ pub(super) struct Queue {
     mode: usize,
     dispatch: Option<Dispatch>,
     probe: Option<Arc<adaptive::Probe>>,
+    guard: Option<Arc<material::Guard>>,
 }
 
 #[derive(Clone)]
@@ -548,6 +562,7 @@ impl Queue {
             mapped_at_creation: false,
         });
         Self {
+            guard: None,
             paths,
             mode: wire::PROBE,
             dispatch: None,
@@ -597,7 +612,7 @@ impl Queue {
         let paths = buffer("Volume continuation", size, usage);
         let args = buffer(
             "Volume continuation arguments",
-            argument_bytes(fragment),
+            argument_bytes(fragment, mode),
             wgpu::BufferUsages::INDIRECT,
         );
         let material = mode == wire::MATERIAL;
@@ -629,6 +644,7 @@ impl Queue {
         let reset = stage(controls.reset, &[&paths]);
         let prepare = stage(controls.prepare, &[&paths, &args]);
         Self {
+            guard: None,
             paths,
             mode,
             probe: None,
@@ -641,15 +657,17 @@ impl Queue {
         }
     }
 }
-fn argument_bytes(fragment: bool) -> usize {
-    if fragment {
+fn argument_bytes(fragment: bool, mode: usize) -> usize {
+    if mode == wire::MATERIAL {
+        wire::DRAW_ARGS + wire::ARGS
+    } else if fragment {
         wire::DRAW_ARGS
     } else {
         wire::ARGS
     }
 }
-// The two argument layouts fit the same aligned path capacity.
-const _: () = assert!(wire::HEADER + wire::DRAW_ARGS < wire::STRIDE);
+// All argument layouts fit in the slack after the aligned allocation.
+const _: () = assert!(wire::HEADER + wire::DRAW_ARGS + wire::ARGS < wire::STRIDE);
 
 impl Controls {
     fn new(device: &wgpu::Device, fragment: bool, material: bool) -> Self {

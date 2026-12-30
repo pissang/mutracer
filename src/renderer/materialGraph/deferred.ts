@@ -8,7 +8,14 @@ import {graphCategories, graphTerminals, type GraphIR} from './ir.js';
 // work after the last wave, or any unsupported hit recorded in the header.
 const minDeferredNodes = 512;
 const results = ['baseColor','specularRoughness','normal','coatWeight','coatNormal'];
-const slots = ['color','roughness','shading','coat','shading'];
+// The surface kernel requires the full packed result shape. Light and shadow
+// programs keep their own evaluator. Per-hit alias checks below reject any
+// program that needs two different values in the same slot.
+const packedResults = results.concat(['opacity', 'shadowOpacity', 'emissionColor', 'coatColor', 'emissionLuminance']);
+export function supportsDeferredResults(used: string[]) {
+    return used.length === packedResults.length && packedResults.every(name => used.includes(name));
+}
+const slots = ['color','roughness','shading','extra.x','shading'];
 export function deferGraph(g: GraphIR) {
     if (g.nodes.length < minDeferredNodes * 5) return false;
     // A single output slot is lossless only for the very same IR edge.
@@ -35,7 +42,8 @@ struct GraphHit {
   geomB: vec3f, layer: i32,
   uv: vec4f,
   color: vec3f, roughness: f32,
-  shading: vec3f, coat: f32,
+  shading: vec3f, firstIndex: u32,
+  extra: vec3f, secondIndex: u32,
   face: vec3f, distance: f32,
   shadow: vec3f, source: i32,
   meshTangent: vec3f, sampling: u32,
@@ -47,6 +55,15 @@ struct GraphQueue { ${queueHeaderFields}
   ${graphCounters} paths: array<GraphHit>
 }
 @group(3) @binding(${CONTINUATION_BINDING}) var<storage, read_write> graphQ: GraphQueue;
+// Only indices circulate. Current and following waves have at most capacity
+// tickets each, so the two live ranges never overlap. First hits own their slots.
+fn graphIndex(ticket: u32) -> u32 {
+  if (graphQ.first == 0u) { return ticket; }
+  let cap = arrayLength(&graphQ.paths);
+  let i = ticket % (cap * 2u);
+  if (i < cap) { return graphQ.paths[i].firstIndex; }
+  return graphQ.paths[i-cap].secondIndex;
+}
 `;
 export const deferredTrace = queue + /* wgsl */ `
 var<private> graphSuspended: bool;
@@ -68,11 +85,20 @@ fn saveSurface(si:ptr<function,SurfaceInteraction>, layer:i32) -> bool {
   if (!(*si).hit) { return false; }
   let material = (*si).materialIndex;
   let id = i32(materialsBuffer[material]._padding1);
-  if (!isDeferred(id)) { return false; }
+  if (id >= 0 && !isDeferred(id)) { return false; }
   graphSuspended = true;
-  let index = atomicAdd(&graphQ.count, 1u);
-  if (index >= arrayLength(&graphQ.paths)) { atomicAdd(&graphQ.other,1u); return true; }
-  if (graphLast != 0u) { atomicAdd(&graphQ.repeated,1u); }
+  let ticket = atomicAdd(&graphQ.count, 1u);
+  let cap = arrayLength(&graphQ.paths);
+  if (ticket - graphQ.attempted >= cap) { atomicAdd(&graphQ.other,1u); return true; }
+  var index = ticket;
+  if (graphLast != 0u) {
+    // This invocation has finished reading its previous hit and result.
+    index = graphLast - 1u;
+    let i = ticket % (cap * 2u);
+    if (i < cap) { graphQ.paths[i].firstIndex = index; }
+    else { graphQ.paths[i-cap].secondIndex = index; }
+    atomicAdd(&graphQ.repeated,1u);
+  }
   graphSave = index + 1u;
   let h = &graphQ.paths[index];
   // Reject this sample if a pre-material frame, medium or mapped normal
@@ -124,7 +150,7 @@ fn restoreSurface(si:ptr<function,SurfaceInteraction>) {
   }
   atomicAdd(&graphQ.fast,1u);
 }
-fn graphRequest(id:i32,base:i32,uv:vec2f,uv1:vec2f,p:vec3f,n:vec3f,t:vec3f,b:vec3f,instance:i32) -> u32 {
+fn graphRequest(id: i32, base: i32) -> u32 {
   if (graphLight) { atomicAdd(&graphQ.lights,1u); }
   let index = graphLast-1u;
   if (!graphReady || graphLight || i32(materialsBuffer[graphQ.paths[index].material]._padding2)+2 != base || i32(materialsBuffer[graphQ.paths[index].material]._padding1) != id) {
@@ -134,7 +160,20 @@ fn graphRequest(id:i32,base:i32,uv:vec2f,uv1:vec2f,p:vec3f,n:vec3f,t:vec3f,b:vec
   return index;
 }
 `;
-export function requestFunction(g: GraphIR,id: number) {
+export const deferredResult = /* wgsl */ `fn graphResult(id: i32, base: i32) -> MXResult {
+  var r: MXResult;
+  if (graphMiss) { return r; }
+  let index = graphRequest(id, base);
+  if (graphSuspended) { return r; }
+  let h = &graphQ.paths[index];
+  r.baseColor = (*h).color; r.specularRoughness = (*h).roughness;
+  r.normal = (*h).shading; r.coatNormal = (*h).shading;
+  r.emissionColor = (*h).extra; r.coatWeight = (*h).extra.x;
+  r.opacity = (*h).extra.y; r.shadowOpacity = (*h).extra.z;
+  return r;
+}\n`;
+
+export function requestFunction(g: GraphIR, id: number) {
     let load = '';
     for (let i=0;i<g.terminal.length;i+=3) {
         const field = graphTerminals[g.terminal[i]];
@@ -143,38 +182,56 @@ export function requestFunction(g: GraphIR,id: number) {
     return `fn mx_request_${id}(base:i32,uv:vec2f,uv1:vec2f,p:vec3f,n:vec3f,t:vec3f,b:vec3f,instance:i32,initial:MXResult)->MXResult {
   var result = initial;
   if (graphMiss) { return initial; }
-  let index = graphRequest(${id},base,uv,uv1,p,n,t,b,instance);
+  let index = graphRequest(${id}, base);
   if (!graphSuspended) {
 ${load}  }
   return result;
 }
 `;
 }
-export function deferredModule(helpers: string, functions: string, ids: number[]) {
+export function deferredModule(helpers: string, functions: string, ids: number[], bit: (name: string) => string, lanes: number) {
     return /* wgsl */ `
 ${materialBufferWgsl()}
 @group(0) @binding(1) var<storage, read> instancesBuffer: array<vec4f>;
 @group(0) @binding(3) var<storage, read> materialsBuffer: array<MaterialBuffer>;
 ${queue}
-struct MXResult {baseColor:vec3f, specularRoughness:f32, normal:vec3f, coatWeight:f32, coatNormal:vec3f}
+
 ${helpers}
 ${functions}
 @compute @workgroup_size(${WORKGROUP_SIZE},${WORKGROUP_SIZE},1)
 fn graphPass(@builtin(global_invocation_id) globalId:vec3u) {
   let lane = select(globalId.x * ${WORKGROUP_SIZE}u + globalId.y, globalId.x + globalId.y * graphQ.resume, graphQ.resume > 1u);
-  let index = graphQ.first + lane;
-  if (index >= graphQ.attempted) { return; }
+  let ticket = graphQ.first + lane;
+  if (ticket >= graphQ.attempted) { return; }
+  let index = graphIndex(ticket);
   let h = &graphQ.paths[index];
   let id = i32(materialsBuffer[(*h).material]._padding1);
   let base = i32(materialsBuffer[(*h).material]._padding2)+2;
-  if (!(${ids.map(i=>`id == ${i}`).join(' || ')})) { atomicAdd(&graphQ.mismatch, 1u); return; }
+  if (id >= 0 && !(${ids.map(i=>`id == ${i}`).join(' || ')})) { atomicAdd(&graphQ.mismatch, 1u); return; }
   let instance = (*h).path.instance;
   var r: MXResult;
+  if(id < 0) {
+    let len = i32(materialsBuffer[-id].color.x);
+    mx_run((1-id)*${lanes},len,base,MXContext((*h).uv.xy,(*h).uv.zw,(*h).position,instance,(*h).normal,normalize((*h).geomT),normalize((*h).geomB)),&r);
+  }
   ${ids.map(id=>`if (id == ${id}) { r = mx_eval_${id}(base,(*h).uv.xy,(*h).uv.zw,(*h).position,(*h).normal,normalize((*h).geomT),normalize((*h).geomB),mx_w2l(instance),mx_l2w(instance),r); }`).join('\n  ')}
-  graphQ.paths[index].color = r.baseColor;
-  graphQ.paths[index].roughness = r.specularRoughness;
-  graphQ.paths[index].shading = r.normal;
-  graphQ.paths[index].coat = r.coatWeight;
+  // Packed members keep every component in f32. Only mutually exclusive
+  // terminals may share storage. Fail closed if the actual program disagrees.
+  var extra = vec3f(r.coatWeight, r.opacity, r.shadowOpacity);
+  if (id < 0) {
+    let header = materialsBuffer[-id];
+    let mask = u32(header.matType) | (u32(header.roughness) << 16u);
+    if ((mask & ${bit('emissionColor')}) != 0u) {
+      if ((mask & (${bit('coatWeight')} | ${bit('opacity')} | ${bit('shadowOpacity')})) != 0u) { atomicAdd(&graphQ.mismatch,1u); }
+      extra = r.emissionColor;
+    }
+    if ((mask & (${bit('coatColor')} | ${bit('emissionLuminance')})) != 0u ||
+        ((mask & ${bit('coatNormal')}) != 0u && any(bitcast<vec3u>(r.normal) != bitcast<vec3u>(r.coatNormal)))) {
+      atomicAdd(&graphQ.mismatch,1u);
+    }
+  }
+  (*h).color = r.baseColor; (*h).roughness = r.specularRoughness;
+  (*h).shading = r.normal; (*h).extra = extra;
   atomicAdd(&graphQ.medium, 1u);
 }
 `;

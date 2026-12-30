@@ -1,9 +1,10 @@
 import {expect, it, vi} from 'vitest';
 import {makeShaderDataDefinitions} from 'webgpu-utils';
-import {CONTINUATION_BINDING, graphBytes, graphCapacity, graphHeader, graphStride,
+import {CONTINUATION_BINDING, argsBytes, graphMiB, graphBytes, graphCapacity, graphHeader, graphStride,
   continuationDispatch, materialWaves, WORKGROUP_SIZE} from '../../src/renderer/continuationLayout';
-import {deferredTrace, deferGraph} from '../../src/renderer/materialGraph/deferred';
+import {deferredTrace, deferGraph, supportsDeferredResults} from '../../src/renderer/materialGraph/deferred';
 import {emptyGraphIR, graphCategories, graphTerminals} from '../../src/renderer/materialGraph/ir';
+import {captureMaterialQueue, completeMaterialQueue} from '../../src/renderer/materialReceipt';
 import {dispatchTrace} from '../../src/renderer/volumeContinuation';
 
 it('matches the hit buffer to both indirect dispatch layouts', () => {
@@ -14,6 +15,11 @@ it('matches the hit buffer to both indirect dispatch layouts', () => {
     expect(structs.GraphQueue.fields.paths.offset).toBe(graphHeader);
     expect(structs.GraphHit.size).toBe(graphStride);
     expect(graphBytes).toBe(graphHeader + graphCapacity * graphStride);
+    expect(graphBytes + argsBytes).toBeLessThanOrEqual(graphMiB * 1024 * 1024);
+    expect(graphBytes + graphStride).toBeGreaterThan(graphMiB * 1024 * 1024);
+    const {firstIndex, secondIndex, shading, extra} = structs.GraphHit.fields;
+    expect(firstIndex.offset).toBe(shading.offset + 12);
+    expect(secondIndex.offset).toBe(extra.offset + 12);
     for (const draw of [false, true]) {
       const {structs} = makeShaderDataDefinitions(continuationDispatch(WORKGROUP_SIZE, draw, true));
       expect(structs.Header.fields.records.offset).toBe(graphHeader);
@@ -59,4 +65,52 @@ it('uses the same compact range for each material evaluation and its resume', ()
   dispatchTrace(pass, trace, [], 16, 16, WORKGROUP_SIZE, queue, undefined, material);
   expect(calls).toEqual(['reset', 'trace', 'direct',
     ...Array.from({length: materialWaves}, () => ['prepare', 'material', 'trace']).flat()]);
+});
+
+it('rejects truncated, pending or unsupported material receipts before publication', () => {
+  const good = new Uint32Array([3, 1, 3, 3, 0, 3, 2, 1, 3, 0, 0, 0]);
+  expect(completeMaterialQueue(good)).toBe(true);
+  expect(completeMaterialQueue(good.subarray(0, 11))).toBe(false);
+  const wrapped = 3 * graphCapacity;
+  const repeated = new Uint32Array([wrapped, 1, wrapped, wrapped, 0, wrapped, wrapped, wrapped - graphCapacity, wrapped, 0, 0, 0]);
+  expect(completeMaterialQueue(repeated)).toBe(true);
+  repeated[0]++;
+  expect(completeMaterialQueue(repeated)).toBe(false);
+  for (const i of [0, 2, 3, 4, 5, 8, 9, 10, 11]) {
+    const bad = good.slice();
+    bad[i]++;
+    expect(completeMaterialQueue(bad)).toBe(false);
+  }
+  good.fill(0);
+  expect(completeMaterialQueue(good)).toBe(false);
+  good[1] = 1;
+  expect(completeMaterialQueue(good)).toBe(true);
+});
+
+it('keeps unsupported result shapes on the inline path', () => {
+  const fields = ['normal', 'baseColor', 'coatNormal', 'coatWeight', 'specularRoughness',
+    'opacity', 'shadowOpacity', 'emissionColor', 'emissionLuminance', 'coatColor'];
+  expect(supportsDeferredResults(fields)).toBe(true);
+  expect(supportsDeferredResults(fields.slice(1))).toBe(false);
+  expect(supportsDeferredResults([...fields.slice(1), 'transmissionColor'])).toBe(false);
+});
+
+it('waits for submission and rejects unverified samples when the header cannot be read', async () => {
+  vi.stubGlobal('GPUBufferUsage', {COPY_DST: 1, MAP_READ: 2});
+  vi.stubGlobal('GPUMapMode', {READ: 1});
+  try {
+    const copy = {mapAsync: vi.fn().mockRejectedValue(new Error('lost')), destroy: vi.fn()};
+    const device = {createBuffer: () => copy} as unknown as GPUDevice;
+    const encoder = {copyBufferToBuffer: vi.fn()} as unknown as GPUCommandEncoder;
+    const queue = {} as GPUBuffer;
+    const submitted = captureMaterialQueue(device, encoder, queue, false);
+    expect(encoder.copyBufferToBuffer).toHaveBeenCalledWith(queue, 0, copy, 0, graphHeader);
+    expect(copy.mapAsync).not.toHaveBeenCalled();
+    const receipt = submitted();
+    expect(receipt.valid).toBeUndefined();
+    await vi.waitFor(() => expect(copy.destroy).toHaveBeenCalledOnce());
+    expect(receipt).toEqual({last: false, valid: false});
+  } finally {
+    vi.unstubAllGlobals();
+  }
 });

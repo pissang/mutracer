@@ -466,21 +466,13 @@ fn build_pipeline(
                 let RayPipeline::Fragment(main) = &mut pipeline else {
                     return Err("Deferred materials require a fragment target".into());
                 };
-                let (source, _) = fragment_hwrt::augment_wgsl(
-                    extra,
-                    &["graphPass"],
-                    fragment_hwrt::Launch::Raster { checked: false },
-                );
                 let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
                     label: Some("Deferred materials"),
-                    source: wgpu::ShaderSource::Wgsl(source.into()),
+                    source: wgpu::ShaderSource::Wgsl(extra.as_str().into()),
                 });
-                let RayPipeline::Fragment(graphs) =
-                    RayPipeline::new(gpu, &layout, &module, "graphPass", &[], true)
-                else {
-                    return Err("Missing material fragment pipeline".into());
-                };
-                main.graphs = Some(Box::new(graphs));
+                main.graphs = Some(
+                    RayPipeline::new(gpu, &layout, &module, "graphPass", &[], false).into_compute(),
+                );
             }
             Ok(CachedPipeline {
                 aov_pipelines: aov::pipeline_cache(&key.source),

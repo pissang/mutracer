@@ -71,7 +71,17 @@ fn automatic_default_overrides_and_device_limits() {
     assert_eq!(mode(Some("compact")), wire::COMPACT);
     assert_eq!(mode(Some("count")), wire::COUNT);
     #[cfg(feature = "experimental-material-queue")]
-    assert_eq!(mode(Some("material")), wire::MATERIAL);
+    {
+        assert_eq!(mode(Some("material")), wire::MATERIAL);
+        assert_eq!(
+            Config::parse(Some("material"), None).budget,
+            wire::GRAPH_MIB
+        );
+        assert_eq!(
+            argument_bytes(true, wire::MATERIAL),
+            wire::DRAW_ARGS + wire::ARGS
+        );
+    }
     #[cfg(not(feature = "experimental-material-queue"))]
     assert_eq!(mode(Some("material")), 0);
     let mut limits = wgpu::Limits::default();
@@ -531,7 +541,7 @@ fn check_queue(gpu: &GpuDevice, target: &Target, layout: (usize, usize, usize)) 
     }
     let args: Vec<u32> = bytemuck::pod_collect_to_vec(&read(
         &q.dispatch().unwrap().args,
-        argument_bytes(target.raster.fragment),
+        argument_bytes(target.raster.fragment, q.mode),
     ));
     if target.raster.fragment {
         assert_eq!(head[1], wire::RESUME_WIDTH as u32);
