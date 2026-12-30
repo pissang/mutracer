@@ -3,7 +3,8 @@ import {causticFogWgsl} from '../../src/renderer/wgsl/chunks/caustics.wgsl';
 import {packVolumes} from '../../src/renderer/volumeData';
 import {analyticHitsWgsl} from '../../src/renderer/wgsl/chunks/analyticHits.wgsl';
 import {createVolumeFlightWgsl, createVolumeMediumWgsl, createVolumePrimaryWgsl, volumeMotionWgsl} from '../../src/renderer/wgsl/chunks/volume.wgsl';
-import {checkVolumeNoiseValues, runVolumeShader} from './volumeNoise';
+import {checkVolumeNoiseValues} from './volumeNoise';
+import {runVec4Shader} from './runVec4Shader';
 
 // Pass the real packed matrix through to WGSL, including float32 rounding.
 function volumeTransform(z: number, end: number) {
@@ -239,8 +240,8 @@ function boxCases(single: boolean) {
 }
 
 async function checkSingleBox() {
-  const reference = await runVolumeShader(18, boxCases(false));
-  const fast = await runVolumeShader(18, boxCases(true));
+  const reference = await runVec4Shader(18, boxCases(false));
+  const fast = await runVec4Shader(18, boxCases(true));
   const check = (index: number, expected: number) => {
     if (!Number.isFinite(fast[index]) || Math.abs(fast[index] - expected) > 1e-5) {
       throw Error(`box result ${index}: expected ${expected}, got ${fast[index]}`);
@@ -263,7 +264,7 @@ export async function checkVolumeTransport() {
   await checkSingleBox();
   await checkVolumeGuideReplay();
   const {maxError} = await checkVolumeNoiseValues();
-  const values = await runVolumeShader(12, wgsl);
+  const values = await runVec4Shader(12, wgsl);
   const expected = [3 + Math.LN2 / 100, 0, 0, 0, 10, 1, 0, 0,
     .5, 0, .375, .125, .875 / 3, 0, .875 * 2 / 3, .125, .75, 0, .25, 0, 1, -1, 0, 2,
     Math.exp(-1), Math.exp(-1), Math.exp(-.25), Math.exp(-.5), 1, 0, 0, 1, 0, 1, 0, 1, 1/16, .5, .125, 1,

@@ -1,3 +1,4 @@
+import {checkMaterialGraphNoise} from './materialGraphNoise.js';
 import {upgradeMaterialXNormalmap} from '../../src/renderer/materialGraph/surface.js';
 import { Engine, Render, Camera, Mesh, OpenPBRMaterial, MaterialGraph, Texture, UdimTexture, createPlaneGeometry } from '../../src/main.js';
 import type { MaterialGraphNode as Node, MaterialGraphInput as Input, MaterialGraphType as Type } from '../../src/main.js';
@@ -135,6 +136,7 @@ export function materialGraphCases() {
     return rows;
 }
 async function run() {
+    await checkMaterialGraphNoise();
     const backend = 'webgpu', engine = new Engine({ backend, canvas: document.createElement('canvas') });
     engine.display.setSize(24, 24);
     const material = new OpenPBRMaterial({ unlit: true, emissionColor: [0.2, 0.4, 0.6], emissionLuminance: 1 });

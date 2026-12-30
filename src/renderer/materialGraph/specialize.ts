@@ -4,7 +4,7 @@ import {LANES} from './bytecode.js';
 import type {MaterialShaderHooks} from '../wgsl/materialShaderHooks.js';
 // MaterialX 1.39.4 operator semantics: https://github.com/AcademySoftwareFoundation/MaterialX/tree/v1.39.4/libraries/stdlib
 // See THIRD_PARTY_NOTICES.md and LICENSES/MaterialX-*.txt.
-import {noiseShader} from './noiseShader.js';
+import {noiseShader, type PerlinMode} from './noiseShader.js';
 import { INSTANCE_VEC4_STRIDE } from '../bvhAccel.js';
 import { terminalTypes, width } from './nodes.js';
 import {generateGraphIR} from './generate.js';
@@ -79,13 +79,13 @@ export function materialGraphShaderIR(structures: GraphIR[], frames = true, inte
     const useQueue = canPack && (extended || deferred.includes(true));
     if (useQueue) declarations += deferredTrace;
     const fixed = useQueue ? interpreter?.fixedPrograms : undefined;
-    // Flatten only the fixed trace kernel. Specialized surface noise in the
-    // graph pass keeps its evaluation order and rounding on the GPU.
-    const graphMath = (flat: boolean | undefined) => graphMathShaderIR(
+    // Keep the original lattice loop for specialized surface functions.
+    const perlin = interpreter?.flatPerlin ? 'flat' : 'nested';
+    const graphMath = (mode: PerlinMode) => graphMathShaderIR(
         structures.concat(world), !!interpreter && !interpreter.families,
-        interpreter?.families && graphInterpreterHelpers(interpreter.families), interpreter?.vectorCells, flat
+        interpreter?.families && graphInterpreterHelpers(interpreter.families), interpreter?.vectorCells, mode
     );
-    declarations += graphMath(!!fixed || interpreter?.flatPerlin);
+    declarations += graphMath(fixed ? 'flat' : perlin);
     const deferredIds: number[] = [];
     let functions = '';
     structures.forEach((g, index) => {
@@ -338,7 +338,7 @@ fn mx_nee_random(candidate:u32) -> vec3f {
             `select(mx_opacity(materialIndex,uv,uv1,mx_si.position,instanceIndex,matData.alpha,false), clamp(${resultRead('mx_pre','opacity')},0.0,1.0), i32(matData._padding1) < 0)` :
             `clamp(${resultRead('mx_pre','opacity')},0.0,1.0)`} : {})}};
     if (useQueue) hooks.deferred = deferredModule(parameter + matrix(true) + matrix(false) +
-        record + graphMath(interpreter?.flatPerlin) + surfaceRunner, functions, deferredIds, bit, LANES);
+        record + graphMath(extended && !deferredIds.length ? 'sharedHash' : perlin) + surfaceRunner, functions, deferredIds, bit, LANES);
     return hooks;
 }
 
@@ -357,7 +357,7 @@ function worldShader(world: GraphIR[]) {
     if (world.length === 1) source += 'fn mx_camera(d:vec3f) -> vec3f { return mx_world(d); }\n';
     return source;
 }
-export function graphMathShaderIR(structures:readonly GraphIR[], all = false, extra?: {noise: boolean; hsv: boolean; rotate3d: boolean}, vectorCells = false, flatPerlin = false) {
+export function graphMathShaderIR(structures:readonly GraphIR[], all = false, extra?: {noise: boolean; hsv: boolean; rotate3d: boolean}, vectorCells = false, perlin: PerlinMode = 'nested') {
     let declarations=`fn mx_rotate(p: vec2f, degrees: f32) -> vec2f { let a=degrees*0.017453292519943295; return vec2f(cos(a)*p.x-sin(a)*p.y,sin(a)*p.x+cos(a)*p.y); }
 fn mx_place2d(uv:vec2f,pivot:vec2f,scale:vec2f,angle:f32,offset:vec2f,order:f32) -> vec2f {
   if(order<0.5) { return mx_rotate((uv-pivot)/scale,angle)-offset+pivot; }
@@ -386,7 +386,7 @@ fn mx_rgbtohsv(value:vec3f) -> vec3f {
 }
 `;
     }
-    if(all || extra?.noise || structures.some(g=>hasCategory(g, ['noise2d','noise3d','fractal3d','cellnoise2d','cellnoise3d','worleynoise2d','worleynoise3d']))) declarations += noiseShader(vectorCells, flatPerlin);
+    if(all || extra?.noise || structures.some(g=>hasCategory(g, ['noise2d','noise3d','fractal3d','cellnoise2d','cellnoise3d','worleynoise2d','worleynoise3d']))) declarations += noiseShader(vectorCells, perlin);
     if(all || extra?.rotate3d || structures.some(g => hasCategory(g, ['rotate3d']))) {
         declarations += `fn mx_rotate3d(p:vec3f,degrees:f32,axis:vec3f) -> vec3f {
   let n=normalize(axis);let a=degrees*0.017453292519943295;let c=cos(a);let s=sin(a);
