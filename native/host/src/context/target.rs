@@ -111,9 +111,14 @@ pub(crate) fn set_target(
                 }
                 error
             })?;
-        // Publish only after the target pipeline is ready.
-        let compiled =
-            scene.target_pipeline(&mut packet, options.pixel_list, options.pending_pipeline)?;
+        // Direct capture traces through FrameProducer, including any inline
+        // retry. Reuse the scene layouts for its ordinary target buffers.
+        // Reflected radiance adds a binding absent from the scene layout.
+        let compiled = if options.direct && !capture_reflections {
+            None
+        } else {
+            scene.target_pipeline(&mut packet, options.pixel_list, options.pending_pipeline)?
+        };
         current.publication = Arc::new(());
         let previous = current.target.take();
         current.job = None;

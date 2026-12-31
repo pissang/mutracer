@@ -772,7 +772,7 @@ pub(super) struct TargetKey {
     reflected_metal_guides: bool,
     viewport_guides: bool,
     sample_tiles: Option<OfflineSampleTiles>,
-    center_material: bool,
+    purpose: TargetPurpose,
 }
 /// Full preparation of the shared scene on a library thread.
 struct Pending {
@@ -1270,7 +1270,7 @@ fn desired(state: &State, render: &RenderState) -> Option<TargetKey> {
         reflected_metal_guides: render.denoise.reflected_metal_guides(),
         viewport_guides: render.capture_viewport_guides(),
         sample_tiles: None,
-        center_material: false,
+        purpose: TargetPurpose::Beauty,
     })
 }
 
@@ -1623,7 +1623,7 @@ pub(super) fn scene_step(
     Ok(SceneStep::Waiting)
 }
 mod target;
-use target::{refresh_targets, submit, target_step};
+use target::{TargetPurpose, refresh_targets, submit, target_step};
 fn commit_step(
     state: &mut State,
     id: u64,
@@ -2991,6 +2991,9 @@ impl Render {
             } else if options.sample_sequence_offset == u32::MAX {
                 options.sample_sequence_offset = 0;
             }
+            if direct {
+                key.purpose = TargetPurpose::DirectViewport;
+            }
             key.sample_tiles = sample_tiles;
             key.reflected_metal_guides = offline_oidn.unwrap_or(key.reflected_metal_guides);
             render.busy = true;
@@ -3006,7 +3009,6 @@ impl Render {
             timeout,
             batch,
             offline_oidn.is_some(),
-            direct,
         );
         let _ = self.with(|state, id| {
             if let Err(e) = &result {
@@ -3068,7 +3070,6 @@ impl Render {
         timeout: Duration,
         batch: u32,
         offline: bool,
-        direct: bool,
     ) -> Result<ConvergeResult> {
         let target = options.samples;
         let cancel = options.cancel.clone();
@@ -3095,7 +3096,6 @@ impl Render {
             }
             Ok(())
         };
-        // Commit (blocking through full preparation), then restart the accumulation.
         self.with(|state, id| {
             check(state, id)?;
             let render = state.renders.get_mut(&id).unwrap();
@@ -3119,7 +3119,7 @@ impl Render {
             }
             Ok(())
         })?;
-        if direct {
+        if key.purpose == TargetPurpose::DirectViewport {
             self.with(|state, id| {
                 check(state, id)?;
                 temporal_backend::capture_viewport_frame(state, id, target, false)
@@ -3305,7 +3305,7 @@ impl Render {
                         "Use a dedicated full-frame render at the geometry size",
                     ));
                 }
-                key.center_material = true;
+                key.purpose = TargetPurpose::CenterMaterial;
                 if !commit(state, id, key.clone(), Commit::Wait)? {
                     return Err(error(Status::Error, "Geometry target preparation failed"));
                 }
@@ -3931,7 +3931,7 @@ fn refine(state: &mut State, id: u64, preview: bool) -> Result<RenderStatus> {
                         && published.capture_reflections == key.capture_reflections
                         && published.reflected_metal_guides == key.reflected_metal_guides
                         && published.viewport_guides == key.viewport_guides
-                        && published.center_material == key.center_material
+                        && published.purpose == key.purpose
                         && published.window == key.window
                         && published.sample_tiles == key.sample_tiles
                 });
