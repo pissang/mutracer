@@ -25,3 +25,22 @@ export interface ConvergeResult {
   samples: number; averageSamplesPerPixel: number; pilotSamples: number;
   varianceHistory?: OfflineVarianceHistory; adaptiveSampling: boolean;
 }
+
+// Browsers throttle nested timers. Wake as soon as the GPU results can be
+// checked, but keep checking for disposal, input changes and device loss
+// even when the driver stops responding.
+const maxTraceWaitMs = 50;
+export function waitForTraceProgress(checks: Promise<unknown> | undefined, deadline: number, signal?: AbortSignal) {
+  if (!checks) return new Promise<void>(resolve => setTimeout(resolve, 0));
+  return new Promise<void>((resolve, reject) => {
+    const cleanup = () => {
+      clearTimeout(timer);
+      signal?.removeEventListener('abort', wake);
+    };
+    const wake = () => { cleanup(); resolve(); };
+    const timer = setTimeout(wake, Math.min(deadline - performance.now(), maxTraceWaitMs));
+    if (signal?.aborted) return wake();
+    signal?.addEventListener('abort', wake, {once: true});
+    checks.then(wake, error => { cleanup(); reject(error); });
+  });
+}

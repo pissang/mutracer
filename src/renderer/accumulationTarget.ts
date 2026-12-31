@@ -49,6 +49,8 @@ export interface TargetPipeline extends RenderPasses {
   getDirectLightCandidates?(): number | undefined;
   getRealtimeSampleTime?(): number | undefined;
   getRealtimeTileTime?(): number | undefined;
+  /** Offline work that can wake convergence before the next polling turn. */
+  pendingTraceChecks?(): Promise<unknown> | undefined;
   whenTraceAvailable?(): Promise<boolean>;
   present(): void;
   readPresentation(): Promise<{width: number; height: number; data: Float32Array}>;

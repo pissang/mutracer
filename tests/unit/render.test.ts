@@ -337,6 +337,42 @@ describe('converge selects one render', () => {
     expect((await a.readPixels()).data.slice(0, 2)).toEqual(new Float32Array([2, 4]));
     a.refine(); expect(a.samples).toBe(1); expect(operations.filter(o => o.kind === 'draw').at(-1)?.camera?.position).toEqual([0, 0, 0]); engine.dispose();
   });
+  it('resumes offline sampling on a trace receipt without polling or crediting it early', async () => {
+    const {engine, targets} = renderFixture({tiles: 2});
+    const render = new Render(engine);
+    render.refine();
+    const target = targets[0], waiting = Promise.withResolvers<void>(), ready = Promise.withResolvers<void>();
+    target.pendingTraceChecks = () => { waiting.resolve(); return ready.promise; };
+    const progress: number[] = [];
+    vi.useFakeTimers();
+    try {
+      const run = render.converge({samples: 4, onProgress: p => progress.push(p.samples)});
+      await waiting.promise;
+      await vi.advanceTimersByTimeAsync(1);
+      expect(progress).toEqual([0]);
+      ready.resolve();
+      await run;
+      expect(progress).toEqual([0, 4]);
+      expect(vi.getTimerCount()).toBe(0);
+    } finally { vi.useRealTimers(); engine.dispose(); }
+  });
+
+  it('can abort or time out with a stalled receipt', async () => {
+    const {engine, targets} = renderFixture({tiles: Infinity});
+    const render = new Render(engine), controller = new AbortController();
+    render.refine();
+    const waiting = Promise.withResolvers<void>();
+    targets[0].pendingTraceChecks = () => { waiting.resolve(); return new Promise(() => {}); };
+    try {
+      const run = render.converge({samples: 1, signal: controller.signal});
+      await waiting.promise;
+      controller.abort(new Error('stop sampling'));
+      await expect(run).rejects.toThrow('stop sampling');
+      await expect(render.converge({samples: 1, timeoutMs: 5})).rejects.toThrow('Timed out');
+      expect(render.samples).toBe(0);
+    } finally { engine.dispose(); }
+  });
+
   it('allows queued temporal capture while public convergence waits for the GPU', async () => {
     const {engine} = renderFixture({backend: 'webgpu'});
     const render = new Render(engine, {maxSamples: 1});

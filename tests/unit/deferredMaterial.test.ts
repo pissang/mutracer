@@ -5,7 +5,7 @@ import {CONTINUATION_BINDING, argsBytes, graphMiB, graphBytes, graphCapacity, gr
   continuationDispatch, materialWaves, WORKGROUP_SIZE} from '../../src/renderer/continuationLayout';
 import {deferredTrace, deferGraph, supportsDeferredResults} from '../../src/renderer/materialGraph/deferred';
 import {emptyGraphIR, graphCategories, graphTerminals} from '../../src/renderer/materialGraph/ir';
-import {captureMaterialQueue, completeMaterialQueue} from '../../src/renderer/materialReceipt';
+import {captureMaterialQueue, completeMaterialQueue, pendingMaterialChecks} from '../../src/renderer/materialReceipt';
 import {dispatchTrace} from '../../src/renderer/volumeContinuation';
 
 it('matches the hit buffer to both indirect dispatch layouts', () => {
@@ -115,8 +115,10 @@ it('waits for submission and rejects unverified samples when the header cannot b
     expect(copy.mapAsync).not.toHaveBeenCalled();
     const receipt = submitted();
     expect(receipt.valid).toBeUndefined();
-    await vi.waitFor(() => expect(copy.destroy).toHaveBeenCalledOnce());
-    expect(receipt).toEqual({last: false, valid: false});
+    await receipt.ready;
+    expect(copy.destroy).toHaveBeenCalledOnce();
+    expect(receipt).toMatchObject({last: false, valid: false});
+    expect(pendingMaterialChecks([receipt])).toBeUndefined();
   } finally {
     vi.unstubAllGlobals();
   }
@@ -132,4 +134,18 @@ it('creates a single inline module only when an independent query needs it', () 
   expect(stage.module).toBe(module);
   expect(generate).toHaveBeenCalledTimes(1);
   expect(createShaderModule).toHaveBeenCalledTimes(1);
+});
+
+it('waits for every submitted tile even when the last map resolves first', async () => {
+  const first = Promise.withResolvers<void>(), last = Promise.withResolvers<void>();
+  const checks = [{last: false, ready: first.promise}, {last: true, ready: last.promise}];
+  const done = vi.fn();
+  const batch = pendingMaterialChecks(checks)!.then(done);
+  last.resolve();
+  await last.promise;
+  expect(done).not.toHaveBeenCalled();
+  first.resolve();
+  await batch;
+  expect(done).toHaveBeenCalledOnce();
+  expect(pendingMaterialChecks([])).toBeUndefined();
 });

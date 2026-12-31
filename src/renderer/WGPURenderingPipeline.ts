@@ -15,7 +15,7 @@ import { WGPUCanvasSurface } from './WGPUCanvasSurface.js';
 import { WGPUScratchBuffer } from './WGPUScratchBuffer.js';
 import { WGPUScratchTexture } from './WGPUScratchTexture.js';
 import { ScratchPool } from './ScratchPool.js';
-import {captureMaterialQueue, type MaterialReceipt} from './materialReceipt.js';
+import {captureMaterialQueue, pendingMaterialChecks, type MaterialReceipt} from './materialReceipt.js';
 import { createTimeQuery, GPUTraceQueue } from './GPUTraceQueue.js';
 import { makeRenderPipeline, type TraceSettings, type RenderPipeline } from './renderPipeline.js';
 import { textureBytes } from './gpuMemory.js';
@@ -807,7 +807,6 @@ label: 'Render complete image', size: { width, height }, format: displayTexture.
       elapsedTileTime = undefined;
       (tileRenderWithPredict || tileRender).reset();
 
-      // Reset
       isFirstFrame = false;
       sampleCount = 0;
     }
@@ -1635,6 +1634,7 @@ label: 'Render complete image', size: { width, height }, format: displayTexture.
     setRealtimeDeferPostProcess(defer) { realtimeDeferPostProcess = defer; },
     getRealtimeSampleTime() { return lastGpuTraceTiming?.estimatedFullFrameTimeMs; },
     getRealtimeTileTime() { return lastGpuTraceTiming?.tileTimePerSampleMs; },
+    pendingTraceChecks() { return isFirstFrame ? undefined : pendingMaterialChecks(receipts); },
     whenTraceAvailable() { return traceQueue.whenAvailable(); },
     get presentationComplete() { return !!presentationTexture || (!!execution?.viewportGuides && resolvedSamples > 0); },
     get presentationDenoised() { return presentationDenoised; },

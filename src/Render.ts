@@ -16,7 +16,7 @@ import {acquireOIDN, type OwnedDenoiser} from './renderer/ownedDenoiser.js';
 import {OIDN_OPTION_KEYS, oidnDenoiserKey, snapshotOIDNOptions, validateOIDNOptions, type OIDNFilterOptions} from './oidnOptions.js';
 import { DEFAULT_JNLM_OPTIONS, createJNLMDenoiser, type JNLMOptions } from './renderer/jnlm.js';
 import {commonSamples, fixedTargets, maximumCount} from './renderer/fixedBudget.js';
-import type {ConvergeOptions, ConvergeResult} from './renderer/convergence.js';
+import {waitForTraceProgress, type ConvergeOptions, type ConvergeResult} from './renderer/convergence.js';
 import {expandOfflineSampleTiles, type OfflineSampleTiles} from './renderer/OfflineAdaptiveSampling.js';
 import { PreviewScaleHistory } from './renderer/previewScaleHistory.js';
 import {nextProgressiveDenoiseTarget} from './renderer/progressiveScheduler.js';
@@ -984,7 +984,7 @@ export default class Render {
           }
           if (count >= cap) break;
           if (count > before && this._engine.device) await this._engine._awaitDevice(this._engine.device.queue.onSubmittedWorkDone());
-          else await new Promise(resolve => setTimeout(resolve, 0));
+          else await waitForTraceProgress(target!.pendingTraceChecks?.(), started + timeout, options.signal);
           if (options.targetBatchTimeMs && this._engine.device && count > before) {
             const desired = Math.max(1, Math.min(batchLimit, Math.round(options.targetBatchTimeMs * (count - before) / Math.max(1, performance.now() - batchStarted))));
             batch = desired > batch ? Math.min(desired, batch * 2) : desired;
