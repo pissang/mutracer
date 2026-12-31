@@ -3,7 +3,7 @@ import {CONTINUATION_BINDING, graphBins, graphCounters, queueHeaderFields, WORKG
 import {materialBufferWgsl} from '../materialLayoutSchema.js';
 import {graphCategories, graphTerminals, type GraphIR} from './ir.js';
 
-// One sample, analytic volume. Resume at the material boundary before any NEE draws.
+// One sample, RGB surface or analytic volume. Resume at the material boundary before any NEE draws.
 // The driver must reject the sample on overflow, pending
 // work after the last wave, or any unsupported hit recorded in the header.
 const minDeferredNodes = 512;
@@ -112,7 +112,17 @@ fn orderHits(@builtin(global_invocation_id) g: vec3u) {
 }
 `;
 }
-export const deferredTrace = queue + /* wgsl */ `
+// Fixed program indices follow the positive specialized IDs. The negative
+// header address itself changes when an edit adds or removes parameter slots.
+export function graphId(specialized: number | undefined) {
+    return `fn graphId(material: i32) -> i32 {
+  let id = i32(materialsBuffer[material]._padding1);
+  ${specialized === undefined ? '' : `if (id < 0) { return ${specialized} + i32(materialsBuffer[-id].normalMapScale.x); }`}
+  return id;
+}\n`;
+}
+export function deferredTrace(volume: boolean, frames: boolean, coat: boolean) {
+    return queue + /* wgsl */ `
 var<private> graphSuspended: bool;
 var<private> graphFast: bool;
 var<private> graphMiss: bool;
@@ -130,7 +140,7 @@ fn sameBits(a:vec3f,b:vec3f) -> bool {
 fn saveSurface(si:ptr<function,SurfaceInteraction>, layer:i32) -> bool {
   if (!(*si).hit) { return false; }
   let material = (*si).materialIndex;
-  let id = i32(materialsBuffer[material]._padding1);
+  let id = graphId(material);
   if (id >= 0 && !isDeferred(id)) { return false; }
   graphSuspended = true;
   let ticket = atomicAdd(&graphQ.count, 1u);
@@ -147,29 +157,29 @@ fn saveSurface(si:ptr<function,SurfaceInteraction>, layer:i32) -> bool {
   let h = &graphQ.paths[index];
   // Reject this sample if a pre-material frame, medium or mapped normal
   // cannot be represented by the compact layout. No tolerance or rounding.
-  if (!sameBits((*si).normal, (*si).vertexNormal) || !sameBits((*si).coatNormal, (*si).vertexNormal) ||
+  if (!sameBits((*si).normal, (*si).vertexNormal) ||${coat ? ' !sameBits((*si).coatNormal, (*si).vertexNormal) ||' : ''}${frames ? `
       !sameBits((*si).directionTangent, (*si).geometryTangent) ||
-      !sameBits((*si).directionBitangent, (*si).geometryBitangent) ||
+      !sameBits((*si).directionBitangent, (*si).geometryBitangent) ||` : ''}
       (*si).mediumType != 0 || bitcast<u32>((*si).mediumAnisotropy) != 0u ||
       !sameBits((*si).mediumExtinction,vec3f(0)) || !sameBits((*si).mediumScattering,vec3f(0))) {
     atomicAdd(&graphQ.mismatch,1u);
   }
   (*h).material = material;
   (*h).position = (*si).position; (*h).normal = (*si).vertexNormal;
-  (*h).geomT = (*si).geometryTangent; (*h).geomB = (*si).geometryBitangent;
+${frames ? '  (*h).geomT = (*si).geometryTangent; (*h).geomB = (*si).geometryBitangent;' : ''}
   (*h).uv = vec4f((*si).uv,(*si).uv1);
   (*h).distance = (*si).rayT; (*h).source = (*si).sourceOrder;
   (*h).face = (*si).faceNormal; (*h).shadow = (*si).shadowOffset;
   (*h).meshTangent = (*si).tangent;
   (*h).bx = (*si).barycentrics.x; (*h).by = (*si).barycentrics.y; (*h).vertexColor = (*si).vertexColor;
   (*h).sampling = samplingBounce; (*h).bounce = bounceIndex;
-  if (layer >= 0) {
+${volume ? `  if (layer >= 0) {
     (*h).layer = layer;
     (*h).path.pixel = samplingPixel.x + samplingPixel.y * u32(rtUniform.outputSize.x);
     (*h).path.instance = (*si).instanceIndex; (*h).path.triangle = (*si).triangleIndex;
     (*h).path.rng = s0; (*h).path.counter = hashedCounter;
     (*h).path.flags = u32((*si).albedoSampled) | (u32((*si).volumeSuppressed)<<1u);
-  }
+  }` : ''}
   return true;
 }
 fn restoreSurface(si:ptr<function,SurfaceInteraction>) {
@@ -178,31 +188,32 @@ fn restoreSurface(si:ptr<function,SurfaceInteraction>) {
   (*si).instanceIndex = (*h).path.instance; (*si).materialIndex = (*h).material;
   (*si).triangleIndex = (*h).path.triangle;
   (*si).position = (*h).position; (*si).vertexNormal = (*h).normal;
-  (*si).geometryTangent = (*h).geomT; (*si).geometryBitangent = (*h).geomB;
+${frames ? '  (*si).geometryTangent = (*h).geomT; (*si).geometryBitangent = (*h).geomB;' : ''}
   (*si).uv = (*h).uv.xy; (*si).uv1 = (*h).uv.zw;
-  (*si).normal = (*h).normal; (*si).coatNormal = (*h).normal;
+  (*si).normal = (*h).normal;${coat ? ' (*si).coatNormal = (*h).normal;' : ''}
   (*si).rayT = (*h).distance; (*si).sourceOrder = (*h).source;
   (*si).faceNormal = (*h).face; (*si).shadowOffset = (*h).shadow;
-  (*si).tangent = (*h).meshTangent; (*si).directionTangent = (*h).geomT; (*si).directionBitangent = (*h).geomB;
+  (*si).tangent = (*h).meshTangent;${frames ? ' (*si).directionTangent = (*h).geomT; (*si).directionBitangent = (*h).geomB;' : ''}
   (*si).barycentrics = vec2f((*h).bx,(*h).by); (*si).vertexColor = (*h).vertexColor;
-  // Secondary paths already restore their flags and RNG from Continuation.
+${volume ? `  // Secondary paths already restore their flags and RNG from Continuation.
   if (!graphFast) {
     (*si).albedoSampled = ((*h).path.flags & 1u) != 0u;
     (*si).volumeSuppressed = ((*h).path.flags & 2u) != 0u;
     s0 = (*h).path.rng; hashedCounter = (*h).path.counter;
     samplingBounce = (*h).sampling; bounceIndex = (*h).bounce;
-  }
+  }` : ''}
   atomicAdd(&graphQ.fast,1u);
 }
 fn graphRequest(id: i32, base: i32) -> u32 {
   let index = graphLast-1u;
-  if (!graphReady || i32(materialsBuffer[graphQ.paths[index].material]._padding2)+2 != base || i32(materialsBuffer[graphQ.paths[index].material]._padding1) != id) {
+  if (!graphReady || i32(materialsBuffer[graphQ.paths[index].material]._padding2)+2 != base || graphId(graphQ.paths[index].material) != id) {
     atomicAdd(&graphQ.mismatch,1u); graphSuspended = true; return 0u;
   }
   graphReady = false;
   return index;
 }
 `;
+}
 export const deferredResult = /* wgsl */ `fn graphResult(id: i32, base: i32) -> MXResult {
   var r: MXResult;
   if (graphMiss) { return r; }
@@ -215,6 +226,15 @@ export const deferredResult = /* wgsl */ `fn graphResult(id: i32, base: i32) -> 
   r.opacity = (*h).extra.y; r.shadowOpacity = (*h).extra.z;
   return r;
 }\n`;
+
+function storeResults(g: GraphIR) {
+    let code = '';
+    for (let i=0; i<g.terminal.length; i+=3) {
+        const field = graphTerminals[g.terminal[i]];
+        code += `(*h).${slots[results.indexOf(field)]} = r.${field}; `;
+    }
+    return code;
+}
 
 export function requestFunction(g: GraphIR, id: number) {
     let load = '';
@@ -232,7 +252,9 @@ ${load}  }
 }
 `;
 }
-export function deferredModule(helpers: string, functions: string, ids: number[], bit: (name: string) => string, lanes: number) {
+export function deferredModule(helpers: string, functions: string, ids: number[], bit: (name: string) => string, lanes: number, structures: GraphIR[], options: {interpreted: boolean; direct: boolean; frames: boolean}) {
+    const {interpreted, direct, frames} = options;
+    const tangents = frames ? 'normalize((*h).geomT),normalize((*h).geomB)' : 'vec3f(1,0,0),vec3f(0,1,0)';
     return /* wgsl */ `
 ${materialBufferWgsl()}
 @group(0) @binding(1) var<storage, read> instancesBuffer: array<vec4f>;
@@ -245,26 +267,26 @@ ${functions}
 fn graphPass(@builtin(global_invocation_id) g: vec3u) {
   let lane = graphLane(g);
   if (graphQ.first + lane >= graphQ.attempted) { return; }
-  let index = readGraphIndex(sortedTicket(lane));
-  // The incoming range is dead after orderHits. Copy the permutation
-  // here because resume can overwrite the opposite half with new tickets.
+${direct ? '  let index = graphIndex(graphQ.first + lane);' : `  let index = readGraphIndex(sortedTicket(lane));`}
+  // Resume reads this range even for the first, implicitly indexed wave.
+  // The opposite half can then be reused for new tickets.
   writeGraphIndex(graphQ.first + lane, index);
   let h = &graphQ.paths[index];
-  let id = i32(materialsBuffer[(*h).material]._padding1);
+  let id = graphId((*h).material);
   let base = i32(materialsBuffer[(*h).material]._padding2)+2;
   if (id >= 0 && !(${ids.map(i=>`id == ${i}`).join(' || ') || 'false'})) { atomicAdd(&graphQ.mismatch, 1u); return; }
   let instance = (*h).path.instance;
   var r: MXResult;
-  if(id < 0) {
+${interpreted ? `  if(id < 0) {
     // The ordinary opacity entry immediately follows the surface entry.
     // Only shadow rays need to evaluate coverage in the tracing kernel.
     let lengths = vec2i(materialsBuffer[-id].color.xy);
     mx_run((1-id)*${lanes},lengths.x + lengths.y,base,MXContext((*h).uv.xy,(*h).uv.zw,(*h).position,instance,(*h).normal,normalize((*h).geomT),normalize((*h).geomB)),lengths.x,&r);
-  }
-  ${ids.map(id=>`if (id == ${id}) { r = mx_eval_${id}(base,(*h).uv.xy,(*h).uv.zw,(*h).position,(*h).normal,normalize((*h).geomT),normalize((*h).geomB),mx_w2l(instance),mx_l2w(instance),r); }`).join('\n  ')}
+  }` : ''}
+  ${ids.map(id=>`if (id == ${id}) { r = mx_eval_${id}(base,(*h).uv.xy,(*h).uv.zw,(*h).position,(*h).normal,${tangents},mx_w2l(instance),mx_l2w(instance),r); }`).join('\n  ')}
   // Packed members keep every component in f32. Only mutually exclusive
   // terminals may share storage. Fail closed if the actual program disagrees.
-  var extra = vec3f(r.coatWeight, r.opacity, r.shadowOpacity);
+${interpreted ? `  var extra = vec3f(r.coatWeight, r.opacity, r.shadowOpacity);
   if (id < 0) {
     let header = materialsBuffer[-id];
     let mask = u32(header.matType) | (u32(header.roughness) << 16u);
@@ -279,6 +301,7 @@ fn graphPass(@builtin(global_invocation_id) g: vec3u) {
   }
   (*h).color = r.baseColor; (*h).roughness = r.specularRoughness;
   (*h).shading = r.normal; (*h).extra = extra;
+` : ids.map(id => `  if (id == ${id}) { ${storeResults(structures[id-1])} }`).join('\n')}
   atomicAdd(&graphQ.medium, 1u);
 }
 `;

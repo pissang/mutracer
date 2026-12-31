@@ -861,7 +861,7 @@ ${radianceInstrumentation ? '  resetRadianceSplit();\n' : ''}  let bounceLimit =
   // The extra iteration completes the last ray query, as the legacy bounce
   // did before testing the event budget. Queries consume the preceding bounce's
   // random stream; shading advances samplingBounce only after hit completion.
-${continuation ? tail.restore(continuation) : '  for (var event = 0; event <= eventLimit; event++) {'}
+${tail.surfaceLoop(continuation, !!materialHooks.deferred, !!options.lightTree)}
 ${queryPoints ? /* wgsl */ `
     ${pendingQuery}.ray = ${mainPath}.ray;
     ${pendingQuery}.maximum = RAY_MAX_DISTANCE;
@@ -882,7 +882,7 @@ ${queryPoints ? /* wgsl */ `
       ${pendingQuery}.pending = false;
 ${materialHooks.materialXNormals ? `      if (!shadow) { materialx_normal(&${mainSi}); }` : ''}
       if (${pendingQuery}.kind != 1) {
-` : /* wgsl */ `    ${sharedGraph ? materialQuery('true', `intersectScene(${mainPath}.ray, &${mainSi}, depth, event != 0, ${mainPath}.isNextRefraction, event == 0);`, `&${mainMaterial}`, 'si', 'select(u32(depth), u32(depth + 1), (event != 0) & !sampleIgnored)', materialHooks, `${mainSi}.hit & (event < eventLimit)`) : `intersectScene(${mainPath}.ray, &${mainSi}, depth, event != 0, ${mainPath}.isNextRefraction, event == 0);
+` : materialHooks.deferred ? tail.surfaceMaterial(materialHooks, !!options.lightTree, viewport) : /* wgsl */ `    ${sharedGraph ? materialQuery('true', `intersectScene(${mainPath}.ray, &${mainSi}, depth, event != 0, ${mainPath}.isNextRefraction, event == 0);`, `&${mainMaterial}`, 'si', 'select(u32(depth), u32(depth + 1), (event != 0) & !sampleIgnored)', materialHooks, `${mainSi}.hit & (event < eventLimit)`) : `intersectScene(${mainPath}.ray, &${mainSi}, depth, event != 0, ${mainPath}.isNextRefraction, event == 0);
     ${materialCall(`&${mainMaterial}`, 'si', materialHooks)}`}
 `}
     if (event == 0) {

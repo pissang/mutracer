@@ -5,7 +5,7 @@ import rayTraceCompute, {type RayTraceInputHooks} from './wgsl/rayTrace.compute.
 import { WGPU_SCENE_FEATURE_BITS } from './WGPUSceneFeatures.js';
 import { MATERIAL_TEXTURE_DEFINES } from './materialTextureSlots.js';
 
-import type {MaterialShaderHooks} from './wgsl/materialShaderHooks.js';
+import type {MaterialQueueOptions, MaterialShaderHooks} from './wgsl/materialShaderHooks.js';
 import {WGPU_RUNTIME_VERTEX_CONSTANTS, runtimeVertexLayoutSource} from './wgpuVertexLayout.js';
 
 export interface WGPUShaderFeatures extends DenoisingGuideFeatures {
@@ -94,10 +94,12 @@ export function volumeShaderMode(constants: Record<string, boolean | number>) {
   if (constants.HAS_VOLUME_NOISE) return 'tracking';
   return constants.SINGLE_VOLUME_BOX ? 'singleBox' : 'analytic';
 }
-// The material queue resumes at the analytic volume integrator's surface checkpoint.
-export function supportsMaterialQueue(constants: Record<string, boolean | number>, sampling: number | boolean, hasAlpha: boolean) {
-  return !hasAlpha && !constants.SPECTRAL && !!constants.HAS_VOLUMES &&
-    volumeShaderMode(constants) === 'analytic' && sampling === samplingPatternCode('sobol');
+// Both RGB integrators can stop between intersection and material evaluation.
+export function materialQueueOptions(constants: Record<string, boolean | number>, sampling: number | boolean, hasAlpha: boolean): MaterialQueueOptions | undefined {
+  const volume = !!constants.HAS_VOLUMES;
+  if (hasAlpha || constants.SPECTRAL || sampling !== samplingPatternCode('sobol') ||
+      (volume && volumeShaderMode(constants) !== 'analytic')) return;
+  return {volume, coatFrames: !!constants.USE_COAT_NORMAL_FRAMES};
 }
 export function wgpuShaderSource(constants: Record<string, boolean | number>, features: WGPUShaderFeatures, bake = false, sceneIntersections?: (transparentShadows: boolean) => string, pathDiagnostic = false, inputHooks?: RayTraceInputHooks): string {
   if (!constants.HAS_VOLUMES) constants = researchTransport()?.constants(constants, features) ?? constants;

@@ -50,8 +50,7 @@ import {
   writeTraceSampling
 } from './sceneAssembly.js';
 import {reflectionCaptureStorageBuffers, tracePipelineLayout} from './tracePipelineLayout.js';
-import {graphBytes, graphCapacity} from './continuationLayout.js';
-import {CONTINUATION_BINDING, continuationMode, requestedContinuation, ContinuationResources, dispatchTrace, type TraceContinuation} from './volumeContinuation.js';
+import {CONTINUATION_BINDING, fitsMaterialQueue, preferInlineSurface, continuationMode, requestedContinuation, ContinuationResources, dispatchTrace, type TraceContinuation} from './volumeContinuation.js';
 import {WGPUBindlessMaterialData} from './WGPUBindlessMaterialData.js';
 import {WGPUBindlessTextures} from './WGPUBindlessTextures.js';
 import {bindlessShaderSource} from './wgpuBindlessSource.js';
@@ -62,7 +61,7 @@ import {
   type MaterialTextureSelection
 } from './wgpuBindless.js';
 import {wgpuMaterialConstants} from './wgpuMaterialConstants.js';
-import {shaderSourceFingerprint, shaderSourceLineCount, supportsMaterialQueue, wgpuShaderSource, wgpuPipelineConstantKeys, WGPU_SHADER_DEFINE_KEYS} from './wgpuShaderSource.js';
+import {shaderSourceFingerprint, shaderSourceLineCount, materialQueueOptions, wgpuShaderSource, wgpuPipelineConstantKeys, WGPU_SHADER_DEFINE_KEYS} from './wgpuShaderSource.js';
 import {packWgpuVertexLayout} from './wgpuVertexLayout.js';
 import {makeRayTraceUniform, withSceneVolumes, WGPU_SCENE_BUFFER_MIN_BYTES} from './wgpuSceneUniform.js';
 import {MATERIAL_FLOAT_COUNT} from './materialLayoutSchema.js';
@@ -847,6 +846,7 @@ class WGPURayTracePass {
       shareSpectralPrefix: Boolean(constants.SPECTRAL) && this._shareSpectralPrefix,
       hasDisplacement: runtimeVertexLayout || this._hasDisplacement,
       ...(runtimeVertexLayout ? {runtimeVertexLayout: true} : {}),
+      ...(preferInlineSurface(plan, !!constants.HAS_VOLUMES, this._width * this._height) ? {inlineSurface: true} : {}),
       ...(this._materialRejected ? {materialRejected: true} : {}),
       continuation: this._localContinuation, lightTree: this._spatialLights,
       caustics: this._causticKey,
@@ -886,7 +886,7 @@ class WGPURayTracePass {
     // Interpreted structures share one shader key, so a structure-set change
     // reuses the installed variant and only uploads programs.
     const signature = graphShaderKey(plan) ? baseSignature + '\n' + graphShaderKey(plan) : baseSignature;
-    return {constants, hasAlpha, hasSceneAlpha, defineCode, pipelineConstantsKeys, structureKey, capabilities, baseSignature, signature, editingFamily,
+    return {inlineSurface: structure.inlineSurface, constants, hasAlpha, hasSceneAlpha, defineCode, pipelineConstantsKeys, structureKey, capabilities, baseSignature, signature, editingFamily,
       world: this._sceneEnvironment?.world, worldKey: structure.worldKey, graphPlan: plan, fallbackSignature, continuation: structure.continuation, lightTree: structure.lightTree, blasLayoutMask: structure.blasLayoutMask, captureReflections: this._captureReflections};
   }
 
@@ -1003,7 +1003,6 @@ class WGPURayTracePass {
     };
     const device = this._device, groupIndices = bindless ? [0, 1] : [0, 1, 2];
     let startedAt = 0;
-    const splitMaterial = !this._materialRejected;
     const compile = async () => {
       startedAt = shaderCompilationNow();
       // Both transports read the camera's packed graph parameters/programs from
@@ -1012,16 +1011,14 @@ class WGPURayTracePass {
       if (shader.world) await loadMaterialGraphRuntime();
       const hooks = (split: boolean) => ({
         ...materialGraphShader(shader.graphPlan, !!constants.USE_ANISOTROPY_DIRECTIONS || !!constants.USE_COAT_NORMAL_FRAMES, !lightTracing && !photonMapping, shader.world,
-          split && !continuation && !splitGuide && !bindless && !transport && !causticKey &&
+          split && shader.graphPlan.key && !continuation && !splitGuide && !bindless && !transport && !causticKey &&
           !captureReflections && bake && !unifiedEditingQueries &&
           !lightTracing && !photonMapping && causticDiagnostics.debugGroup < 0 &&
-          supportsMaterialQueue(constants, constants.SAMPLING_PATTERN, hasAlpha) &&
-          device.limits.maxStorageBuffersPerShaderStage >= 10 && device.limits.maxStorageBufferBindingSize >= graphBytes &&
-          device.limits.maxBufferSize >= graphBytes && device.limits.maxComputeWorkgroupsPerDimension * WORKGROUP_SIZE ** 2 >= graphCapacity),
+          fitsMaterialQueue(device.limits, WORKGROUP_SIZE) ? materialQueueOptions(constants, constants.SAMPLING_PATTERN, hasAlpha) : undefined),
         materialXNormals: !!constants.USE_MATERIALX_NORMAL_MAPS,
         causticGraphFlags
       });
-      const materialHooks = hooks(splitMaterial);
+      const materialHooks = hooks(!this._materialRejected && !shader.inlineSurface);
       const emitterSource = (mode: 'lightTracing' | 'photonMapping') => {
         let code = getCausticsRuntime()!.causticLightCompute(constants, blasLayoutMask, hasDisplacement, mode, '',
           causticDiagnostics.fullEmissionRandom !== false, true, true, false, true,
@@ -1110,7 +1107,7 @@ class WGPURayTracePass {
       const {clock} = deviceCompileProfile(device), timing = clock.start(shaderCompilationNow());
       const request = requestTracePipelines(this._shaderCache, layout, {module, constants: pipelineConstants},
         variant.diagnostics, startedAt);
-      const graphRequest = deferred ? requestMaterialPipelines(this._shaderCache, layout, module, deferred) : undefined;
+      const graphRequest = deferred ? requestMaterialPipelines(this._shaderCache, layout, module, deferred, materialHooks.directGraph) : undefined;
       const scope = device.popErrorScope().catch(() => null);
       let pipeline: GPUComputePipeline;
       try {
@@ -1647,7 +1644,7 @@ class WGPURayTracePass {
         this._activeVariant.guidePipeline, this._rayTraceBindGroups, dispatchWidth, dispatchHeight);
     } else {
       dispatchTrace(pass, this._rayTracePipeline, this._rayTraceBindGroups, dispatchWidth, dispatchHeight,
-        this._transport?.workgroupSize ?? WORKGROUP_SIZE, this._queues?.current, this, this._activeVariant?.material);
+        this._transport?.workgroupSize ?? WORKGROUP_SIZE, this._queues?.current, this, this._activeVariant?.material, this._activeVariant?.material && this._rtUniform.views.bounces[0]);
     }
     pass.end();
     if (this._lightTracing && this._causticLight) {

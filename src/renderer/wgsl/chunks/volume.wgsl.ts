@@ -413,7 +413,6 @@ export function createVolumeIntegratorWgsl(
   // Keep the loop when SPECTRAL is an overridable pipeline constant.
   const channels = spectral === false ? '{\n    let channel = 0;' : 'for (var channel = 0; channel < count; channel++) {';
   const checkpoint = !!materialHooks.deferred && mode === 'analytic' && lighting;
-  const packFlags = tail.pathFlags(false);
   const resume = continuation !== undefined && !tail.probing(continuation);
   const singleBox = mode === 'singleBox';
   const tracking = mode === 'tracking';
@@ -457,21 +456,7 @@ ${radianceOutputs ? '  resetRadianceSplit();\n' : ''}  let originalPath = path;
   let cameraLighting = indexed && volumeLightBudget() != 1u &&
     ((opaque && (ma.materialType == STANDARD || ma.materialType == UNLIT)) ||
      (!si.hit && sampleSceneBackground(ray).a >= 1.0));` : ''}
-${checkpoint ? `
-  if (graphFast) {
-    let h = &graphQ.paths[graphLast-1u];
-    let p = (*h).path;
-    path.ray = Ray(p.origin, p.near, p.direction, p.order);
-    path.li = p.li; path.alpha = p.alpha; path.beta = p.beta; path.scatteringPdf = p.pdf;
-${lightTree ? '    path.lightTreeOrigin = (*h).origin;' : ''}
-    ${packFlags.map((v,i) => `${v} = (p.flags & ${1 << i}u) != 0u;`).join('\n    ')}
-    s0 = p.rng; hashedCounter = p.counter;
-    samplingBounce = (*h).sampling; bounceIndex = (*h).bounce;
-    resample = (p.flags & 1024u) != 0u;
-    first = false; query = true; event = i32(p.flags >> 16u); depth = -1 - (*h).layer;
-    previewLighting = (p.flags & 2048u) != 0u;
-  }
-` : ''}${continuation ? tail.restore(continuation) + '\n' : ''}  let bounceLimit = max(rtUniform.bounces, 0);
+${checkpoint ? tail.graphRestore(false, !!lightTree) : ''}${continuation ? tail.restore(continuation) + '\n' : ''}  let bounceLimit = max(rtUniform.bounces, 0);
   let limit = min(bounceLimit * ${PATH_EVENTS_PER_BOUNCE}, ${maxPathEvents});
 ${sharePrefix ? /* wgsl */ `  let spSlot = spCall; spCall++;
   if (spActive && spChannel > 1 && spCompleted[spSlot].ready) { return spReplay(spSlot, outAux); }
@@ -483,24 +468,7 @@ ${sharePrefix ? /* wgsl */ `  let spSlot = spCall; spCall++;
 ` : ''}  for (var step = 0; step < ${(maxPathEvents + 1) * 2 + 2}; step++) {
     let mxQuery = ${sharePrefix ? '!spResume && query' : 'query'};
 ${checkpoint ? `    if (mxQuery) {
-      if (graphReady) {
-        restoreSurface(&si);
-      } else {
-        intersectScene(path.ray, &si, depth, event != 0, path.isNextRefraction, false);
-        if (saveSurface(&si,-1)) {
-          if (graphSave != 0u) {
-            if (!traceVolume || !graphEligible || split) { atomicAdd(&graphQ.misses,1u); }
-            let h = &graphQ.paths[graphSave-1u];
-            let flags = ${packFlags.map((v,i)=>`select(0u,${1<<i}u,${v})`).join(' | ')} | select(0u,1024u,resample) | select(0u,2048u,previewLighting);
-            (*h).path = Continuation(path.ray.o,path.ray.tMin,path.ray.d,path.ray.minOrder,path.li,path.alpha,
-              path.beta,path.scatteringPdf,s0,select((*outAux).albedo,graphAlbedo,graphTr<1.),graphTr,
-              select((*outAux).normal,graphNormal,graphTr<1.),samplingPixel.x + samplingPixel.y * u32(rtUniform.outputSize.x),flags | (u32(event)<<16u),hashedCounter,si.triangleIndex,si.instanceIndex);
-            ${lightTree ? '(*h).origin = path.lightTreeOrigin; ' : ''}(*h).layer = -1 - depth;
-            (*h).maximum = graphMax;
-          }
-          return vec4f(0);
-        }
-      }
+      ${tail.graphQuery(false, !!lightTree)}
     }` : '    if (mxQuery) { intersectScene(path.ray, &si, depth, event != 0, path.isNextRefraction, false); }'}
 ${materialHooks.graph?.precomputed !== undefined ? `    mx_vertex(mxQuery, &ma, &si, u32(depth), true);
     if (mxQuery) {${materialHooks.materialXNormals ? '\n      materialx_normal(&si);' : ''}` : `    if (mxQuery) {

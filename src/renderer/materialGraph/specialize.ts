@@ -1,7 +1,7 @@
 import {extendedProgram} from './fixed.js';
-import {deferGraph, deferredModule, deferredResult, deferredTrace, graphOrdering, requestFunction, supportsDeferredResults} from './deferred.js';
+import {graphId, deferGraph, deferredModule, deferredResult, deferredTrace, graphOrdering, requestFunction, supportsDeferredResults} from './deferred.js';
 import {LANES} from './bytecode.js';
-import type {MaterialShaderHooks} from '../wgsl/materialShaderHooks.js';
+import type {MaterialQueueOptions, MaterialShaderHooks} from '../wgsl/materialShaderHooks.js';
 // MaterialX 1.39.4 operator semantics: https://github.com/AcademySoftwareFoundation/MaterialX/tree/v1.39.4/libraries/stdlib
 // See THIRD_PARTY_NOTICES.md and LICENSES/MaterialX-*.txt.
 import {noiseShader, type PerlinMode} from './noiseShader.js';
@@ -40,7 +40,16 @@ export interface GraphInterpreterOptions { terminals: readonly string[]; /** Ine
  * candidates' emission in one loop at `mx_vertex`, its only graph call site;
  * `getMaterialPrecomputed` and light sampling read those results. Every extra
  * inlined evaluator otherwise costs about as much compile time as the first. */
-export function materialGraphShaderIR(structures: GraphIR[], frames = true, interpreter?: GraphInterpreterOptions, shared = false, litEmission = true, world: GraphIR[] = [], split = false): MaterialShaderHooks {
+export function materialGraphShaderIR(structures: GraphIR[], frames = true, interpreter?: GraphInterpreterOptions, shared = false, litEmission = true, world: GraphIR[] = [], queue?: MaterialQueueOptions): MaterialShaderHooks {
+    // Specialize only the separate surface module. AOVs and fallback keep the
+    // original interpreter and the exact same packed parameter records.
+    let programOffset: number | undefined;
+    const programs = interpreter?.fixedPrograms;
+    if (queue && !queue.volume && programs?.length && programs.every(p => !!p?.queuedSurface)) {
+        programOffset = structures.length;
+        structures = structures.concat(programs.map(p => p!.queuedSurface!));
+        interpreter = undefined;
+    }
     const environment = world.length ? worldShader(world) : undefined;
     if (!structures.length && !interpreter) return environment ? {environment: graphMathShaderIR(world) + environment} : {};
     const indexedResults = !!interpreter?.indexedResults && !structures.length;
@@ -71,16 +80,16 @@ export function materialGraphShaderIR(structures: GraphIR[], frames = true, inte
 }
 `;
     let surfaceRunner = '';
-    const canPack = split && shareInterpreter && frames && !sharedOpacity && !indexedResults &&
+    const canPack = queue && (!queue.volume ? !interpreter : shareInterpreter && frames && !sharedOpacity && !indexedResults &&
         !!interpreter?.emission && !!interpreter.families && !interpreter.families.has(GraphOp.Image) &&
-        supportsDeferredResults(used);
+        supportsDeferredResults(used));
     const deferred = structures.map(g => canPack && deferGraph(g));
     const extended = !!interpreter?.fixedPrograms?.some(extendedProgram);
     const useQueue = canPack && (extended || deferred.includes(true));
     // Queued surfaces already run in a different kernel. Evaluate emission
     // directly at the sampled triangle instead of selecting each light twice.
     const sharedSite = shareInterpreter && !useQueue;
-    if (useQueue) declarations += deferredTrace;
+    if (useQueue) declarations += graphId(programOffset) + deferredTrace(queue.volume, frames, queue.coatFrames || coatNormal);
     const fixed = useQueue ? interpreter?.fixedPrograms : undefined;
     // Keep the original lattice loop for specialized surface functions.
     const perlin = interpreter?.flatPerlin ? 'flat' : 'nested';
@@ -89,8 +98,8 @@ export function materialGraphShaderIR(structures: GraphIR[], frames = true, inte
     let inlineFamilies = interpreter?.families;
     if (useQueue) {
         const queries = new Set<GraphOp>();
-        interpreter.emission?.forEach(op => queries.add(op));
-        interpreter.opacity?.forEach(op => queries.add(op));
+        interpreter?.emission?.forEach(op => queries.add(op));
+        interpreter?.opacity?.forEach(op => queries.add(op));
         inlineFamilies = queries;
     }
     const graphMath = (mode: PerlinMode, graphs: GraphIR[], families?: ReadonlySet<GraphOp>) => graphMathShaderIR(
@@ -109,7 +118,10 @@ export function materialGraphShaderIR(structures: GraphIR[], frames = true, inte
             functions += source;
         } else declarations += source;
     });
-    if (useQueue) declarations += graphOrdering(deferredIds[deferredIds.length - 1] ?? 0) + `fn isDeferred(id:i32) -> bool { return ${deferredIds.map(i=>`id == ${i}`).join(' || ') || 'false'}; }\n`;
+    // For one or two specialized branches sorting costs more than divergence.
+    const directGraph = useQueue && !interpreter && deferredIds.length <= 2;
+    if (useQueue && !directGraph) declarations += graphOrdering(deferredIds[deferredIds.length - 1] ?? 0);
+    if (useQueue) declarations += `fn isDeferred(id:i32) -> bool { return ${deferredIds.map(i=>`id == ${i}`).join(' || ') || 'false'}; }\n`;
     const evaluator = (i: number) => deferredIds.includes(i+1) ? `mx_request_${i+1}` : `mx_eval_${i+1}`;
     const transform = (i: number, instance: string) => deferredIds.includes(i+1)
         ? instance : `mx_w2l(${instance}), mx_l2w(${instance})`;
@@ -165,7 +177,7 @@ export function materialGraphShaderIR(structures: GraphIR[], frames = true, inte
         return `      ${p(field)} = ${value};\n`;
     };
     const base = 'i32(materialsBuffer[materialIndex]._padding2)';
-    const id = 'i32(materialsBuffer[materialIndex]._padding1)';
+    const id = useQueue ? 'graphId(materialIndex)' : 'i32(materialsBuffer[materialIndex]._padding1)';
     // `pre` reads results that mx_vertex evaluated at the integrator's shared graph site.
     // Caustic emitters sample constant lit emission. Keep hit emission (including
     // coat absorption) identical while still applying every surface graph output.
@@ -233,9 +245,9 @@ export function materialGraphShaderIR(structures: GraphIR[], frames = true, inte
         const init=used.map(field=>`  ${resultWrite('result',field,field==='emissionColor'?'mx_parameter(base,0).rgb':field==='emissionLuminance'?'mx_parameter(base,1).x':field==='coatColor'?'data.coatColor':field==='coatWeight'?'coatWeight':zero(field))}`).join('\n');
         declarations+=`fn mx_emission(materialIndex:i32,uv:vec2f,uv1:vec2f,position:vec3f,instanceIndex:i32,normal:vec3f,fallback:vec3f) -> vec3f {
   let data=materialsBuffer[materialIndex];
-  let id=i32(data._padding1); let base=i32(data._padding2);${useQueue ? `
+  let id=${useQueue ? 'graphId(materialIndex)' : 'i32(data._padding1)'}; let base=i32(data._padding2);${useQueue ? `
   // Auxiliary volume draws use their own dimensions and no surface light sample.
-  if (id == 0 || samplingBounce != bounceIndex) { return fallback; }
+  if (id == 0${queue?.volume ? ' || samplingBounce != bounceIndex' : ''}) { return fallback; }
   // A queued surface result belongs to the hit, never to a sampled light.
   if (isDeferred(id)) {
     atomicAdd(&graphQ.lights,1u); atomicAdd(&graphQ.mismatch,1u);
@@ -352,12 +364,13 @@ fn mx_nee_random(candidate:u32) -> vec3f {
 }
 `;
     }
-    const hooks: MaterialShaderHooks = {environment, graph: {declarations, evaluate: body, opacity, coatNormal, emission:lightEmission, ...(interpreter ? {interpreter: true} : {}), ...(sharedSite ? {precomputed: surfaceBody(true)} : {}),
+    const hooks: MaterialShaderHooks = {environment, graph: {declarations, evaluate: body, opacity, coatNormal, emission:lightEmission, ...(interpreter || programOffset !== undefined ? {interpreter: true} : {}), ...(sharedSite ? {precomputed: surfaceBody(true)} : {}),
         ...(sharedOpacity ? {precomputedOpacity: structures.some(g => hasTerminal(g, 'opacity')) ?
             `select(mx_opacity(materialIndex,uv,uv1,mx_si.position,instanceIndex,matData.alpha,false), clamp(${resultRead('mx_pre','opacity')},0.0,1.0), i32(matData._padding1) < 0)` :
             `clamp(${resultRead('mx_pre','opacity')},0.0,1.0)`} : {})}};
-    if (useQueue) hooks.deferred = deferredModule(parameter + matrix(true) + matrix(false) +
-        record + graphMath(extended && !deferredIds.length ? 'sharedHash' : perlin, structures, interpreter.families) + surfaceRunner, functions, deferredIds, bit, LANES);
+    if (directGraph) hooks.directGraph = true;
+    if (useQueue) hooks.deferred = deferredModule(graphId(programOffset) + parameter + matrix(true) + matrix(false) +
+        record + graphMath(extended && !deferredIds.length ? 'sharedHash' : perlin, structures, interpreter?.families) + surfaceRunner, functions, deferredIds, bit, LANES, structures, {interpreted: !!interpreter, direct: !!directGraph, frames});
     return hooks;
 }
 

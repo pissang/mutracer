@@ -1,3 +1,4 @@
+import {materialCall, type MaterialShaderHooks} from '../materialShaderHooks.js';
 import {surveyLanes, CONTINUATION_BINDING, probeGroups, probeMasks, probeWords, queueHeaderFields, type PathContinuation} from '../../continuationLayout.js';
 
 const nextDepth = 3;
@@ -197,4 +198,68 @@ export function graphCoordinates(edge: number) {
     graphFast = graphQ.paths[index].layer < 0;
     graphReady = true;
   }`;
+}
+
+// The material boundary is after traversal and before any material or light
+// draws. In particular depth has not advanced yet for a secondary surface.
+export function surfaceLoop(mode: PathContinuation | undefined, deferred: boolean, lightTree: boolean) {
+  if (deferred) return `  var startEvent = 0;
+${graphRestore(true, lightTree)}  for (var event = startEvent; event <= eventLimit; event++) {`;
+  return mode ? restore(mode) : '  for (var event = 0; event <= eventLimit; event++) {';
+}
+
+export function surfaceMaterial(hooks: MaterialShaderHooks, lightTree: boolean, viewport: boolean) {
+  return `    ${graphQuery(true, lightTree, viewport)}
+    graphMiss = !si.hit;
+    ${materialCall('&ma', 'si', hooks)}
+    graphMiss = false;
+    if (graphSuspended) { return vec4f(0); }
+`;
+}
+
+export function graphRestore(surface: boolean, lightTree: boolean) {
+  const flags = pathFlags(surface);
+  if (surface) flags.push('sampleIgnored');
+  return /* wgsl */ `
+  if (graphFast) {
+    let h = &graphQ.paths[graphLast-1u];
+    let p = (*h).path;
+    path.ray = Ray(p.origin, p.near, p.direction, p.order);
+    path.li = p.li; path.alpha = p.alpha; path.beta = p.beta; path.scatteringPdf = p.pdf;
+${lightTree ? '    path.lightTreeOrigin = (*h).origin;' : ''}
+    ${flags.map((v,i) => `${v} = (p.flags & ${1 << i}u) != 0u;`).join('\n    ')}
+    s0 = p.rng; hashedCounter = p.counter;
+    samplingBounce = (*h).sampling; bounceIndex = (*h).bounce;
+    depth = -1 - (*h).layer;
+    ${surface ? `(*outAux).albedo = p.albedo; (*outAux).normal = p.normal;
+    startEvent = i32(p.flags >> 16u);` : `resample = (p.flags & 1024u) != 0u;
+    first = false; query = true; event = i32(p.flags >> 16u);
+    previewLighting = (p.flags & 2048u) != 0u;`}
+  }
+`;
+}
+
+export function graphQuery(surface: boolean, lightTree: boolean, viewport = false) {
+  const flags = pathFlags(surface);
+  if (surface) flags.push('sampleIgnored');
+  else flags.push('resample', 'previewLighting');
+  return /* wgsl */ `if (graphReady) {
+        restoreSurface(&si);
+      } else {
+        intersectScene(path.ray, &si, depth, event != 0, path.isNextRefraction, ${surface ? 'event == 0' : 'false'});
+        if (saveSurface(&si,-1)) {
+          if (graphSave != 0u) {
+            // An unfinished guide walk needs more state than the compact hit.
+            if (${surface ? 'event != 0 && !si.albedoSampled' : '!traceVolume || !graphEligible || split'}) { atomicAdd(&graphQ.misses,1u); }
+            let h = &graphQ.paths[graphSave-1u];
+            let flags = ${flags.map((v,i)=>`select(0u,${1<<i}u,${v})`).join(' | ')};
+            (*h).path = Continuation(path.ray.o,path.ray.tMin,path.ray.d,path.ray.minOrder,path.li,path.alpha,
+              path.beta,path.scatteringPdf,s0,${surface ? '(*outAux).albedo,1.,(*outAux).normal' : `select((*outAux).albedo,graphAlbedo,graphTr<1.),graphTr,
+              select((*outAux).normal,graphNormal,graphTr<1.)`},samplingPixel.x + samplingPixel.y * u32(rtUniform.outputSize.x),flags | (u32(event)<<16u),hashedCounter,si.triangleIndex,si.instanceIndex);
+            ${lightTree ? '(*h).origin = path.lightTreeOrigin; ' : ''}(*h).layer = -1 - depth;
+            ${surface ? viewport ? 'accumulateGuideMaterial((*h).path.pixel);' : '' : '(*h).maximum = graphMax;'}
+          }
+          return vec4f(0);
+        }
+      }`;
 }

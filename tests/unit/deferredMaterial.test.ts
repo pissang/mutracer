@@ -11,7 +11,7 @@ import {dispatchTrace} from '../../src/renderer/volumeContinuation';
 it('matches the hit buffer to both indirect dispatch layouts', () => {
   vi.stubGlobal('GPUShaderStage', {COMPUTE: 4});
   try {
-    const {structs, storages} = makeShaderDataDefinitions(deferredTrace);
+    const {structs, storages} = makeShaderDataDefinitions(deferredTrace(true, true, true));
     expect(storages.graphQ.binding).toBe(CONTINUATION_BINDING);
     expect(structs.GraphQueue.fields.paths.offset).toBe(graphHeader);
     expect(structs.GraphQueue.fields.bins.offset).toBe(graphReceiptBytes);
@@ -68,6 +68,10 @@ it('uses the same compact range for each material evaluation and its resume', ()
   dispatchTrace(pass, trace, [], 16, 16, WORKGROUP_SIZE, queue, undefined, material);
   expect(calls).toEqual(['reset', 'trace', 'direct',
     ...Array.from({length: materialWaves}, () => ['prepare', 'count', 'order', 'evaluate', 'trace']).flat()]);
+  calls.length = 0;
+  dispatchTrace(pass, trace, [], 16, 16, WORKGROUP_SIZE, queue, undefined, material.slice(2), 4);
+  expect(calls).toEqual(['reset', 'trace', 'direct',
+    ...Array.from({length: 6}, () => ['prepare', 'evaluate', 'trace']).flat()]);
 });
 
 it('rejects truncated, pending or unsupported material receipts before publication', () => {

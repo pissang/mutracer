@@ -25,6 +25,13 @@ pub(super) fn has_deferred_materials(scene: &Scene) -> bool {
         .is_some_and(|l| l.deferred_materials)
 }
 
+pub(super) fn surface_bytecode(scene: &Scene) -> bool {
+    scene
+        .native_layout
+        .as_ref()
+        .is_some_and(|l| l.surface_bytecode)
+}
+
 pub(super) fn defer_inline(scene: &Scene) -> bool {
     has_deferred_materials(scene) && Config::read().for_target(true).mode == wire::MATERIAL
 }
@@ -175,11 +182,13 @@ impl Request {
         })?;
         if packet.volume == wire::MATERIAL {
             // Prepare metadata outside the registry. Compile only if verification fails.
-            packet
-                .scratch
-                .as_mut()
-                .ok_or("Missing material queue")?
-                .guard = Some(Arc::new(material::Guard::new(build(0)?)));
+            let queue = packet.scratch.as_mut().ok_or("Missing material queue")?;
+            let at = layout::ray_uniform::BOUNCES;
+            let bounces = i32::from_le_bytes(packet.trace[at..at + 4].try_into().unwrap());
+            queue.guard = Some(Arc::new(material::Guard::new(build(0)?)));
+            if let Some(dispatch) = queue.dispatch.as_mut() {
+                dispatch.bounces = bounces.max(0) as usize;
+            }
         }
         Ok(packet)
     }
@@ -275,7 +284,11 @@ fn plan(
 ) -> Request {
     let config =
         config.for_target(options.sample_tiles.is_none() && has_deferred_materials(&scene.scene));
-    if config.mode == 0 || !eligible(scene, options, reflected) {
+    if config.mode == 0
+        || !eligible(scene, options, reflected)
+        || (config.mode == wire::MATERIAL
+            && material::prefer_inline(&scene.scene, scene.hardware.is_some(), size))
+    {
         return Request::default();
     }
     if config.mode == wire::BOX {
@@ -468,6 +481,11 @@ impl Viewport {
     ) -> Request {
         let gpu = &snapshot.gpu;
         let config = Config::read().for_target(has_deferred_materials(&snapshot.scene));
+        if config.mode == wire::MATERIAL
+            && material::prefer_inline(&snapshot.scene, snapshot.hardware, size)
+        {
+            return Request::default();
+        }
         if config.mode == 0 || config.mode == wire::BOX {
             return Request {
                 mode: config.mode,
@@ -577,6 +595,7 @@ pub(super) struct Dispatch {
     pub(super) args: wgpu::Buffer,
     pub(super) height: u32,
     pub(super) slots: u32,
+    bounces: usize,
     reset: Stage,
     prepare: Stage,
 }
@@ -687,6 +706,7 @@ impl Queue {
                 args,
                 height: slots.div_ceil(wire::RESUME_WIDTH) as u32,
                 slots: slots as u32,
+                bounces: wire::GRAPH_WAVES,
                 reset,
                 prepare,
             }),

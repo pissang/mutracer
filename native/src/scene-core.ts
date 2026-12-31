@@ -70,7 +70,7 @@ import { ALL_MATERIAL_SHADER_CAPABILITIES, ALL_LIGHT_SHADER_CAPABILITIES, lightS
 import { VOLUME_SAMPLES_MASK, wgpuSceneFeatureFlags } from '../../src/renderer/WGPUSceneFeatures.js';
 import { nativeIntersections, nativeHitDiagnostics } from './intersections.wgsl.js';
 import {nativeGraphFeatures, productionShader, type SceneShader} from './scene-shader.js';
-import {supportsMaterialQueue, wgpuShaderSource} from '../../src/renderer/wgpuShaderSource.js';
+import {materialQueueOptions, wgpuShaderSource} from '../../src/renderer/wgpuShaderSource.js';
 import {volumeTarget, targetPacket} from './volume-target.js';
 import {readVolumes, sceneTraceUniform} from './volumes.js';
 import { copyTraceUniform, WGPU_SCENE_BUFFER_MIN_BYTES } from '../../src/renderer/wgpuSceneUniform.js';
@@ -82,7 +82,7 @@ interface NativeLayout {
   indexed?: boolean; hardwareGeometries?: HardwareGeometry[];
   instanceCount?: number; instanceCapacity?: number;
   bvhCapacityBytes?: number; tlasCapacityBytes?: number; attributeCapacityBytes?: number;
-  materialGraphs?: NativeGraphPlan['diagnostics']; deferredMaterials?: boolean;
+  materialGraphs?: NativeGraphPlan['diagnostics']; deferredMaterials?: boolean; surfaceBytecode?: boolean;
 }
 function nativeLayoutBytes(layout: NativeLayout, blasOffset: number, isEmpty: boolean, instanceCount = layout.instanceCount): Uint8Array {
   return new TextEncoder().encode(JSON.stringify({...layout, blasOffset, isEmpty, instanceCount}));
@@ -243,8 +243,8 @@ export function sceneTargetParameters(bytes: Uint8Array, token: number): Uint8Ar
     const radianceOutputs = u[6] === 1;
     const centerMaterialAov = u[7] === 1;
     const split = !!(configuration.variants & CONTINUATION.MATERIAL) && (!frameInputs || viewport) &&
-      !configuration.causticFlags && !raster && !radianceOutputs && !centerMaterialAov &&
-      supportsMaterialQueue(constants, configuration.sampling.code, hasAlpha);
+      !configuration.causticFlags && !raster && !radianceOutputs && !centerMaterialAov ?
+      materialQueueOptions(constants, configuration.sampling.code, hasAlpha) : undefined;
     let frameFeatures = nativeGraphFeatures({...state.shader.features, hasAlpha,
       shareSpectralPrefix: Boolean(constants.SPECTRAL) && !!(qualityFlags & 2)}, state.shader.graphs, split);
     if (raster) frameFeatures.rasterWindow = true;
@@ -678,7 +678,7 @@ function composeScene(input: DecodedScene, prepared: PreparedScene, tlas: Flatte
   const rt = sceneTraceUniform(input.volumes, constants);
   // Deformation can activate degenerate emitters. Keep them available even
   // when specializing analytic lights for expensive queued material shaders.
-  const deferredMaterials = !!constants.HAS_VOLUMES && deferredCandidate(graphPlan);
+  const deferredMaterials = deferredCandidate(graphPlan, !constants.HAS_VOLUMES);
   constants.MATERIAL_CAPABILITIES = ALL_MATERIAL_SHADER_CAPABILITIES;
   constants.LIGHT_CAPABILITIES = deferredMaterials ? lightShaderCapabilities(lights.map(l => l.type), emissive.length) | LIGHT_SHADER_CAPABILITIES.emissive : ALL_LIGHT_SHADER_CAPABILITIES;
   updateSceneShaderCapabilities(constants);
@@ -735,7 +735,7 @@ function composeScene(input: DecodedScene, prepared: PreparedScene, tlas: Flatte
   add(RESOURCE.DISPLACEMENT, KIND.TEXTURE, new Uint8Array(new Float32Array([Number.MAX_SAFE_INTEGER]).buffer), 1, 1, 1, FORMAT.R32_FLOAT);
   const nativeLayout: NativeLayout = {
     materialGraphs:graphPlan.diagnostics.length?graphPlan.diagnostics:undefined,
-    deferredMaterials: deferredMaterials || undefined,
+    deferredMaterials: deferredMaterials || undefined, surfaceBytecode: (deferredMaterials && !constants.HAS_VOLUMES && !!graphPlan.programs.size) || undefined,
     hasAlpha: Boolean(constants.HAS_ALPHA), attributeStrideBytes: stride * 4,
     positionOffsetBytes: offsets[0] * 4, blasOffset: rt.views.blasOffset[0],
     isEmpty: rt.views.isEmpty[0] !== 0, bevel: rt.views.bevel[0] !== 0,

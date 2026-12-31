@@ -1,4 +1,4 @@
-import {extendedProgram, sceneGraphProgram} from './fixed.js';
+import {fixedProgramTier, sceneGraphProgram} from './fixed.js';
 import {graphEmissionProposal} from '../materialEmission.js';
 import {createMaterialBufferData} from '../materialParams.js';
 import {packMaterialBuffer} from '../materialLayout.js';
@@ -293,10 +293,11 @@ export class MaterialGraphState {
         const {model, budget} = this.deviceBudget();
         if (this.tiers?.key === key && this.tiers.planner === planner && this.tiers.model.msPerKB === model.msPerKB && this.tiers.model.interpreterMsPerKB === model.interpreterMsPerKB &&
             this.tiers.capKB === this.capKB) return this.tiers;
-        if (planner.tier !== 'specialized' && this.interpreterAvailable && structures.some(g => extendedProgram(this.program(g)))) {
-            const specialized = structures.filter(g => !this.program(g)), fixed = new Map<string, GraphProgram>();
-            for (const g of structures) { const program = this.program(g); if (program) fixed.set(g.key, program); }
-            const interpreter = interpreterConfig(Array.from(fixed.values()));
+        const tier = fixedProgramTier(structures.map(g => this.program(g)));
+        if (planner.tier !== 'specialized' && this.interpreterAvailable && tier) {
+            const fixed = new Map<string, GraphProgram>();
+            for (const g of structures) { const p = this.program(g); if (p && (tier !== 'surface' || p.queuedSurface)) fixed.set(g.key, p); }
+            const specialized = structures.filter(g => !fixed.has(g.key)), interpreter = interpreterConfig(Array.from(fixed.values()));
             const shape = {...this.shape(specialized, interpreter, structures), fixed, shaderKey: `fixed:${planner.salt}:${key}`};
             return this.tiers = {key, planner, model, capKB: this.capKB, shape, interpreter: !!interpreter, estimatedMs: this.compileMs(shape)};
         }
@@ -363,7 +364,7 @@ export class MaterialGraphState {
     private chooseServing(base: PlanBase, materials: OpenPBRMaterial[]): GraphTierShape {
         const {key, structures, graphs} = base;
         for (const g of structures) if (this.program(g)) for (const t in g.terminal) this.seenTerminals.add(t);
-        if (planner.tier !== 'auto' || !this.interpreterAvailable || structures.some(g => extendedProgram(this.program(g)))) return this.decideTiers(key, structures, materials, graphs).shape;
+        if (planner.tier !== 'auto' || !this.interpreterAvailable || fixedProgramTier(structures.map(g => this.program(g)))) return this.decideTiers(key, structures, materials, graphs).shape;
         const installed = this.active.key ? this.naturalShape() : undefined;
         // Incremental edit: the installed variant keeps its specialized code and runs
         // new or changed structures as interpreter programs.
@@ -460,7 +461,6 @@ export class MaterialGraphState {
         else
             this.status = 'compiling';
     }
-    /** Shape the backend should install now. */
     private target(): GraphTierShape {
         const upgrade = this.upgrade && (this.phase === 'compiling' || this.phase === 'done' || this.phase === 'verifying' && this.verifier!.tier === 'final');
         return upgrade ? this.upgrade! : this.serving!;

@@ -2,6 +2,26 @@
 use super::*;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
+// On small software rasters the fixed cost of dispatch, receipt readback
+// and fragment launch exceeds the cost of running the existing bytecode.
+pub(super) fn prefer_inline(scene: &Scene, hardware: bool, size: [u32; 2]) -> bool {
+    !hardware
+        && surface_bytecode(scene)
+        && u64::from(size[0]) * u64::from(size[1]) < wire::MIN_MATERIAL_PIXELS as u64
+}
+
+impl Dispatch {
+    pub(crate) fn waves(&self, stages: usize) -> usize {
+        match stages {
+            0 => 1,
+            // Primary, each opaque scatter and the final query. Longer
+            // walks are retried inline if the last range is still live.
+            1 => wire::GRAPH_WAVES.min(self.bounces + 2),
+            _ => wire::GRAPH_WAVES,
+        }
+    }
+}
+
 pub(super) struct Guard {
     retry: std::sync::Mutex<Option<scene::TargetPacket>>,
     pending: AtomicUsize,

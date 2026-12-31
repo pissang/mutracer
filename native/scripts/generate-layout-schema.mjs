@@ -8,7 +8,7 @@ const schema=await import('data:text/javascript;base64,'+Buffer.from(bundle.outp
 const queueBundle=await build({entryPoints:[resolve(root,'src/renderer/continuationLayout.ts')],bundle:true,write:false,platform:'node',format:'esm'});
 const queue=await import('data:text/javascript;base64,'+Buffer.from(queueBundle.outputFiles[0].contents).toString('base64'));
 const continuation={TARGET_PACKET:5, BOX:64, COMPACT:128, COUNT:256, SURFACE:512, PROBE:1024, ON:2048,
-  MATERIAL:16384, GRAPH_MIB:queue.graphMiB, GRAPH_HEADER:queue.graphHeader, GRAPH_RECEIPT:queue.graphReceiptBytes, GRAPH_STRIDE:queue.graphStride, GRAPH_WAVES:queue.materialWaves,
+  MATERIAL:16384, MIN_MATERIAL_PIXELS:queue.minMaterialQueuePixels, GRAPH_MIB:queue.graphMiB, GRAPH_HEADER:queue.graphHeader, GRAPH_RECEIPT:queue.graphReceiptBytes, GRAPH_STRIDE:queue.graphStride, GRAPH_WAVES:queue.materialWaves,
   PROBE_GROUPS:queue.probeGroups, PROBE_WORDS:queue.probeWords, ...queue.probeMasks, BINDING:queue.CONTINUATION_BINDING, BYTES:queue.bufferBytes, ARGS:queue.argsBytes,
   DRAW_ARGS:queue.drawArgsBytes, RESUME_WIDTH:queue.resumeWidth,
   STRIDE:queue.CONTINUATION_BYTES, HEADER:queue.CONTINUATION_HEADER_BYTES, DEFAULT_MIB:queue.defaultMiB,

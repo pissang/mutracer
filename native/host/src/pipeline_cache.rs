@@ -14,6 +14,7 @@ pub(crate) struct MainKey {
     source: String,
     defer_inline: bool,
     raster: bool,
+    fragment_visible: bool,
     pub(crate) entry: String,
     pub(crate) layout: Vec<Vec<wgpu::BindGroupLayoutEntry>>,
     pub(crate) hardware: bool,
@@ -194,6 +195,7 @@ pub(super) fn compile_pipeline(
 impl PipelineKey {
     fn with_continuation(mut self, mode: usize) -> Result<Self> {
         if mode == layout::continuation::MATERIAL {
+            self.main.raster = true;
             let boundary = self
                 .main
                 .source
@@ -212,7 +214,10 @@ impl PipelineKey {
                 source,
                 defer_inline: false,
                 // Keep stage visibility identical across the scene, queued targets and retries.
-                raster: hardware || continuation::has_deferred_materials(scene),
+                fragment_visible: hardware || continuation::has_deferred_materials(scene),
+                raster: hardware
+                    || (continuation::has_deferred_materials(scene)
+                        && !continuation::surface_bytecode(scene)),
                 entry: if checked {
                     probe::ENTRY.into()
                 } else {
@@ -487,7 +492,7 @@ fn build_pipeline(gpu: &GpuDevice, key: &MainKey, shader_source: &str) -> Result
             if index == layout::group::OUTPUT && key.entry == probe::ENTRY {
                 entries.extend(probe::layout_entries());
             }
-            if fragment {
+            if key.fragment_visible && gpu.fragment_target.is_some() {
                 for entry in &mut entries {
                     entry.visibility |= wgpu::ShaderStages::FRAGMENT;
                 }
@@ -555,15 +560,17 @@ fn compile_material(gpu: &GpuDevice, trace: &mut CachedPipeline, source: &str) -
             let stage = |module, entry| {
                 RayPipeline::new(gpu, &layout, module, entry, &[], false).into_compute()
             };
-            if graphs.is_empty() {
+            // An empty ordering section means tickets run in arrival order.
+            let direct = source.strip_prefix('\0');
+            if !graphs.is_empty() {
+                graphs.pop();
+            } else if direct.is_none() {
                 graphs.push(stage(&trace._shader, "countHits"));
                 graphs.push(stage(&trace._shader, "orderHits"));
-            } else {
-                graphs.pop();
             }
             let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
                 label: Some("Deferred materials"),
-                source: wgpu::ShaderSource::Wgsl(source.into()),
+                source: wgpu::ShaderSource::Wgsl(direct.unwrap_or(source).into()),
             });
             graphs.push(stage(&module, "graphPass"));
             Ok(())

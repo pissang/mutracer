@@ -1,7 +1,8 @@
 import {researchTransport} from './researchTransport.js';
 import {samplingPatternCode} from './sampling.js';
 
-import {supportsSurfaceDepth, materialWaves, graphBytes, argsBytes, bufferBytes, continuationCapacity, continuationDispatch, type VolumeContinuation} from './continuationLayout.js';
+import type {GraphPlan} from './materialGraph/state.js';
+import {minMaterialQueuePixels, supportsSurfaceDepth, materialWaves, graphBytes, graphCapacity, argsBytes, bufferBytes, continuationCapacity, continuationDispatch, type VolumeContinuation} from './continuationLayout.js';
 export {CONTINUATION_BINDING, CONTINUATION_HEADER_BYTES, CONTINUATION_BYTES, continuationCapacity, type VolumeContinuation} from './continuationLayout.js';
 
 export type TraceContinuation = VolumeContinuation | 'surface';
@@ -19,6 +20,17 @@ export function continuationMode(requested: TraceContinuation | undefined, limit
   if (limits.maxStorageBuffersPerShaderStage >= 10 &&
       limits.maxStorageBufferBindingSize >= bufferBytes && limits.maxBufferSize >= bufferBytes &&
       limits.maxComputeWorkgroupsPerDimension * edge * edge >= continuationCapacity) return requested;
+}
+
+export function preferInlineSurface(plan: GraphPlan, volume: boolean, pixels: number) {
+  const programs = plan.shape?.fixed;
+  return !volume && pixels > 0 && pixels < minMaterialQueuePixels && !!programs?.size &&
+    Array.from(programs.values()).every(program => !!program.queuedSurface);
+}
+
+export function fitsMaterialQueue(limits: GPUSupportedLimits, edge: number) {
+  return limits.maxStorageBuffersPerShaderStage >= 10 && limits.maxStorageBufferBindingSize >= graphBytes &&
+    limits.maxBufferSize >= graphBytes && limits.maxComputeWorkgroupsPerDimension * edge * edge >= graphCapacity;
 }
 
 function createStages(device: GPUDevice, edge: number, buffer: GPUBuffer, args: GPUBuffer, graph: boolean) {
@@ -82,12 +94,15 @@ function bindTrace(pass: GPUComputePassEncoder, pipeline: GPUComputePipeline, gr
 
 export function dispatchTrace(pass: GPUComputePassEncoder, pipeline: GPUComputePipeline,
   groups: GPUBindGroup[], width: number, height: number, edge: number,
-  queue?: ReturnType<typeof createContinuation>, owner?: object, material?: readonly GPUComputePipeline[]) {
+  queue?: ReturnType<typeof createContinuation>, owner?: object, material?: readonly GPUComputePipeline[], bounces = materialWaves) {
   queue?.reset(pass);
   bindTrace(pass, pipeline, groups);
   if (owner) researchTransport()?.capture(owner);
   pass.dispatchWorkgroups(Math.ceil(width / edge), Math.ceil(height / edge), 1);
-  if (queue) for (let i = 0; i < (material ? materialWaves : 1); i++) {
+  // Opaque paths query the primary, each scatter and the final vertex.
+  // Longer walks are rejected by the same receipt as any pending work.
+  const waves = material?.length === 1 ? Math.min(materialWaves, bounces + 2) : material ? materialWaves : 1;
+  if (queue) for (let i = 0; i < waves; i++) {
     queue.prepare(pass);
     if (material) for (const graph of material) {
       bindTrace(pass, graph, groups);

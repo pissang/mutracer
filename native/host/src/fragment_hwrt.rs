@@ -410,11 +410,7 @@ impl Fragment {
                     .filter(|w| rows.start == 0 && w.beginning_of_pass_write_index.is_some()),
                 Draw::Rows(rows),
             );
-            let waves = if !self.graphs.is_empty() {
-                crate::layout::continuation::GRAPH_WAVES
-            } else {
-                1
-            };
+            let waves = dispatch.waves(self.graphs.len());
             for wave in 0..waves {
                 control(encoder, false);
                 let resume = [

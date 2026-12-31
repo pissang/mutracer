@@ -427,6 +427,7 @@ pub(crate) mod continuation {
     pub const PROBE: usize = 1024;
     pub const ON: usize = 2048;
     pub const MATERIAL: usize = 16384;
+    pub const MIN_MATERIAL_PIXELS: usize = 65536;
     pub const GRAPH_MIB: usize = 128;
     pub const GRAPH_HEADER: usize = 176;
     pub const GRAPH_RECEIPT: usize = 48;

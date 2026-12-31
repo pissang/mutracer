@@ -97,6 +97,8 @@ const geometryWidth = (name: string) => name === 'texcoord' ? 2 : 3;
 /** One entry point: instructions plus the terminals it writes. */
 export interface GraphProgramEntry { instructions: number[]; terminals: string[] }
 export interface GraphProgram {
+    /** Original structure for a closed set of costly surface programs. */
+    queuedSurface?: GraphIR;
     surface: GraphProgramEntry;
     opacity: GraphProgramEntry;
     emission: GraphProgramEntry;

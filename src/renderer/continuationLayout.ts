@@ -24,6 +24,9 @@ export const graphCounters = `first: u32, repeated: atomic<u32>, fast: atomic<u3
       bins: array<atomic<u32>, ${graphBins}>,`;
 export const graphStride = CONTINUATION_BYTES + 13 * 16;
 export const materialWaves = 24;
+// Below this raster size the dispatch and receipt cost outweighs running
+// existing surface bytecode in the software traversal kernel.
+export const minMaterialQueuePixels = 64 * 1024;
 export const graphMiB = 128;
 export const argsBytes = 3 * Uint32Array.BYTES_PER_ELEMENT;
 export const graphCapacity = Math.floor((graphMiB * 1024 * 1024 - graphHeader - argsBytes) / graphStride);

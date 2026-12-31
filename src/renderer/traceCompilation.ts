@@ -122,6 +122,7 @@ export interface TraceVariant {
   error?: unknown;
 }
 export interface TraceRequest {
+  inlineSurface?: boolean;
   world?: SceneEnvironmentCache['world']; worldKey?: string;
   /** An accepted editing family may add scene bevel after calibration changes. */
   editingFamily?: string;
@@ -155,10 +156,11 @@ export const editingShaderCapabilities = (required: ShaderCapabilities, universa
 // with the same mapping can reuse both ordering pipelines and the trace.
 export function requestMaterialPipelines(
   cache: Pick<WGPUShaderCache, 'createShaderModule' | 'createComputePipelineAsync'>,
-  layout: GPUPipelineLayout, trace: GPUShaderModule, source: string
+  layout: GPUPipelineLayout, trace: GPUShaderModule, source: string, direct = false
 ) {
   const label = 'Deferred graphs';
   const graph = cache.createShaderModule({label, code: source});
-  return Promise.all(['countHits', 'orderHits', 'graphPass'].map(entryPoint =>
+  const stages = direct ? ['graphPass'] : ['countHits', 'orderHits', 'graphPass'];
+  return Promise.all(stages.map(entryPoint =>
     cache.createComputePipelineAsync({label, layout, compute: {entryPoint, module: entryPoint === 'graphPass' ? graph : trace}})));
 }

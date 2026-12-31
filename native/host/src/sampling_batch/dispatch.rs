@@ -260,11 +260,7 @@ impl<'a> Trace<'a> {
                 let crate::RayPipeline::Compute(main, graphs) = self.pipeline else {
                     unreachable!()
                 };
-                let waves = if graphs.is_empty() {
-                    1
-                } else {
-                    layout::continuation::GRAPH_WAVES
-                };
+                let waves = queue.waves(graphs.len());
                 for _ in 0..waves {
                     queue.prepare(pass);
                     self.bind(pass);

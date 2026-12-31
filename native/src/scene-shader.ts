@@ -28,8 +28,8 @@ export function productionShader(id: number, shader: SceneShader, split = false)
         transparentShadows => nativeIntersections({...features, transparentShadows}, isEmpty, false, false, hardware, opaqueClosest))
     : wgpuShaderSource(constants, features, true), shader.graphs?.key ?? '');
 }
-export function nativeGraphFeatures(features: Parameters<typeof wgpuShaderSource>[1], plan: NativeGraphPlan | undefined, split = false): Parameters<typeof wgpuShaderSource>[1] {
+export function nativeGraphFeatures(features: Parameters<typeof wgpuShaderSource>[1], plan: NativeGraphPlan | undefined, queue?: Parameters<typeof materialGraphShaderIR>[6]): Parameters<typeof wgpuShaderSource>[1] {
   const caustics=!!features.lightTracing||!!features.photonMapping;
   return {...features, materialHooks: {...materialGraphShaderIR(plan?.specialized ?? [],
-    features.hasAnisotropyDirections || features.hasCoatNormals, plan?.interpreter, true, !caustics, features.world, split), causticGraphFlags:caustics&&!!plan?.key}};
+    features.hasAnisotropyDirections || features.hasCoatNormals, plan?.interpreter, true, !caustics, features.world, queue), causticGraphFlags:caustics&&!!plan?.key}};
 }

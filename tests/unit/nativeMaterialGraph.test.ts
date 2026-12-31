@@ -44,6 +44,19 @@ describe('native material graph preparation',()=>{
         expect(packNativeGraphs(base.slice(),[native],[],false,plan)).toEqual(state.pack(base.slice(),[]));
         expect(nativeGraphPlan([raw(normalizeGraph(largeSurfaceGraph(34)),false)]).specialized).toHaveLength(1);
     });
+    it.each([3,19])('keeps a cheap neighbour inline alongside a queued surface of width %i',width=>{
+        const graphs=[author(),largeSurfaceGraph(width)];
+        const native=graphs.map(g=>raw(normalizeGraph(g),false)),plan=nativeGraphPlan(native);
+        expect(deferredCandidate(plan,true)).toBe(true);
+        expect(plan.specialized).toHaveLength(1);
+        expect(plan.programs.size).toBe(1);
+        const state=new MaterialGraphState();
+        state.interpreterAvailable=true;
+        state.request(graphs.map(graph=>new OpenPBRMaterial({graph})));
+        expect(state.installShader(state.requested.shaderKey!)).toBe(true);
+        const base=new Float32Array(graphs.length*MATERIAL_FLOAT_COUNT);
+        expect(packNativeGraphs(base.slice(),native,[],false,plan)).toEqual(state.pack(base.slice(),[]));
+    });
     it('only hints at deferred compilation for a mixed plan with a large eligible surface',()=>{
         const nodes = Array.from({length:600}, (_,i) => ({
             id:'n'+i, category:'noise3d', type:'float' as const,
