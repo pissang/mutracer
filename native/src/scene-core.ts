@@ -31,7 +31,7 @@ import {sameInstanceMembership} from '../../src/renderer/packedMeshInstances.js'
 import {hardwareOpaqueGeometryFlags} from './hwrt-eligibility.js';
 import {CONTINUATION, ERROR_CODE, VERSION, VIEWPORT, RESOURCE, KIND, FORMAT, HEADER as H, GEOMETRY as G, MESH as M, MATERIAL as MAT, LIGHT as L, CAMERA as C, BATCH as B, SETTINGS as S, PACKET_HEADER as PH, PACKET_ENTRY as PE, WRITE_ENTRY as WE, WORD_BYTES, quantizeDisplacementRange} from './layout.js';
 import {nativePathIntersections} from './path-diagnostics.wgsl.js';
-import {nativeFrameFeatures, nativeFrameInputHooks, nativeViewportHooks} from './frame-inputs.wgsl.js';
+import {nativeFrameFeatures, nativeFrameInputHooks} from './frame-inputs.wgsl.js';
 import type IESProfile from '../../src/scene/IESProfile.js';
 import {computeDisplacementMinmax, computeTrianglesDisplacementRange} from '../../src/renderer/displacementPreparation.js';
 import {releaseNativeScene} from './scene-sync.js';
@@ -70,8 +70,7 @@ import { ALL_MATERIAL_SHADER_CAPABILITIES, ALL_LIGHT_SHADER_CAPABILITIES, lightS
 import { VOLUME_SAMPLES_MASK, wgpuSceneFeatureFlags } from '../../src/renderer/WGPUSceneFeatures.js';
 import { nativeIntersections, nativeHitDiagnostics } from './intersections.wgsl.js';
 import {nativeGraphFeatures, productionShader, type SceneShader} from './scene-shader.js';
-import {samplingPatternCode} from '../../src/renderer/sampling.js';
-import {volumeShaderMode, wgpuShaderSource} from '../../src/renderer/wgpuShaderSource.js';
+import {supportsMaterialQueue, wgpuShaderSource} from '../../src/renderer/wgpuShaderSource.js';
 import {volumeTarget, targetPacket} from './volume-target.js';
 import {readVolumes, sceneTraceUniform} from './volumes.js';
 import { copyTraceUniform, WGPU_SCENE_BUFFER_MIN_BYTES } from '../../src/renderer/wgpuSceneUniform.js';
@@ -243,10 +242,9 @@ export function sceneTargetParameters(bytes: Uint8Array, token: number): Uint8Ar
     const frameInputs = !!(configuration.variants & 16), viewport = !!(configuration.variants & VIEWPORT.CAPTURE_VARIANT);
     const radianceOutputs = u[6] === 1;
     const centerMaterialAov = u[7] === 1;
-    const split = !!(configuration.variants & CONTINUATION.MATERIAL) && (!frameInputs || viewport) && !hasAlpha &&
+    const split = !!(configuration.variants & CONTINUATION.MATERIAL) && (!frameInputs || viewport) &&
       !configuration.causticFlags && !raster && !radianceOutputs && !centerMaterialAov &&
-      !constants.SPECTRAL && !!constants.HAS_VOLUMES &&
-      volumeShaderMode(constants) === 'analytic' && configuration.sampling.code === samplingPatternCode('sobol');
+      supportsMaterialQueue(constants, configuration.sampling.code, hasAlpha);
     let frameFeatures = nativeGraphFeatures({...state.shader.features, hasAlpha,
       shareSpectralPrefix: Boolean(constants.SPECTRAL) && !!(qualityFlags & 2)}, state.shader.graphs, split);
     if (raster) frameFeatures.rasterWindow = true;
@@ -272,12 +270,12 @@ export function sceneTargetParameters(bytes: Uint8Array, token: number): Uint8Ar
     }
     const volume = split && frameFeatures.materialHooks?.deferred ? CONTINUATION.MATERIAL :
       volumeTarget(configuration.variants, targetConstants, frameFeatures,
-      configuration.bounces, state.shader.singleBox, shaderId === RESOURCE.HWRT_SHADER && (!frameInputs || (viewport && !constants.HAS_VOLUMES)) && !configuration.causticFlags && !raster && !radianceOutputs && !centerMaterialAov);
+      configuration.bounces, state.shader.singleBox, shaderId === RESOURCE.HWRT_SHADER && (!frameInputs || viewport) && !configuration.causticFlags && !raster && !radianceOutputs && !centerMaterialAov);
     const variant=!!volume||!!raster||radianceOutputs||centerMaterialAov||!!caustics||frameFeatures.shareSpectralPrefix!==state.shader.features.shareSpectralPrefix||constants.SAMPLING_PATTERN!==configuration.sampling.code||constants.BEVEL_SAMPLES!==configuration.bevelSamples||hasAlpha!==state.shader.features.hasAlpha;
     const frameShader=()=>nativeShaderVariant(shaderId===RESOURCE.HWRT_SHADER?RESOURCE.HWRT_FRAME_SHADER:RESOURCE.SOFTWARE_FRAME_SHADER,targetConstants,nativeFrameFeatures(frameFeatures,shaderId===RESOURCE.HWRT_SHADER),configuration.variants,()=>
       (shaderId===RESOURCE.HWRT_SHADER?'enable wgpu_ray_query;\n':'')+wgpuShaderSource(targetConstants,nativeFrameFeatures(frameFeatures,shaderId===RESOURCE.HWRT_SHADER),true,
-        shaderId===RESOURCE.HWRT_SHADER ? transparentShadows => nativeIntersections({...frameFeatures, transparentShadows},state.shader.isEmpty,false,false,true,state.shader.opaqueClosest) : undefined,false,viewport ? nativeViewportHooks() : nativeFrameInputHooks()),state.shader.graphs?.key??'');
-    const shader = frameInputs ? frameShader() : variant ? productionShader(shaderId, {...state.shader,
+        shaderId===RESOURCE.HWRT_SHADER ? transparentShadows => nativeIntersections({...frameFeatures, transparentShadows},state.shader.isEmpty,false,false,true,state.shader.opaqueClosest) : undefined,false,nativeFrameInputHooks()),state.shader.graphs?.key??'');
+    const shader = frameInputs && !viewport ? frameShader() : variant || frameInputs ? productionShader(shaderId, {...state.shader,
       features: frameFeatures,
       constants: targetConstants}, volume === CONTINUATION.MATERIAL) : new Uint8Array(0);
     if(caustics){

@@ -70,12 +70,12 @@ impl Queue {
             .retry
             .lock()
             .map_err(|_| "Material retry lock failed")?;
-        Ok(Some(
-            packet
-                .as_ref()
-                .and_then(|p| p.shader.clone())
-                .ok_or("Missing inline frame shader")?,
-        ))
+        // An ordinary target may use the scene's default inline shader.
+        Ok(packet
+            .as_ref()
+            .ok_or("Missing material retry")?
+            .shader
+            .clone())
     }
 
     pub(crate) fn frame_retry(&self, gpu: &GpuDevice) -> Result<Option<scene::TargetPacket>> {

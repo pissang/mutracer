@@ -1,3 +1,4 @@
+import {samplingPatternCode} from './sampling.js';
 import type {DenoisingGuideFeatures} from './denoisingGuidePolicy.js';
 import {researchTransport} from './researchTransport.js';
 import rayTraceCompute, {type RayTraceInputHooks} from './wgsl/rayTrace.compute.js';
@@ -92,6 +93,11 @@ export function wgpuShaderPreamble(constants: Record<string, boolean | number>, 
 export function volumeShaderMode(constants: Record<string, boolean | number>) {
   if (constants.HAS_VOLUME_NOISE) return 'tracking';
   return constants.SINGLE_VOLUME_BOX ? 'singleBox' : 'analytic';
+}
+// The material queue resumes at the analytic volume integrator's surface checkpoint.
+export function supportsMaterialQueue(constants: Record<string, boolean | number>, sampling: number | boolean, hasAlpha: boolean) {
+  return !hasAlpha && !constants.SPECTRAL && !!constants.HAS_VOLUMES &&
+    volumeShaderMode(constants) === 'analytic' && sampling === samplingPatternCode('sobol');
 }
 export function wgpuShaderSource(constants: Record<string, boolean | number>, features: WGPUShaderFeatures, bake = false, sceneIntersections?: (transparentShadows: boolean) => string, pathDiagnostic = false, inputHooks?: RayTraceInputHooks): string {
   if (!constants.HAS_VOLUMES) constants = researchTransport()?.constants(constants, features) ?? constants;

@@ -150,3 +150,15 @@ export const editingShaderCapabilities = (required: ShaderCapabilities, universa
   // Graph emission adds emissive triangles to light sampling.
   LIGHT_CAPABILITIES: required.LIGHT_CAPABILITIES | (universal ? LIGHT_SHADER_CAPABILITIES.emissive : 0)
 });
+
+// Ordering only depends on the queue layout and lane mapping. Graph edits
+// with the same mapping can reuse both ordering pipelines and the trace.
+export function requestMaterialPipelines(
+  cache: Pick<WGPUShaderCache, 'createShaderModule' | 'createComputePipelineAsync'>,
+  layout: GPUPipelineLayout, trace: GPUShaderModule, source: string
+) {
+  const label = 'Deferred graphs';
+  const graph = cache.createShaderModule({label, code: source});
+  return Promise.all(['countHits', 'orderHits', 'graphPass'].map(entryPoint =>
+    cache.createComputePipelineAsync({label, layout, compute: {entryPoint, module: entryPoint === 'graphPass' ? graph : trace}})));
+}

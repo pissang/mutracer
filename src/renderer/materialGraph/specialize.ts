@@ -1,5 +1,5 @@
 import {extendedProgram} from './fixed.js';
-import {deferGraph, deferredModule, deferredResult, deferredTrace, requestFunction, supportsDeferredResults} from './deferred.js';
+import {deferGraph, deferredModule, deferredResult, deferredTrace, graphOrdering, requestFunction, supportsDeferredResults} from './deferred.js';
 import {LANES} from './bytecode.js';
 import type {MaterialShaderHooks} from '../wgsl/materialShaderHooks.js';
 // MaterialX 1.39.4 operator semantics: https://github.com/AcademySoftwareFoundation/MaterialX/tree/v1.39.4/libraries/stdlib
@@ -84,11 +84,20 @@ export function materialGraphShaderIR(structures: GraphIR[], frames = true, inte
     const fixed = useQueue ? interpreter?.fixedPrograms : undefined;
     // Keep the original lattice loop for specialized surface functions.
     const perlin = interpreter?.flatPerlin ? 'flat' : 'nested';
-    const graphMath = (mode: PerlinMode) => graphMathShaderIR(
-        structures.concat(world), !!interpreter && !interpreter.families,
-        interpreter?.families && graphInterpreterHelpers(interpreter.families), interpreter?.vectorCells, mode
+    // Only light and shadow queries still run interpreted graphs in main.
+    // Adding a surface-only helper (e.g. procedural noise) must not evict it.
+    let inlineFamilies = interpreter?.families;
+    if (useQueue) {
+        const queries = new Set<GraphOp>();
+        interpreter.emission?.forEach(op => queries.add(op));
+        interpreter.opacity?.forEach(op => queries.add(op));
+        inlineFamilies = queries;
+    }
+    const graphMath = (mode: PerlinMode, graphs: GraphIR[], families?: ReadonlySet<GraphOp>) => graphMathShaderIR(
+        graphs.concat(world), !!interpreter && !families,
+        families && graphInterpreterHelpers(families), interpreter?.vectorCells, mode
     );
-    declarations += graphMath(fixed ? 'flat' : perlin);
+    declarations += graphMath(fixed ? 'flat' : perlin, useQueue ? structures.filter((_, i) => !deferred[i]) : structures, inlineFamilies);
     const deferredIds: number[] = [];
     let functions = '';
     structures.forEach((g, index) => {
@@ -100,7 +109,7 @@ export function materialGraphShaderIR(structures: GraphIR[], frames = true, inte
             functions += source;
         } else declarations += source;
     });
-    if (useQueue) declarations += `fn isDeferred(id:i32) -> bool { return ${deferredIds.map(i=>`id == ${i}`).join(' || ') || 'false'}; }\n`;
+    if (useQueue) declarations += graphOrdering(deferredIds[deferredIds.length - 1] ?? 0) + `fn isDeferred(id:i32) -> bool { return ${deferredIds.map(i=>`id == ${i}`).join(' || ') || 'false'}; }\n`;
     const evaluator = (i: number) => deferredIds.includes(i+1) ? `mx_request_${i+1}` : `mx_eval_${i+1}`;
     const transform = (i: number, instance: string) => deferredIds.includes(i+1)
         ? instance : `mx_w2l(${instance}), mx_l2w(${instance})`;
@@ -348,7 +357,7 @@ fn mx_nee_random(candidate:u32) -> vec3f {
             `select(mx_opacity(materialIndex,uv,uv1,mx_si.position,instanceIndex,matData.alpha,false), clamp(${resultRead('mx_pre','opacity')},0.0,1.0), i32(matData._padding1) < 0)` :
             `clamp(${resultRead('mx_pre','opacity')},0.0,1.0)`} : {})}};
     if (useQueue) hooks.deferred = deferredModule(parameter + matrix(true) + matrix(false) +
-        record + graphMath(extended && !deferredIds.length ? 'sharedHash' : perlin) + surfaceRunner, functions, deferredIds, bit, LANES);
+        record + graphMath(extended && !deferredIds.length ? 'sharedHash' : perlin, structures, interpreter.families) + surfaceRunner, functions, deferredIds, bit, LANES);
     return hooks;
 }
 

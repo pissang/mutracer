@@ -5,7 +5,7 @@ import {pairedGuidesWgsl, accumulateGuide, accumulateReflection, guideEntry} fro
 import {viewportGuideCapture} from './chunks/viewportGuideCapture.wgsl.js';
 import * as tail from './chunks/continuation.wgsl.js';
 import {analyticHitsWgsl} from './chunks/analyticHits.wgsl.js';
-import {previewJitterWGSL} from '../previewJitter.js';
+import {previewJitterWGSL, SINGLE_SAMPLE_PREVIEW_BIT} from '../previewJitter.js';
 import {materialCall, materialQuery, type MaterialShaderHooks} from './materialShaderHooks.js';
 import {spectralPrefixWgsl, prefixCheckpoint, prefixSave, prefixRestore, prefixRandomBindings, type PrefixBindings} from './chunks/spectralPrefix.wgsl.js';
 import {photonQuerySource} from './photonMap.compute.js';
@@ -326,7 +326,7 @@ fn accumulateDenoiseMoments(pixelIndex: u32, value: f32) {
 }
 
 ${viewport ? viewportGuideCapture(hasCoatNormals) : ''}
-${denoisingGuidesWgsl(!!options.transmissionDenoisingGuides, radianceInstrumentation, pairGuides, opaqueGuides, viewport)}${pairGuides ? pairedGuidesWgsl(materialHooks, hasAnisotropyDirections, hasCoatNormals, hasSceneAlpha, splitGuide, workgroupSize, radianceOutputs, opaqueGuides, viewport) : ''}
+${denoisingGuidesWgsl(!!options.transmissionDenoisingGuides, radianceInstrumentation, pairGuides, opaqueGuides, viewport, options.nativeAccumulation)}${pairGuides ? pairedGuidesWgsl(materialHooks, hasAnisotropyDirections, hasCoatNormals, hasSceneAlpha, splitGuide, workgroupSize, radianceOutputs, opaqueGuides, viewport) : ''}
 
 ${backgroundShader(!!materialHooks.environment)}fn sampleSpectralSceneBackground(ray: Ray, channel: i32) -> vec4f {
   let bg = sampleSceneBackground(ray);
@@ -773,7 +773,7 @@ ${radianceInstrumentation ? `      (*outAux).specularRadiance = mix(backAux.spec
 
 // Path tracing integrator as described in
 // http://www.pbr-book.org/3ed-2018/Light_Transport_I_Surface_Reflection/Path_Tracing.html#
-${hasVolumes ? createVolumeIntegratorWgsl(hasAlpha, options.volumeMode, maxPathEvents, sharePrefix, materialHooks, primaryInput('si'), radianceInstrumentation, pathDiagnostic || debugGroup >= 0, continuation, volumeLighting, hasShadowCatcher, spectral) : spectral === false && hasAlpha ? /* wgsl */ `fn integrator(uv: vec2f, ray: Ray, outAux: ptr<function, RayTraceAuxiliary>) -> vec4f {
+${hasVolumes ? createVolumeIntegratorWgsl(hasAlpha, options.volumeMode, maxPathEvents, sharePrefix, materialHooks, primaryInput('si'), radianceInstrumentation, pathDiagnostic || debugGroup >= 0, continuation, volumeLighting, hasShadowCatcher, spectral, options.lightTree) : spectral === false && hasAlpha ? /* wgsl */ `fn integrator(uv: vec2f, ray: Ray, outAux: ptr<function, RayTraceAuxiliary>) -> vec4f {
 ${primaryVariables}
   var primarySi: SurfaceInteraction;
   var primaryMa: OpenPbrResolvedMaterial;
@@ -1200,7 +1200,7 @@ ${radianceOutputs ? '  let unclampedColor = liAndAlpha.rgb;\n' : ''}  if (rtUnif
     outShadowCatcher[idx].mask += vec4f(1.0, backgroundSample.a, backgroundHit, 0.0);
     outShadowCatcher[idx].moments += vec4f(0.0, 0.0, outAux.shadowCounts);
     outShadowCatcher[idx].background += backgroundPremultiplied;
-    outColor[idx] += backgroundPremultiplied;
+    outColor[idx] += ${options.nativeAccumulation ? `select(backgroundPremultiplied, liAndAlpha, (rtUniform.sceneFeatureFlags & ${SINGLE_SAMPLE_PREVIEW_BIT}u) != 0u)` : 'backgroundPremultiplied'};
     outAlbedo[idx] += vec4f(outAux.albedo, backgroundHit);
     accumulateNormalOrVariance(idx, backgroundSample.rgb, outAux.normal);
     // The composed catcher is the background darkened by the shadow. Over a

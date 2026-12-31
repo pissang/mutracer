@@ -84,6 +84,63 @@ pub(crate) fn create_pipelines(
     })
 }
 
+/// A viewport may restart many times on the same scene. Retain only the
+/// last inline query variant and compile outside the cache lock.
+pub(crate) fn viewport_guides(
+    gpu: &GpuDevice,
+    trace: &crate::CachedPipeline,
+    inline: Option<String>,
+    checked: bool,
+) -> Result<std::sync::Arc<Pipelines>> {
+    let fragment = trace.pipeline.fragment();
+    let original = {
+        let state = trace.aov_pipelines.lock().unwrap();
+        if let Some((source, pipelines)) = &state.viewport
+            && *source == inline
+        {
+            return Ok(pipelines.clone());
+        }
+        state.source.clone()
+    };
+    // Checked raster entries reference the beauty canary. The guide pass
+    // has its own output layout and uses the unchecked AOV entries.
+    let source = inline
+        .as_deref()
+        .or_else(|| (checked && fragment).then_some(original.as_ref()));
+    let query = source.map(|source| {
+        let shader = if fragment {
+            crate::fragment_hwrt::augment_wgsl(
+                source,
+                &["aovTrace", "aovTraceCenter"],
+                crate::fragment_hwrt::Launch::Raster { checked: false },
+            )
+            .0
+            .into()
+        } else {
+            source.into()
+        };
+        gpu.device
+            .create_shader_module(wgpu::ShaderModuleDescriptor {
+                label: Some("Inline guide queries"),
+                source: wgpu::ShaderSource::Wgsl(shader),
+            })
+    });
+    let pipelines = std::sync::Arc::new(create_pipelines(
+        gpu,
+        &trace.layouts,
+        query.as_ref().unwrap_or(&trace._shader),
+        false,
+        fragment,
+        &[
+            ("DEPTH_QUERY_MODE", 1.),
+            ("AOV_PRIMARY", 1.),
+            ("AOV_TILE_OFFSET", 1.),
+        ],
+    )?);
+    trace.aov_pipelines.lock().unwrap().viewport = Some((inline, pipelines.clone()));
+    Ok(pipelines)
+}
+
 /// The path tracer source with its AOV entry points replaced by the shared
 /// display-resolution storage variant.
 pub(super) fn display_source(source: &str) -> Result<String> {

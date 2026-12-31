@@ -3,6 +3,7 @@ import {wgpuShaderSource} from '../../src/renderer/wgpuShaderSource.js';
 import {CONTINUATION, RESOURCE} from './layout.js';
 import type {NativeGraphPlan} from './material-graph.js';
 import {nativeIntersections} from './intersections.wgsl.js';
+import {nativeFrameFeatures} from './frame-inputs.wgsl.js';
 import {samplingEntry} from './sampling-probe.wgsl.js';
 import {nativeShaderVariant} from './shader-variants.js';
 
@@ -15,7 +16,11 @@ export interface SceneShader {
 /** Production WGSL: the software shader, or the ray-query shader for hardware scenes. */
 export function productionShader(id: number, shader: SceneShader, split = false): Uint8Array {
   const {constants, variantFlags, isEmpty, hardware, opaqueClosest} = shader;
-  const features = split ? shader.features : nativeGraphFeatures(shader.features, shader.graphs);
+  const graph = split ? shader.features : nativeGraphFeatures(shader.features, shader.graphs);
+  // Ordinary and jittered samples share an entry point. Center-material and
+  // reflection queries require their own AOV records.
+  const features = graph.centerMaterialAov || graph.radianceOutputs
+    ? graph : {...nativeFrameFeatures(graph, id === RESOURCE.HWRT_SHADER), nativeAccumulation: true};
   const extra = split ? features.materialHooks?.deferred : undefined;
   return nativeShaderVariant(id, constants, features, extra ? variantFlags | CONTINUATION.MATERIAL : variantFlags,
     () => id === RESOURCE.HWRT_SHADER

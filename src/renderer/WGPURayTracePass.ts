@@ -1,5 +1,5 @@
 import {getWebGPUErrorMessage, joinWebGPUErrors, isWebGPUPipelineSpecializationFailure,
-  editingStructure, editingShaderCapabilities, type TraceRequest, type TraceVariant, deviceCompileProfile, shaderCompilationNow, traceDiagnostics, requestTracePipelines, traceQueryStage} from './traceCompilation.js';
+  editingStructure, editingShaderCapabilities, type TraceRequest, type TraceVariant, deviceCompileProfile, shaderCompilationNow, traceDiagnostics, requestTracePipelines, requestMaterialPipelines, traceQueryStage} from './traceCompilation.js';
 export {getWebGPUErrorMessage, isWebGPUPipelineSpecializationFailure} from './traceCompilation.js';
 import {samplingPatternCode} from './sampling.js';
 import {guideOutputBytes, viewportGuideRule} from './guideLayout.js';
@@ -62,7 +62,7 @@ import {
   type MaterialTextureSelection
 } from './wgpuBindless.js';
 import {wgpuMaterialConstants} from './wgpuMaterialConstants.js';
-import {shaderSourceFingerprint, shaderSourceLineCount, volumeShaderMode, wgpuShaderSource, wgpuPipelineConstantKeys, WGPU_SHADER_DEFINE_KEYS} from './wgpuShaderSource.js';
+import {shaderSourceFingerprint, shaderSourceLineCount, supportsMaterialQueue, wgpuShaderSource, wgpuPipelineConstantKeys, WGPU_SHADER_DEFINE_KEYS} from './wgpuShaderSource.js';
 import {packWgpuVertexLayout} from './wgpuVertexLayout.js';
 import {makeRayTraceUniform, withSceneVolumes, WGPU_SCENE_BUFFER_MIN_BYTES} from './wgpuSceneUniform.js';
 import {MATERIAL_FLOAT_COUNT} from './materialLayoutSchema.js';
@@ -441,11 +441,11 @@ class WGPURayTracePass {
   // leave global bindings dirty after switching back to a prepared target.
   private _needsUpdateOutputBindGroup = false;
 
-  private _aovPipelines = new WeakMap<GPUComputePipeline, Map<number, {
+  private _aovPipelines = new WeakMap<GPUComputePipeline, WeakMap<GPUProgrammableStage, Map<number, {
     accumulation?: GPUComputePipeline; center?: GPUComputePipeline; error?: unknown;
-  }>>();
+  }>>>();
   private _depthCompute?: GPUProgrammableStage;
-  private _depthTracePipeline?: GPUComputePipeline;
+  private _depthStage?: {trace: GPUComputePipeline; query: GPUProgrammableStage};
   private _depthPipeline?: Promise<GPUComputePipeline>;
   private _shaderCache: WGPUShaderCache;
   private _bvhCPU?: {tlas: FlattendBVH; blases: BLASInstance[]};
@@ -1013,10 +1013,9 @@ class WGPURayTracePass {
       const hooks = (split: boolean) => ({
         ...materialGraphShader(shader.graphPlan, !!constants.USE_ANISOTROPY_DIRECTIONS || !!constants.USE_COAT_NORMAL_FRAMES, !lightTracing && !photonMapping, shader.world,
           split && !continuation && !splitGuide && !bindless && !transport && !causticKey &&
-          !captureReflections && !constants.SPECTRAL && bake && !unifiedEditingQueries &&
-          !hasAlpha && !lightTracing && !photonMapping && causticDiagnostics.debugGroup < 0 &&
-          !!constants.HAS_VOLUMES && volumeShaderMode(constants) === 'analytic' &&
-          constants.SAMPLING_PATTERN === samplingPatternCode('sobol') &&
+          !captureReflections && bake && !unifiedEditingQueries &&
+          !lightTracing && !photonMapping && causticDiagnostics.debugGroup < 0 &&
+          supportsMaterialQueue(constants, constants.SAMPLING_PATTERN, hasAlpha) &&
           device.limits.maxStorageBuffersPerShaderStage >= 10 && device.limits.maxStorageBufferBindingSize >= graphBytes &&
           device.limits.maxBufferSize >= graphBytes && device.limits.maxComputeWorkgroupsPerDimension * WORKGROUP_SIZE ** 2 >= graphCapacity),
         materialXNormals: !!constants.USE_MATERIALX_NORMAL_MAPS,
@@ -1111,9 +1110,7 @@ class WGPURayTracePass {
       const {clock} = deviceCompileProfile(device), timing = clock.start(shaderCompilationNow());
       const request = requestTracePipelines(this._shaderCache, layout, {module, constants: pipelineConstants},
         variant.diagnostics, startedAt);
-      const graphModule = deferred && this._shaderCache.createShaderModule({label: 'Deferred graphs', code: deferred});
-      const graphRequest = graphModule ? Promise.all(['countHits', 'orderHits', 'graphPass'].map(entryPoint =>
-        this._shaderCache.createComputePipelineAsync({label: 'Deferred graphs', layout, compute: {entryPoint, module: graphModule}}))) : undefined;
+      const graphRequest = deferred ? requestMaterialPipelines(this._shaderCache, layout, module, deferred) : undefined;
       const scope = device.popErrorScope().catch(() => null);
       let pipeline: GPUComputePipeline;
       try {
@@ -1235,8 +1232,10 @@ class WGPURayTracePass {
     const trace = this._rayTracePipeline;
     if (!trace || !this._depthCompute) return;
     const reflectance = (aovMask(kinds) & AOV_REFLECTANCE_MASK) !== 0;
-    let variants = this._aovPipelines.get(trace);
-    if (!variants) { variants = new Map(); this._aovPipelines.set(trace, variants); }
+    let stages = this._aovPipelines.get(trace);
+    if (!stages) this._aovPipelines.set(trace, stages = new WeakMap());
+    let variants = stages.get(this._depthCompute);
+    if (!variants) { variants = new Map(); stages.set(this._depthCompute, variants); }
     const primary = (aovMask(kinds) & AOV_PRIMARY_MASK) !== 0;
     const key = Number(reflectance) + Number(compact)*2 + Number(primary)*4;
     let pipelines = variants.get(key);
@@ -1333,13 +1332,13 @@ class WGPURayTracePass {
   }
 
   private async _readDepthSamples(area: DepthSampleArea, aspect?: number, picking = false): Promise<Float32Array | undefined> {
-    const tracePipeline = this._rayTracePipeline;
+    const tracePipeline = this._rayTracePipeline, query = this._depthCompute;
     const groups = this._rayTraceBindGroups;
     const textures = this._bindless, textureRevision = textures?.revision;
     if (!tracePipeline || !groups || !this._depthCompute || this.isCompilingShader()) return;
     const packed = packDepthSampleArea(area, aspect ?? this._width / this._height);
     if (picking) packed.set([-1, -1], 2);
-    if (this._depthTracePipeline !== tracePipeline || !this._depthPipeline) {
+    if (this._depthStage?.trace !== tracePipeline || this._depthStage.query !== this._depthCompute || !this._depthPipeline) {
       const outputLayout = this._shaderCache.createBindGroupLayout({
         label: 'Depth query output',
         entries: [
@@ -1352,7 +1351,7 @@ class WGPURayTracePass {
         bindGroupLayouts: (textures ? [0, 1] : [0, 1, 2]).map(i => tracePipeline.getBindGroupLayout(i)).concat(outputLayout)
       };
       const layout = this._shaderCache.createPipelineLayout(textures ? resourceTableLayout(descriptor) : descriptor);
-      this._depthTracePipeline = tracePipeline;
+      this._depthStage = {trace: tracePipeline, query: this._depthCompute};
       this._depthPipeline = this._shaderCache.createComputePipelineAsync({
         label: 'Depth query', layout,
         compute: { ...this._depthCompute, entryPoint: 'depthQuery',
@@ -1361,7 +1360,7 @@ class WGPURayTracePass {
     }
     const pipeline = await this._depthPipeline;
     // Scene uploads can replace the buffers while the small query compiles.
-    if (tracePipeline !== this._rayTracePipeline || groups !== this._rayTraceBindGroups || textures !== this._bindless || textureRevision !== textures?.revision) return;
+    if (query !== this._depthCompute || tracePipeline !== this._rayTracePipeline || groups !== this._rayTraceBindGroups || textures !== this._bindless || textureRevision !== textures?.revision) return;
     const device = this._device;
     const bytes = DEPTH_SAMPLE_COUNT * 16;
     const output = device.createBuffer({ label: 'Depth samples', size: bytes,

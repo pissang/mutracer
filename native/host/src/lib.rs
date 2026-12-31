@@ -415,7 +415,7 @@ struct GpuDevice {
     hardware_ray_query: bool,
     fragment_target: Option<fragment_hwrt::DummyTarget>,
     adapter: wgpu::Adapter,
-    pipelines: Arc<Mutex<HashMap<PipelineKey, CachedPipeline>>>,
+    pipelines: Arc<Mutex<HashMap<PipelineKey, (Instant, CachedPipeline)>>>,
     pipeline_cache: Option<wgpu::PipelineCache>,
     caustic_pipelines: pipeline_cache::CausticCache,
     compilation: Arc<compilation::Compilation>,

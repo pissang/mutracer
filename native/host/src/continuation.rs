@@ -273,11 +273,8 @@ fn plan(
     size: [u32; 2],
     camera: &[u8; 128],
 ) -> Request {
-    let config = config.for_target(
-        options.sample_tiles.is_none()
-            && !options.viewport_guides
-            && has_deferred_materials(&scene.scene),
-    );
+    let config =
+        config.for_target(options.sample_tiles.is_none() && has_deferred_materials(&scene.scene));
     if config.mode == 0 || !eligible(scene, options, reflected) {
         return Request::default();
     }
@@ -471,11 +468,11 @@ impl Viewport {
     ) -> Request {
         let gpu = &snapshot.gpu;
         let config = Config::read().for_target(has_deferred_materials(&snapshot.scene));
-        if !matches!(
-            config.mode,
-            wire::ON | wire::SURFACE | wire::PROBE | wire::MATERIAL
-        ) {
-            return Request::default();
+        if config.mode == 0 || config.mode == wire::BOX {
+            return Request {
+                mode: config.mode,
+                ..Default::default()
+            };
         }
         self.cache
             .reserve(config, gpu, self.scratch.as_ref(), size, camera, true)

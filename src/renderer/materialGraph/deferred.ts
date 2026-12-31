@@ -57,6 +57,13 @@ struct GraphQueue { ${queueHeaderFields}
 @group(3) @binding(${CONTINUATION_BINDING}) var<storage, read_write> graphQ: GraphQueue;
 // Only indices circulate. Current and following waves have at most capacity
 // tickets each, so the two live ranges never overlap. First hits own their slots.
+fn graphLane(g: vec3u) -> u32 {
+  return g.x * ${WORKGROUP_SIZE}u + g.y;
+}
+// The opposite half of the index ring is free until tracing resumes.
+fn sortedTicket(lane: u32) -> u32 {
+  return graphQ.first + arrayLength(&graphQ.paths) + lane;
+}
 fn readGraphIndex(ticket: u32) -> u32 {
   let cap = arrayLength(&graphQ.paths);
   let i = ticket % (cap * 2u);
@@ -74,6 +81,37 @@ fn writeGraphIndex(ticket: u32, index: u32) {
   else { graphQ.paths[i-cap].secondIndex = index; }
 }
 `;
+export function graphOrdering(lastId: number) {
+    return /* wgsl */ `// Bins affect locality only. Programs sharing a bin still use their own IDs.
+fn graphBin(index: u32) -> u32 {
+  let id = i32(materialsBuffer[graphQ.paths[index].material]._padding1);
+  if (id < 0) {
+    return (${lastId}u + u32(materialsBuffer[-id].normalMapScale.x)) % ${graphBins}u;
+  }
+  return u32(id) % ${graphBins}u;
+}
+@compute @workgroup_size(${WORKGROUP_SIZE},${WORKGROUP_SIZE},1)
+fn countHits(@builtin(global_invocation_id) g: vec3u) {
+  let ticket = graphQ.first + graphLane(g);
+  if (ticket >= graphQ.attempted) { return; }
+  let index = graphIndex(ticket);
+  let bin = graphBin(index);
+  let rank = atomicAdd(&graphQ.bins[bin], 1u);
+  // Color is unused until graphPass. Both integers fit exactly in f32.
+  graphQ.paths[index].color = vec3f(f32(rank), f32(bin), 0.);
+}
+@compute @workgroup_size(${WORKGROUP_SIZE},${WORKGROUP_SIZE},1)
+fn orderHits(@builtin(global_invocation_id) g: vec3u) {
+  let ticket = graphQ.first + graphLane(g);
+  if (ticket >= graphQ.attempted) { return; }
+  let index = graphIndex(ticket);
+  let pair = vec2u(graphQ.paths[index].color.xy);
+  var offset = pair.x;
+  for (var i = 0u; i < pair.y; i++) { offset += atomicLoad(&graphQ.bins[i]); }
+  writeGraphIndex(sortedTicket(offset), index);
+}
+`;
+}
 export const deferredTrace = queue + /* wgsl */ `
 var<private> graphSuspended: bool;
 var<private> graphFast: bool;
@@ -203,41 +241,6 @@ ${queue}
 
 ${helpers}
 ${functions}
-fn graphLane(g: vec3u) -> u32 {
-  return g.x * ${WORKGROUP_SIZE}u + g.y;
-}
-// Bins affect locality only. Programs sharing a bin still use their own IDs.
-fn graphBin(index: u32) -> u32 {
-  let id = i32(materialsBuffer[graphQ.paths[index].material]._padding1);
-  if (id < 0) {
-    return (${ids[ids.length - 1] ?? 0}u + u32(materialsBuffer[-id].normalMapScale.x)) % ${graphBins}u;
-  }
-  return u32(id) % ${graphBins}u;
-}
-@compute @workgroup_size(${WORKGROUP_SIZE},${WORKGROUP_SIZE},1)
-fn countHits(@builtin(global_invocation_id) g: vec3u) {
-  let ticket = graphQ.first + graphLane(g);
-  if (ticket >= graphQ.attempted) { return; }
-  let index = graphIndex(ticket);
-  let bin = graphBin(index);
-  let rank = atomicAdd(&graphQ.bins[bin], 1u);
-  // Color is unused until graphPass. Both integers fit exactly in f32.
-  graphQ.paths[index].color = vec3f(f32(rank), f32(bin), 0.);
-}
-// The opposite half of the index ring is free until tracing resumes.
-fn sortedTicket(lane: u32) -> u32 {
-  return graphQ.first + arrayLength(&graphQ.paths) + lane;
-}
-@compute @workgroup_size(${WORKGROUP_SIZE},${WORKGROUP_SIZE},1)
-fn orderHits(@builtin(global_invocation_id) g: vec3u) {
-  let ticket = graphQ.first + graphLane(g);
-  if (ticket >= graphQ.attempted) { return; }
-  let index = graphIndex(ticket);
-  let pair = vec2u(graphQ.paths[index].color.xy);
-  var offset = pair.x;
-  for (var i = 0u; i < pair.y; i++) { offset += atomicLoad(&graphQ.bins[i]); }
-  writeGraphIndex(sortedTicket(offset), index);
-}
 @compute @workgroup_size(${WORKGROUP_SIZE},${WORKGROUP_SIZE},1)
 fn graphPass(@builtin(global_invocation_id) g: vec3u) {
   let lane = graphLane(g);

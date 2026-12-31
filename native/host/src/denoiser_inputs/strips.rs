@@ -97,6 +97,27 @@ impl<'a> FrameStrips<'a> {
         self.scene.gpu.queue.observed.available()
     }
 
+    // Before publishing any history, check the same canary as ordinary sampling.
+    pub fn retry_probe(
+        &self,
+        probe: Option<&crate::probe::Probe>,
+        commands: &mut Vec<wgpu::CommandBuffer>,
+    ) -> crate::Result<bool> {
+        let Some(probe) = probe else { return Ok(false) };
+        let gpu = &self.scene.gpu;
+        if !self.streaming() {
+            gpu.queue.submit(std::mem::take(commands));
+        }
+        if !self.streaming() || !crate::native_completion::recording() {
+            crate::GpuDevice::wait(&gpu.device)?;
+        }
+        let missed = probe.canary.missed(gpu)?;
+        if missed && self.scene.recovering {
+            return Err("Metal HWRT missed the temporal sampling probe on retry".into());
+        }
+        Ok(missed)
+    }
+
     fn pace(&mut self, limit: usize) -> bool {
         let scene = self.scene;
         let kind = self.kind;

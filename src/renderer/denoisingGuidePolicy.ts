@@ -20,4 +20,6 @@ export interface DenoisingGuideFeatures {
   /** Pair eligible first-hit OIDN guides in browser kernels. Default false. */
   pairedTransmissionGuides?: boolean;
   splitGuide?: boolean;
+  /** Share viewport capture with ordinary native accumulation. Default false. */
+  nativeAccumulation?: boolean;
 }

@@ -407,7 +407,7 @@ function volumeDraws(maxPathEvents: number) {
 export function createVolumeIntegratorWgsl(
   deterministicPrimaryAlpha: boolean, mode: VolumeMode = 'analytic', maxPathEvents = MAX_PATH_EVENTS_NATIVE,
   sharePrefix = false, materialHooks: MaterialShaderHooks = {}, primaryInput = '', radianceOutputs = false,
-  diagnostics = false, continuation?: import('../../continuationLayout.js').PathContinuation, lighting = false, hasShadowCatcher = true, spectral?: boolean
+  diagnostics = false, continuation?: import('../../continuationLayout.js').PathContinuation, lighting = false, hasShadowCatcher = true, spectral?: boolean, lightTree = false
 ) {
   // Baking RGB removes a loop around the entire path and its guide replay.
   // Keep the loop when SPECTRAL is an overridable pipeline constant.
@@ -463,7 +463,7 @@ ${checkpoint ? `
     let p = (*h).path;
     path.ray = Ray(p.origin, p.near, p.direction, p.order);
     path.li = p.li; path.alpha = p.alpha; path.beta = p.beta; path.scatteringPdf = p.pdf;
-    path.lightTreeOrigin = (*h).origin;
+${lightTree ? '    path.lightTreeOrigin = (*h).origin;' : ''}
     ${packFlags.map((v,i) => `${v} = (p.flags & ${1 << i}u) != 0u;`).join('\n    ')}
     s0 = p.rng; hashedCounter = p.counter;
     samplingBounce = (*h).sampling; bounceIndex = (*h).bounce;
@@ -495,7 +495,7 @@ ${checkpoint ? `    if (mxQuery) {
             (*h).path = Continuation(path.ray.o,path.ray.tMin,path.ray.d,path.ray.minOrder,path.li,path.alpha,
               path.beta,path.scatteringPdf,s0,select((*outAux).albedo,graphAlbedo,graphTr<1.),graphTr,
               select((*outAux).normal,graphNormal,graphTr<1.),samplingPixel.x + samplingPixel.y * u32(rtUniform.outputSize.x),flags | (u32(event)<<16u),hashedCounter,si.triangleIndex,si.instanceIndex);
-            (*h).origin = path.lightTreeOrigin; (*h).layer = -1 - depth;
+            ${lightTree ? '(*h).origin = path.lightTreeOrigin; ' : ''}(*h).layer = -1 - depth;
             (*h).maximum = graphMax;
           }
           return vec4f(0);

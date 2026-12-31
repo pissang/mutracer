@@ -213,7 +213,7 @@ impl Canary {
         Ok(true)
     }
 
-    fn missed(&self, gpu: &GpuDevice) -> Result<bool> {
+    pub(super) fn missed(&self, gpu: &GpuDevice) -> Result<bool> {
         #[cfg(target_os = "macos")]
         if let Some(shared) = &self.shared {
             return Ok(shared.flag());

@@ -99,6 +99,14 @@ std::thread_local! {
     static RECORDINGS: std::cell::RefCell<Vec<Batch>> = const { std::cell::RefCell::new(Vec::new()) };
 }
 pub(crate) struct Recording(std::marker::PhantomData<*mut ()>);
+/// Without an active recording, pacing cannot wait for checked strips.
+pub(crate) fn recording() -> bool {
+    #[cfg(target_os = "macos")]
+    return RECORDINGS.with_borrow(|stack| !stack.is_empty());
+    #[cfg(not(target_os = "macos"))]
+    false
+}
+
 impl Recording {
     pub(crate) fn new() -> Self {
         #[cfg(target_os = "macos")]
