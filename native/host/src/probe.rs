@@ -235,16 +235,20 @@ impl Target {
         })
     }
 
+    pub(super) fn can_checkpoint(&self, gpu: &GpuDevice) -> bool {
+        gpu.queue.observed.available()
+            && self
+                .probe
+                .as_ref()
+                .is_some_and(|p| !p.canary.retried.load(Ordering::Relaxed))
+    }
+
     fn checkpoint(&self, gpu: &GpuDevice, start: u32) -> Option<wgpu::CommandBuffer> {
-        let probe = self.probe.as_ref()?;
         // A caustic flight submits several samples. Save its prefix only once.
-        if start == 0
-            || start != self.samples
-            || !gpu.queue.observed.available()
-            || probe.canary.retried.load(Ordering::Relaxed)
-        {
+        if start == 0 || start != self.samples || !self.can_checkpoint(gpu) {
             return None;
         }
+        let probe = self.probe.as_ref()?;
         let copies = probe.checkpoint.get_or_init(|| {
             self.sums()
                 .chain(self.caustics.iter().flat_map(|c| c.light_sums()))
@@ -373,6 +377,9 @@ impl Target {
         recording.finish().require_success("render target reset")?;
         if saved.is_none() {
             self.samples = 0;
+        }
+        if let Some(queue) = &mut self.continuation {
+            queue.plan_material(self.samples == 0 && !retry);
         }
         self.batch().reset_accumulation();
         Ok(())

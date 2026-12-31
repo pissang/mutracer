@@ -15,9 +15,9 @@ pub(super) const BYTES: u64 = (wire::PROBE_GROUPS * wire::PROBE_WORDS * size_of:
 
 #[derive(Clone)]
 pub(super) struct View {
-    size: [u32; 2],
+    pub(super) size: [u32; 2],
     camera: [f32; cam::WORDS],
-    fragment: bool,
+    pub(super) fragment: bool,
 }
 impl View {
     pub fn new(size: [u32; 2], camera: &[u8; 128], fragment: bool) -> Self {

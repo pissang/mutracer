@@ -299,28 +299,60 @@ fn coverage_graph() -> MaterialGraph {
         ..Default::default()
     }
 }
+fn validate_entry(source: &str, entry: &str) {
+    let module = naga::front::wgsl::parse_str(source)
+        .unwrap_or_else(|e| panic!("{}", e.emit_to_string(source)));
+    naga::valid::Validator::new(
+        naga::valid::ValidationFlags::all(),
+        naga::valid::Capabilities::all(),
+    )
+    .validate(&module)
+    .unwrap();
+    assert!(module.entry_points.iter().any(|point| point.name == entry));
+}
+
 #[test]
 fn software_and_hwrt_material_graph_sources_validate_through_aot() {
+    use crate::layout::continuation::MATERIAL;
+
     let (mut scene, material) = scene();
-    for (graph, custom_coverage) in [(graph(), false), (coverage_graph(), true)] {
+    for graph in [graph(), coverage_graph()] {
         scene.material_mut(material).unwrap().graph = Some(graph);
         let descriptor = scene.descriptor().unwrap();
         for hardware in [false, true] {
-            let (scene, assets, _) = crate::scene::prepare_retained(&descriptor, hardware).unwrap();
-            let source = std::str::from_utf8(&assets[&scene.shader]).unwrap();
-            if hardware && custom_coverage {
-                assert!(source.contains("fn mx_eval"));
-            }
-            let module = naga::front::wgsl::parse_str(source)
-                .unwrap_or_else(|e| panic!("{}", e.emit_to_string(source)));
-            naga::valid::Validator::new(
-                naga::valid::ValidationFlags::all(),
-                naga::valid::Capabilities::all(),
-            )
-            .validate(&module)
-            .unwrap();
-            let layout = scene.native_layout.as_ref().unwrap();
-            assert!(layout.material_graphs.is_empty());
+            let (scene, assets, retained) =
+                crate::scene::prepare_retained(&descriptor, hardware).unwrap();
+            assert!(
+                scene
+                    .native_layout
+                    .as_ref()
+                    .unwrap()
+                    .material_graphs
+                    .is_empty()
+            );
+            validate_entry(std::str::from_utf8(&assets[&scene.shader]).unwrap(), "main");
+
+            // The target supplies the compiled surface evaluator separately.
+            let packet = retained
+                .target_with_reflections(
+                    &Default::default(),
+                    [16, 16],
+                    0,
+                    0,
+                    hardware,
+                    &crate::api::Camera::default().to_bytes(),
+                    &Default::default(),
+                    crate::scene::TargetInputs::Beauty,
+                    false,
+                    false,
+                    None,
+                    MATERIAL,
+                )
+                .unwrap();
+            assert_eq!(packet.volume, MATERIAL);
+            let (trace, graph) = packet.shader.as_deref().unwrap().split_once('\0').unwrap();
+            validate_entry(trace, "main");
+            validate_entry(graph.trim_start_matches('\0'), "graphPass");
         }
     }
 }
@@ -450,13 +482,6 @@ fn lit_graph_prepares_distinct_shader_and_validates_on_both_tracers() {
         assert!(b.native_layout.as_ref().unwrap().material_graphs.is_empty());
         assert_ne!(assets_a[&a.shader], assets_b[&b.shader]);
         let source = std::str::from_utf8(&assets_a[&a.shader]).unwrap();
-        let module = naga::front::wgsl::parse_str(source)
-            .unwrap_or_else(|e| panic!("{}", e.emit_to_string(source)));
-        naga::valid::Validator::new(
-            naga::valid::ValidationFlags::all(),
-            naga::valid::Capabilities::all(),
-        )
-        .validate(&module)
-        .unwrap();
+        validate_entry(source, "main");
     }
 }

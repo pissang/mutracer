@@ -92,6 +92,8 @@ impl SamplePass<'_> {
             } else {
                 "MuTracer path trace"
             };
+            let mut readbacks =
+                crate::continuation::MaterialReadbacks::new(self.trace.queue, count);
             let strip_frames = &self.frames[i * count..(i + 1) * count];
             if let crate::RayPipeline::Fragment(pipeline) = self.trace.pipeline {
                 // A paced flight must retain its cancellation window. Keep only
@@ -116,7 +118,7 @@ impl SamplePass<'_> {
                             grid.extent,
                             label,
                             None,
-                            queue.as_ref(),
+                            &mut crate::continuation::MaterialReadbacks::new(queue.as_ref(), 1),
                         );
                         encoder.finish()
                     })));
@@ -133,7 +135,7 @@ impl SamplePass<'_> {
                         grid.extent,
                         label,
                         writes,
-                        self.trace.queue,
+                        &mut readbacks,
                     );
                 }
             } else if target.verifying_material() {
@@ -151,10 +153,7 @@ impl SamplePass<'_> {
                     self.trace
                         .encode(&mut pass, grid, std::slice::from_ref(frame));
                     drop(pass);
-                    self.trace
-                        .queue
-                        .unwrap()
-                        .capture_material(&commands.scene.gpu.device, &mut commands.encoder);
+                    readbacks.capture(&commands.scene.gpu.device, &mut commands.encoder, 1);
                 }
             } else {
                 let timestamp_writes = self

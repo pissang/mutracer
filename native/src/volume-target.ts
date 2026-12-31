@@ -6,6 +6,12 @@ import type {WGPUShaderFeatures} from '../../src/renderer/wgpuShaderSource.js';
 // Resolve generic requests here, after normalizing zero-density volumes.
 export function volumeTarget(variants: number, constants: Record<string, boolean | number>,
   features: WGPUShaderFeatures, bounces: number, singleBox: boolean | undefined, eligible: boolean) {
+  // The material queue carries its own path state and can also use the
+  // single-box integrator without enabling compact path continuation.
+  if (features.materialHooks?.deferred) {
+    if (singleBox) constants.SINGLE_VOLUME_BOX = true;
+    return V.MATERIAL;
+  }
   // The compact continuation record cannot store the spatial MIS origin.
   if (!eligible || features.lightTree || constants.SPECTRAL || constants.SAMPLING_PATTERN !== samplingPatternCode('sobol')) return 0;
   const request = variants & (V.BOX | V.COMPACT | V.COUNT | V.SURFACE | V.ON | V.PROBE);

@@ -19,10 +19,14 @@ it('loads only for a graph, preserves constants while loading and installs the l
   expect(load).not.toHaveBeenCalled(); expect(state.status).toBe('idle');
   const first = material(); state.request([first]);
   expect(state.status).toBe('compiling');
+  const preparation = state.preparing;
+  expect(preparation).toBeDefined();
   expect(state.renderMaterials([first])).toEqual([first]);
   const buffer = new Float32Array([1,2,3]); expect(state.pack(buffer, [])).toBe(buffer);
   const latest = material(); state.request([latest]); const revision = state.revision;
   release(runtime); await loadMaterialGraphRuntime(); await vi.waitFor(() => expect(ready).toHaveBeenCalledOnce());
+  await preparation;
+  expect(state.preparing).toBeUndefined();
   expect(state.revision).toBe(revision);
   expect(state.status).toBe('compiling');
   expect(state.requested.materials?.[0]).toBe(latest);

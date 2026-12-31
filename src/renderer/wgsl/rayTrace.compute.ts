@@ -34,7 +34,7 @@ import randWgsl from './chunks/rand.wgsl.js';
 import { createSampleMaterialWgsl } from './chunks/sampleMaterial.wgsl.js';
 import {createSampleLightWgsl} from './chunks/sampleLight.wgsl.js';
 import { createOpenPbrBsdfWgsl } from './chunks/openPbrBsdf.wgsl.js';
-import samplingWgsl, {lensSamplingWgsl, cameraJitterWgsl, haltonWgsl} from './chunks/sampling.wgsl.js';
+import samplingWgsl, {lensSamplingWgsl, cameraSampleWgsl, haltonWgsl} from './chunks/sampling.wgsl.js';
 import {spectrumWgsl} from '../spectrum.js';
 import {createQueryPointsWgsl, pendingSceneQueryRef} from './chunks/queryPoints.wgsl.js';
 import {createSampleShadowCatcherWgsl, SHADOW_CATCHER_LIGHT_SAMPLES} from './chunks/sampleShadowCatcher.wgsl.js';
@@ -1150,12 +1150,11 @@ ${rasterWindow ? `  let rayPixel = rasterPixel(coord);
   samplingPixel = ${rasterWindow ? 'rayPixel' : 'coord'};
   pixelSampleIndex = u32(outNormal[idx].a) + rtUniform.sampleSequenceOffset;
   samplingBounce = 0u; hashedCounter = 0u;
-${options.previewJitter ? `  if (!hasPreviewJitter()${inputHooks ? ' && ' + inputHooks.sampleJitterWhen : ''}) {\n` : ''}${cameraJitterWgsl(rasterWindow ? 'raySize' : 'outputSize', indexedJitter)}
-${options.previewJitter ? '  }\n' : ''}  rng_initialize(${rasterWindow ? 'rayPixel' : 'coord'}, i32(pixelSampleIndex ^ sampleHash(rtUniform.sequenceSeed)));
-${options.previewJitter ? `  if (hasPreviewJitter()) {
-    jitter = previewSampleOffset(u32(outNormal[idx].a), ${rasterWindow ? 'raySize' : 'outputSize'});
-  }
-` : ''}  var cam = initCameraRay(uv + jitter);
+${cameraSampleWgsl(rasterWindow ? 'rayPixel' : 'coord', rasterWindow ? 'raySize' : 'outputSize', {
+    indexedRandom: indexedJitter, preview: !!options.previewJitter, sampleWhen: inputHooks?.sampleJitterWhen,
+    pixelOffset: !options.cameraProjectionInverse && (options.samplingPattern === 0 || options.samplingPattern === 1)
+  })}
+  var cam = initCameraRay(uv + jitter);
 
   if (cameraUniform.apertureRadius > 0.0) {
     // Thin lens: the focus plane is perpendicular to the view direction.

@@ -1,4 +1,4 @@
-import {fixedProgramTier, sceneGraphProgram} from './fixed.js';
+import {sceneGraphProgram} from './fixed.js';
 import {graphEmissionProposal} from '../materialEmission.js';
 import {createMaterialBufferData} from '../materialParams.js';
 import {packMaterialBuffer} from '../materialLayout.js';
@@ -11,7 +11,7 @@ import {terminalTypes} from './nodes.js';
 import {DEFAULT_GRAPH_COMPILE_MODEL, DEFAULT_GRAPH_TIER_BUDGET, interpreterCompileMs, planGraphTiers, type GraphCompileModel, type GraphTierBudget, type GraphTierCandidate} from './planner.js';
 import {GRAPH_COMPILE_COEFFICIENTS, GRAPH_FREE_MS_PER_KB, GraphCompileCalibration, GraphUpgradeVerifier, graphCompileReferenceMs, graphCompilerBackend, graphUpgradeGain, graphUpgradeGate, type GraphCompileCoefficients, type GraphCompileObservation, type GraphCompileRole, type GraphCompilerBackend, type GraphUpgradeGate, type GraphVerifyDecision} from './tierPolicy.js';
 import {materialGraphConstants} from './features.js';
-import {graphTierKey, type GraphBinding, type InterpreterConfig, appendGraphPrograms, graphInterpreterBytes, graphSourceEstimate, interpreterConfig, instructionCount} from './programs.js';
+import {ALL_FAMILIES, PLAIN_TERMINALS, graphTierKey, type GraphBinding, type InterpreterConfig, packGraphBuffer, fixedGraphPlan, graphInterpreterBytes, graphSourceEstimate, interpreterConfig, instructionCount} from './programs.js';
 import {graphProgramFamilies, GraphOp, type GraphProgram, type GraphProgramResult} from './interpreter.js';
 import type OpenPBRMaterial from '../../scene/OpenPBRMaterial.js';
 import Texture from '../../scene/Texture.js';
@@ -106,11 +106,6 @@ export function setMaterialGraphPlanner(options: MaterialGraphPlannerOptions = {
 let policyFrozen = false;
 /** Measurement only: stops upgrade decisions (and verification switches) without replanning. */
 export function freezeMaterialGraphPolicy(frozen: boolean) { policyFrozen = frozen; }
-/** Terminals that change neither pipeline constants nor shared hooks: an editing
- * interpreter carries all of them, so a graph connecting another one needs no compile. */
-const PLAIN_TERMINALS = ['baseWeight', 'baseColor', 'baseDiffuseRoughness', 'specularWeight', 'specularColor', 'specularRoughness', 'specularIor',
-    'transmissionColor', 'fuzzColor', 'fuzzRoughness', 'coatRoughness', 'coatIor', 'coatDarkening', 'thinFilmThickness', 'thinFilmIor'];
-const ALL_FAMILIES: ReadonlySet<GraphOp> = new Set(Object.values(GraphOp).filter((v): v is GraphOp => typeof v === 'number' && v !== GraphOp.Store));
 /** Plans without a tier split (older snapshots, tests) are fully specialized. */
 export const graphShaderKey = (plan: GraphPlan) => plan.shaderKey ?? plan.key;
 /** Code layout of one compiled variant, independent of the structures it serves:
@@ -293,12 +288,11 @@ export class MaterialGraphState {
         const {model, budget} = this.deviceBudget();
         if (this.tiers?.key === key && this.tiers.planner === planner && this.tiers.model.msPerKB === model.msPerKB && this.tiers.model.interpreterMsPerKB === model.interpreterMsPerKB &&
             this.tiers.capKB === this.capKB) return this.tiers;
-        const tier = fixedProgramTier(structures.map(g => this.program(g)));
-        if (planner.tier !== 'specialized' && this.interpreterAvailable && tier) {
-            const fixed = new Map<string, GraphProgram>();
-            for (const g of structures) { const p = this.program(g); if (p && (tier !== 'surface' || p.queuedSurface)) fixed.set(g.key, p); }
-            const specialized = structures.filter(g => !fixed.has(g.key)), interpreter = interpreterConfig(Array.from(fixed.values()));
-            const shape = {...this.shape(specialized, interpreter, structures), fixed, shaderKey: `fixed:${planner.salt}:${key}`};
+        if (this.fixedSurface(structures)) {
+            const {programs, specialized, interpreter} = fixedGraphPlan(structures, g => ({key: g.key, program: this.program(g)}));
+            const shape = this.shape(specialized, interpreter, structures);
+            shape.fixed = programs;
+            shape.shaderKey = `fixed:${planner.salt}:${key}`;
             return this.tiers = {key, planner, model, capKB: this.capKB, shape, interpreter: !!interpreter, estimatedMs: this.compileMs(shape)};
         }
         let specialized: Set<string>, coverage: number | undefined, estimatedMs = 0, interpreter = false;
@@ -360,11 +354,16 @@ export class MaterialGraphState {
         const features = (structures: NormalizedGraph[]) => JSON.stringify(materialGraphConstants({}, {...base, key: 'x', structures, featureStructures: undefined}));
         return features([...shape.features, ...base.structures]) === features(shape.features);
     }
+    // Explicit budgets and forced tiers exercise the adaptive planner.
+    // In production only graphPass specializes the fixed surface set.
+    private fixedSurface(structures: NormalizedGraph[]) {
+        return this.interpreterAvailable && planner.tier === 'auto' && !planner.budget && structures.length > 0;
+    }
     /** Chooses the variant that renders a new structure set correctly first. */
     private chooseServing(base: PlanBase, materials: OpenPBRMaterial[]): GraphTierShape {
         const {key, structures, graphs} = base;
         for (const g of structures) if (this.program(g)) for (const t in g.terminal) this.seenTerminals.add(t);
-        if (planner.tier !== 'auto' || !this.interpreterAvailable || fixedProgramTier(structures.map(g => this.program(g)))) return this.decideTiers(key, structures, materials, graphs).shape;
+        if (planner.tier !== 'auto' || !this.interpreterAvailable || this.fixedSurface(structures)) return this.decideTiers(key, structures, materials, graphs).shape;
         const installed = this.active.key ? this.naturalShape() : undefined;
         // Incremental edit: the installed variant keeps its specialized code and runs
         // new or changed structures as interpreter programs.
@@ -408,7 +407,8 @@ export class MaterialGraphState {
                 if(retained&&graph.diagnostics.length>before)this.constantFallback.add(material);
             };
             validateContext(graph);
-            const lowered = graph.diagnostics.length ? undefined : this.slotTextures.lower(material);
+            // Preserve image nodes in the fixed set, including direct texture-to-terminal graphs.
+            const lowered = graph.diagnostics.length ? undefined : this.slotTextures.lower(material, this.interpreterAvailable);
             if (lowered) { this.hasSlotHistory = true; slots.set(material, lowered); return undefined; }
             if (graph.diagnostics.length && !this.constantFallback.has(material)) {
                 const retainedSlots = this.active.slots?.get(material);
@@ -622,8 +622,8 @@ export class MaterialGraphState {
     /** Candidate installation; returning active during debounce keeps the existing backend fast path.
      * `immediate` skips the debounce, for a backend whose ready editing variant renders any
      * structure set without compiling. */
-    candidate(hasPipeline: boolean, immediate: () => boolean = () => false): GraphPlan {
-        if (hasPipeline && !this.compileFailed && (performance.now() >= this.readyAt || immediate())) return this.requested;
+    candidate(hasPipeline: boolean, immediate: () => boolean = () => false, offline = false): GraphPlan {
+        if (hasPipeline ? !this.compileFailed && (performance.now() >= this.readyAt || immediate()) : offline && this.status === 'compiling') return this.requested;
         // Variants other than the editing variant compile the installed structures' own plan.
         return this.active.shape?.universal && this.activeNatural ? this.activeNatural : this.active;
     }
@@ -789,12 +789,7 @@ export class MaterialGraphState {
                 chunks.push(values as number[]);
             }
         }
-        const headers = appendGraphPrograms(chunks, buffer.length / MATERIAL_FLOAT_COUNT, this.active.programs ?? new Map(), interpreted,
+        return packGraphBuffer(buffer, chunks, this.active.programs ?? new Map(), interpreted, padding,
             !!this.active.shape?.universal && graphCompilerBackend() === 'd3d12');
-        for (const [i, key] of interpreted) buffer[i * MATERIAL_FLOAT_COUNT + padding] = -headers.get(key)!;
-        const packed = new Float32Array(buffer.length + chunks.length * MATERIAL_FLOAT_COUNT);
-        packed.set(buffer);
-        chunks.forEach((chunk, i) => packed.set(chunk, buffer.length + i * MATERIAL_FLOAT_COUNT));
-        return packed;
     }
 }

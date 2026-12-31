@@ -1,7 +1,7 @@
 import {LightHitTree} from '../../src/renderer/lightHitTree.js';
 import {prepareNativeLightSampling, prepareNativeEmitters, nativeEmitters, nativeEmitterCache} from './scene-light-sampling.js';
 import {windowProjection, type RasterProjection} from '../../src/renderer/rasterWindow.js';
-import {deferredCandidate,syncNativeMaterial,NativeMaterial,decodeNativeGraph, attachGraphFallbacks,seedGraphFallbacks,releaseGraphFallbacks,nativeGraphPlan,nativeGraphTextures,nativeGraphAffectsCausticCaster,graphHasTerminal,packNativeGraphs,inheritNativeGraph,swapNativeGraphTextures,type NativeGraphPlan} from './material-graph.js';
+import {syncNativeMaterial,NativeMaterial,decodeNativeGraph, attachGraphFallbacks,seedGraphFallbacks,releaseGraphFallbacks,nativeGraphPlan,nativeGraphTextures,nativeGraphAffectsCausticCaster,graphHasTerminal,packNativeGraphs,inheritNativeGraph,swapNativeGraphTextures,type NativeGraphPlan} from './material-graph.js';
 import {materialGraphShaderIR} from '../../src/renderer/materialGraph/specialize.js';
 import {compactKernelEnabled, rememberCompactJobs, releaseCompactKernel} from './compact-kernel.js';
 import {resolveSurfaceHit} from '../../src/renderer/surfaceHit.js';
@@ -82,7 +82,7 @@ interface NativeLayout {
   indexed?: boolean; hardwareGeometries?: HardwareGeometry[];
   instanceCount?: number; instanceCapacity?: number;
   bvhCapacityBytes?: number; tlasCapacityBytes?: number; attributeCapacityBytes?: number;
-  materialGraphs?: NativeGraphPlan['diagnostics']; deferredMaterials?: boolean; surfaceBytecode?: boolean;
+  materialGraphs?: NativeGraphPlan['diagnostics']; deferredMaterials?: boolean;
 }
 function nativeLayoutBytes(layout: NativeLayout, blasOffset: number, isEmpty: boolean, instanceCount = layout.instanceCount): Uint8Array {
   return new TextEncoder().encode(JSON.stringify({...layout, blasOffset, isEmpty, instanceCount}));
@@ -244,7 +244,7 @@ export function sceneTargetParameters(bytes: Uint8Array, token: number): Uint8Ar
     const centerMaterialAov = u[7] === 1;
     const split = !!(configuration.variants & CONTINUATION.MATERIAL) && (!frameInputs || viewport) &&
       !configuration.causticFlags && !raster && !radianceOutputs && !centerMaterialAov ?
-      materialQueueOptions(constants, configuration.sampling.code, hasAlpha) : undefined;
+      materialQueueOptions(constants, configuration.sampling.code, hasAlpha, state.shader.features.independentTextures) : undefined;
     let frameFeatures = nativeGraphFeatures({...state.shader.features, hasAlpha,
       shareSpectralPrefix: Boolean(constants.SPECTRAL) && !!(qualityFlags & 2)}, state.shader.graphs, split);
     if (raster) frameFeatures.rasterWindow = true;
@@ -268,8 +268,7 @@ export function sceneTargetParameters(bytes: Uint8Array, token: number): Uint8Ar
       frameFeatures.photonDirectSubset=frameFeatures.photonMapping&&!frameFeatures.lightTracing;
       rt.views.lightSamplingTextureWidth[0]=caustics.metadata.lightWidth;
     }
-    const volume = split && frameFeatures.materialHooks?.deferred ? CONTINUATION.MATERIAL :
-      volumeTarget(configuration.variants, targetConstants, frameFeatures,
+    const volume = volumeTarget(configuration.variants, targetConstants, frameFeatures,
       configuration.bounces, state.shader.singleBox, shaderId === RESOURCE.HWRT_SHADER && (!frameInputs || viewport) && !configuration.causticFlags && !raster && !radianceOutputs && !centerMaterialAov);
     const variant=!!volume||!!raster||radianceOutputs||centerMaterialAov||!!caustics||frameFeatures.shareSpectralPrefix!==state.shader.features.shareSpectralPrefix||constants.SAMPLING_PATTERN!==configuration.sampling.code||constants.BEVEL_SAMPLES!==configuration.bevelSamples||hasAlpha!==state.shader.features.hasAlpha;
     const frameShader=()=>nativeShaderVariant(shaderId===RESOURCE.HWRT_SHADER?RESOURCE.HWRT_FRAME_SHADER:RESOURCE.SOFTWARE_FRAME_SHADER,targetConstants,nativeFrameFeatures(frameFeatures,shaderId===RESOURCE.HWRT_SHADER),configuration.variants,()=>
@@ -678,7 +677,7 @@ function composeScene(input: DecodedScene, prepared: PreparedScene, tlas: Flatte
   const rt = sceneTraceUniform(input.volumes, constants);
   // Deformation can activate degenerate emitters. Keep them available even
   // when specializing analytic lights for expensive queued material shaders.
-  const deferredMaterials = deferredCandidate(graphPlan, !constants.HAS_VOLUMES);
+  const deferredMaterials = graphPlan.structures.length > 0;
   constants.MATERIAL_CAPABILITIES = ALL_MATERIAL_SHADER_CAPABILITIES;
   constants.LIGHT_CAPABILITIES = deferredMaterials ? lightShaderCapabilities(lights.map(l => l.type), emissive.length) | LIGHT_SHADER_CAPABILITIES.emissive : ALL_LIGHT_SHADER_CAPABILITIES;
   updateSceneShaderCapabilities(constants);
@@ -735,7 +734,7 @@ function composeScene(input: DecodedScene, prepared: PreparedScene, tlas: Flatte
   add(RESOURCE.DISPLACEMENT, KIND.TEXTURE, new Uint8Array(new Float32Array([Number.MAX_SAFE_INTEGER]).buffer), 1, 1, 1, FORMAT.R32_FLOAT);
   const nativeLayout: NativeLayout = {
     materialGraphs:graphPlan.diagnostics.length?graphPlan.diagnostics:undefined,
-    deferredMaterials: deferredMaterials || undefined, surfaceBytecode: (deferredMaterials && !constants.HAS_VOLUMES && !!graphPlan.programs.size) || undefined,
+    deferredMaterials: deferredMaterials || undefined,
     hasAlpha: Boolean(constants.HAS_ALPHA), attributeStrideBytes: stride * 4,
     positionOffsetBytes: offsets[0] * 4, blasOffset: rt.views.blasOffset[0],
     isEmpty: rt.views.isEmpty[0] !== 0, bevel: rt.views.bevel[0] !== 0,

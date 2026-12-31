@@ -1,13 +1,12 @@
-import {preferInlineSurface} from '../../src/renderer/volumeContinuation.js';
+
 import MaterialGraph from '../../src/scene/MaterialGraph';
 import OpenPBRMaterial from '../../src/scene/OpenPBRMaterial';
+import {packSurfaceScalars} from '../../src/renderer/materialGraph/surfaceParameters';
+import {MATERIAL_FLOAT_COUNT, materialLayoutFields} from '../../src/renderer/materialLayoutSchema';
 import {largeSurfaceGraph} from '../fixtures/largeSurfaceGraph';
 import {materialGraphShader} from '../../src/renderer/materialGraph/shader';
 import {MaterialGraphState} from '../../src/renderer/materialGraph/state';
 import {describe, expect, it} from 'vitest';
-import {GraphOp} from '../../src/renderer/materialGraph/interpreter';
-import {EXTENDED_REGISTERS} from '../../src/renderer/materialGraph/bytecode';
-import {materialGraphShaderIR} from '../../src/renderer/materialGraph/specialize';
 import {samplingPatternCode} from '../../src/renderer/sampling';
 import {requestMaterialPipelines} from '../../src/renderer/traceCompilation';
 import {WGPUShaderCache} from '../../src/renderer/WGPUShaderCache';
@@ -26,16 +25,17 @@ function fixture() {
 }
 
 describe('shared material queue', () => {
-  it('shares the RGB Sobol checkpoint across surface and analytic volume integrators', () => {
+  it('shares the RGB Sobol checkpoint across surface and volume integrators', () => {
     const analytic = {HAS_VOLUMES: true};
     const sobol = samplingPatternCode('sobol');
     expect(materialQueueOptions(analytic, sobol, false)?.volume).toBe(true);
     expect(materialQueueOptions({HAS_VOLUMES: false}, sobol, false)?.volume).toBe(false);
     expect(materialQueueOptions(analytic, sobol, true)).toBeUndefined();
     expect(materialQueueOptions(analytic, samplingPatternCode('random'), false)).toBeUndefined();
-    const changes: Record<string, boolean>[] = [{SINGLE_VOLUME_BOX: true}, {HAS_VOLUME_NOISE: true}, {SPECTRAL: true}];
-    for (const change of changes) {
-      expect(materialQueueOptions({...analytic, ...change}, sobol, false)).toBeUndefined();
+    expect(materialQueueOptions({...analytic, SPECTRAL: true}, sobol, false)).toBeUndefined();
+    for (const flag of ['SINGLE_VOLUME_BOX', 'HAS_VOLUME_NOISE']) {
+      expect(materialQueueOptions({...analytic, [flag]: true}, sobol, false)).toEqual(
+        materialQueueOptions(analytic, sobol, false));
     }
   });
 
@@ -52,28 +52,29 @@ describe('shared material queue', () => {
   });
 });
 
-it('keeps surface-only interpreter edits out of the cached trace and sort stages', async () => {
+it.each([true, false])('shares a trace across color and roughness edits with volume=%s', async volume => {
   const {cache, created, layout} = fixture();
-  const entry = {instructions: [], terminals: []};
-  const program = {surface: entry, emission: entry, opacity: entry, directOperands: true,
-    parameterWidths: [], registers: EXTENDED_REGISTERS};
-  const compile = async (operation: GraphOp) => {
-    const hooks = materialGraphShaderIR([], true, {
-      terminals: ['normal', 'baseColor', 'coatNormal', 'coatWeight', 'specularRoughness', 'opacity',
-        'shadowOpacity', 'emissionColor', 'emissionLuminance', 'coatColor'],
-      families: new Set([operation]), emission: new Set(), fixedPrograms: [program]
-    }, true, true, [], {volume: true, coatFrames: true});
-    const module = cache.createShaderModule({code: hooks.graph!.declarations});
+  const state = new MaterialGraphState();
+  state.interpreterAvailable = true;
+  const color = new OpenPBRMaterial({graph: new MaterialGraph({
+    nodes: [{id: 'c', category: 'constant', type: 'color3', inputs: {value: {value: [.2, .3, .4]}}}],
+    terminal: {baseColor: {node: 'c'}}
+  })});
+  const rough = new OpenPBRMaterial({graph: largeSurfaceGraph(3)});
+  for (const materials of [[color], [color, rough], [rough], [color]]) {
+    state.request(materials);
+    const plan = state.requested;
+    const hooks = materialGraphShader(plan, true, true, [], {volume, coatFrames: true});
+    expect(hooks.deferred).toBeDefined();
+    const module = cache.createShaderModule({code: hooks.graph!.declarations + hooks.graph!.evaluate});
     await cache.createComputePipelineAsync({layout, compute: {entryPoint: 'main', module}});
-    await requestMaterialPipelines(cache, layout, module, hooks.deferred!);
-  };
-  await compile(GraphOp.Noise);
-  await compile(GraphOp.Hsv);
-  await compile(GraphOp.Noise);
-  expect(created).toEqual(['main', 'countHits', 'orderHits', 'graphPass', 'graphPass']);
+    await requestMaterialPipelines(cache, layout, module, hooks.deferred!, hooks.directGraph);
+    state.installShader(plan.shaderKey!);
+  }
+  expect(created).toEqual(['main', 'graphPass', 'graphPass', 'graphPass']);
 });
 
-it('reuses main across wide and narrow surface edits with a simple inline neighbour', async () => {
+it('reuses main across wide and narrow surface edits with a small compatible neighbour', async () => {
   const {cache, created, layout} = fixture();
   const state = new MaterialGraphState();
   state.interpreterAvailable = true;
@@ -83,18 +84,15 @@ it('reuses main across wide and narrow surface edits with a simple inline neighb
   })});
   const queue = materialQueueOptions({}, samplingPatternCode('sobol'), false);
   state.request([small]);
-  expect(materialGraphShader(state.requested, false, true, [], queue).deferred).toBeUndefined();
+  expect(materialGraphShader(state.requested, false, true, [], queue).deferred).toBeDefined();
   const graph = largeSurfaceGraph(19);
   const large = new OpenPBRMaterial({graph});
   for (const width of [19, 3, 19]) {
     large.graph = largeSurfaceGraph(width);
     state.request([small, large]);
     const plan = state.requested;
-    expect(plan.specialized).toHaveLength(1);
-    expect(plan.programs?.size).toBe(1);
-    expect(preferInlineSurface(plan, false, 256 * 144)).toBe(true);
-    expect(preferInlineSurface(plan, true, 256 * 144)).toBe(false);
-    expect(preferInlineSurface(plan, false, 640 * 360)).toBe(false);
+    expect(plan.specialized).toHaveLength(0);
+    expect(plan.programs?.size).toBe(2);
     const hooks = materialGraphShader(plan, false, true, [], queue);
     expect(hooks.directGraph).toBe(true);
     expect(materialGraphShader(plan, false).deferred).toBeUndefined();
@@ -107,9 +105,129 @@ it('reuses main across wide and narrow surface edits with a simple inline neighb
   state.request([small, large, new OpenPBRMaterial({graph: largeSurfaceGraph(3)})]);
   const mixed = materialGraphShader(state.requested, false, true, [], queue);
   expect(mixed.deferred).toBeDefined();
-  expect(mixed.directGraph).toBe(true);
+  expect(mixed.directGraph).toBeFalsy();
   state.request([small, large, ...[3, 5].map(width => new OpenPBRMaterial({graph: largeSurfaceGraph(width)}))]);
   const sorted = materialGraphShader(state.requested, false, true, [], queue);
   expect(sorted.deferred).toBeDefined();
   expect(sorted.directGraph).toBeFalsy();
+});
+
+it('keeps the trace pipeline across adding, sorting and removing compatible queued graphs', async () => {
+  const state = new MaterialGraphState();
+  state.interpreterAvailable = true;
+  const {cache, created, layout} = fixture();
+  const materials = [3, 5, 19].map(width => new OpenPBRMaterial({graph: largeSurfaceGraph(width)}));
+  for (const count of [1, 2, 3, 2, 1]) {
+    state.request(materials.slice(0, count));
+    const plan = state.requested;
+    const hooks = materialGraphShader(plan, true, true, [], {volume: false, coatFrames: true});
+    const module = cache.createShaderModule({code: hooks.graph!.declarations + hooks.graph!.evaluate});
+    await cache.createComputePipelineAsync({layout, compute: {entryPoint: 'main', module}});
+    const stages = await requestMaterialPipelines(cache, layout, module, hooks.deferred!, hooks.directGraph);
+    expect(stages).toHaveLength(count === 3 ? 3 : 1);
+    state.installShader(plan.shaderKey!);
+  }
+  expect(created).toEqual(['main', 'graphPass', 'graphPass', 'countHits', 'orderHits', 'graphPass']);
+});
+
+it('allows the first offline render to compile the requested graph without a preview pipeline', () => {
+  const state = new MaterialGraphState();
+  state.interpreterAvailable = true;
+  state.request([new OpenPBRMaterial({graph: largeSurfaceGraph(3)})]);
+  expect(state.candidate(false)).toBe(state.active);
+  expect(state.candidate(false, undefined, true)).toBe(state.requested);
+  state.fail(state.revision, new Error('failed compilation'));
+  expect(state.candidate(false, undefined, true)).toBe(state.active);
+});
+
+it('updates queued scalar copies per instance without changing the original parameter slots', () => {
+  const state = new MaterialGraphState();
+  state.interpreterAvailable = true;
+  const materials = [1, 2].map(scale => new OpenPBRMaterial({graph: largeSurfaceGraph(3, scale)}));
+  const fields = materialLayoutFields();
+  const padding = fields.find(field => field.name === '_padding1')!.offset / 4;
+  const row = fields.find(field => field.name === 'emission')!.offset / 4;
+  expect(fields.find(field => field.name === 'emissiveMapIndex')!.offset / 4).toBe(row + 3);
+  for (const scale of [2, 3]) {
+    materials[1].graph = largeSurfaceGraph(3, scale);
+    state.request(materials);
+    const plan = state.requested;
+    state.installShader(plan.shaderKey!);
+    const program = [...plan.programs!.values()][0];
+    expect(program.queuedSurface).toBeDefined();
+    const packed = state.pack(new Float32Array(2 * MATERIAL_FLOAT_COUNT), []);
+    const values = materials.map((_, index) => {
+      const base = (packed[index * MATERIAL_FLOAT_COUNT + padding + 1] + 2) * MATERIAL_FLOAT_COUNT;
+      const mirrors = program.parameterWidths.map((_, slot) =>
+        packed[base + Math.floor(slot / 4) * MATERIAL_FLOAT_COUNT + row + slot % 4]);
+      expect(mirrors).toEqual(program.parameterWidths.map((_, slot) => packed[base + slot * MATERIAL_FLOAT_COUNT]));
+      return mirrors;
+    });
+    expect(values[0]).toContain(519);
+    expect(values[1]).toContain(519 * scale);
+  }
+});
+
+it('keeps vectors and the following material intact across a partial scalar row', () => {
+  const stride = MATERIAL_FLOAT_COUNT;
+  const packed = new Float32Array(7 * stride);
+  for (let i = 0; i < 7; i++) packed.set([i, i + 1, i + 2, i + 3], i * stride);
+  const expected = packed.slice();
+  const row = materialLayoutFields().find(field => field.name === 'emission')!.offset / 4;
+  expected.set([1, 2, 3, 4], stride + row);
+  expected[2 * stride + row] = 5;
+  packSurfaceScalars(packed, stride, 5);
+  expect(packed).toEqual(expected);
+});
+
+it('recompiles small graphs on operation and connection edits while keeping main', async () => {
+  const state = new MaterialGraphState();
+  state.interpreterAvailable = true;
+  const {cache, created, layout} = fixture();
+  const material = new OpenPBRMaterial();
+  const keys = new Set<string>(), programs = new Set<string>();
+  for (const operation of ['add', 'multiply', 'subtract', 'add'] as const) {
+    material.graph = new MaterialGraph({nodes: [
+      {id: 'p', category: 'noise3d', type: 'float'},
+      {id: 'f', category: 'abs', type: 'float', inputs: {in: {connection: {node: 'p'}}}},
+      {id: 'value', category: operation, type: 'float', inputs: {
+        in1: {connection: {node: operation === 'add' ? 'p' : 'f'}}, in2: {value: .25}}}
+    ], terminal: {specularRoughness: {node: 'value'}}});
+    state.request([material]);
+    const plan = state.requested;
+    keys.add(plan.shaderKey!);
+    const hooks = materialGraphShader(plan, true, true, [], {volume: false, coatFrames: true});
+    expect(hooks.deferred).toBeDefined();
+    const module = cache.createShaderModule({code: hooks.graph!.declarations + hooks.graph!.evaluate});
+    await cache.createComputePipelineAsync({layout, compute: {entryPoint: 'main', module}});
+    await requestMaterialPipelines(cache, layout, module, hooks.deferred!, hooks.directGraph);
+    state.installShader(plan.shaderKey!);
+    const packed = state.pack(new Float32Array(MATERIAL_FLOAT_COUNT), []);
+    programs.add(packed.join(','));
+  }
+  expect(programs.size).toBe(3);
+  expect(keys.size).toBe(3);
+  expect(created).toEqual(['main', 'graphPass', 'graphPass', 'graphPass']);
+});
+
+it.each(['opacity', 'emissionLuminance', 'coatWeight'])('retains main for %s arithmetic edits', async field => {
+  const state = new MaterialGraphState();
+  state.interpreterAvailable = true;
+  const {cache, created, layout} = fixture();
+  const material = new OpenPBRMaterial({alphaMode: 'blend'});
+  for (const category of ['add', 'multiply', 'add'] as const) {
+    material.graph = new MaterialGraph({nodes: [
+      {id: 'x', category: 'noise3d', type: 'float'},
+      {id: 'result', category, type: 'float', inputs: {in1: {connection: {node: 'x'}}, in2: {value: .5}}}
+    ], terminal: {[field]: {node: 'result'}}});
+    state.request([material]);
+    const plan = state.requested;
+    const hooks = materialGraphShader(plan, true, true, [], {volume: false, coatFrames: true});
+    expect(hooks.directGraph).toBe(true);
+    const module = cache.createShaderModule({code: hooks.graph!.declarations + hooks.graph!.evaluate});
+    await cache.createComputePipelineAsync({layout, compute: {entryPoint: 'main', module}});
+    await requestMaterialPipelines(cache, layout, module, hooks.deferred!, hooks.directGraph);
+    state.installShader(plan.shaderKey!);
+  }
+  expect(created).toEqual(['main', 'graphPass', 'graphPass']);
 });

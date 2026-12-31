@@ -3,6 +3,7 @@
 export interface MaterialQueueOptions {
   volume: boolean;
   coatFrames: boolean;
+  maps?: {count: number; udim: boolean; independent: boolean};
 }
 
 export interface MaterialShaderHooks {

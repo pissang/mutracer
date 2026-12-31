@@ -11,7 +11,7 @@ afterEach(() => { setMaterialGraphPlanner(); vi.unstubAllGlobals(); });
 describe('browser interpreter bytecode installation', () => {
     for (const windows of [false, true]) it(`preserves logical programs across natural/universal switches (Windows=${windows})`, () => {
         vi.stubGlobal('navigator', {userAgent: windows ? 'Windows' : 'Macintosh'});
-        setMaterialGraphPlanner({policy: {maxUpgradeCompileMs: 1e9}});
+        setMaterialGraphPlanner({budget: {budgetMs: 0, correctMs: 0, minBenefitShare: 0}, policy: {maxUpgradeCompileMs: 1e9}});
         const state = new MaterialGraphState(); state.interpreterAvailable = true;
         const graph = new MaterialGraph({nodes: [
             {id: 'uvNoise', category: 'noise2d', type: 'color3'},

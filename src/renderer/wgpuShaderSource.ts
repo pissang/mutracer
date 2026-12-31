@@ -95,11 +95,12 @@ export function volumeShaderMode(constants: Record<string, boolean | number>) {
   return constants.SINGLE_VOLUME_BOX ? 'singleBox' : 'analytic';
 }
 // Both RGB integrators can stop between intersection and material evaluation.
-export function materialQueueOptions(constants: Record<string, boolean | number>, sampling: number | boolean, hasAlpha: boolean): MaterialQueueOptions | undefined {
+export function materialQueueOptions(constants: Record<string, boolean | number>, sampling: number | boolean, hasAlpha: boolean, independent = false): MaterialQueueOptions | undefined {
   const volume = !!constants.HAS_VOLUMES;
-  if (hasAlpha || constants.SPECTRAL || sampling !== samplingPatternCode('sobol') ||
-      (volume && volumeShaderMode(constants) !== 'analytic')) return;
-  return {volume, coatFrames: !!constants.USE_COAT_NORMAL_FRAMES};
+  if (hasAlpha || constants.SPECTRAL || sampling !== samplingPatternCode('sobol')) return;
+  const count = Number(constants.NUM_MAPS);
+  const maps = count > 0 ? {count, udim: !!constants.USE_UDIM_MAPS, independent} : undefined;
+  return {volume, coatFrames: !!constants.USE_COAT_NORMAL_FRAMES, maps};
 }
 export function wgpuShaderSource(constants: Record<string, boolean | number>, features: WGPUShaderFeatures, bake = false, sceneIntersections?: (transparentShadows: boolean) => string, pathDiagnostic = false, inputHooks?: RayTraceInputHooks): string {
   if (!constants.HAS_VOLUMES) constants = researchTransport()?.constants(constants, features) ?? constants;

@@ -93,6 +93,13 @@ impl Profile {
         profile
     }
 
+    fn sample_ms(&self, pixels: u64) -> Option<f64> {
+        if self.hangs != 0 || pixels == 0 || pixels > u64::from(self.current_rays) {
+            return None;
+        }
+        Some(self.ms_per_mray? * pixels as f64 / 1_000_000.)
+    }
+
     fn observe(&mut self, rays: u64, gpu_ms: f64) {
         if rays == 0 || !gpu_ms.is_finite() || gpu_ms <= 0.0 {
             return;
@@ -282,6 +289,12 @@ impl Governor {
     /// True if this `(kind, scene_id)` has experienced at least one recoverable hang.
     pub(crate) fn has_hang(&self, kind: WorkloadKind, scene_id: u64) -> bool {
         self.profile_copy(kind, scene_id).hangs > 0
+    }
+
+    /// Estimate a single dispatch only after the scene has earned its full raster budget.
+    pub(crate) fn beauty_sample_ms(&self, scene_id: u64, pixels: u64) -> Option<f64> {
+        self.profile_copy(WorkloadKind::Beauty, scene_id)
+            .sample_ms(pixels)
     }
 
     /// Conservative cold-start sample count so an uncalibrated flight never
@@ -752,6 +765,20 @@ mod tests {
         // A second hang at REPLAY_RAYS drops to MIN_RAYS.
         p.record_hang(REPLAY_RAYS);
         assert_eq!(p.effective_rays(false), MIN_RAYS);
+    }
+
+    #[test]
+    fn reuse_only_measured_single_strip_costs_until_a_hang() {
+        let mut p = Profile::default();
+        assert_eq!(p.sample_ms(32_000), None);
+        p.observe(80_000, 4.);
+        assert_eq!(p.sample_ms(40_000), Some(2.));
+        assert_eq!(p.sample_ms(100_000), None);
+        p.observe(80_000, 20.);
+        assert_eq!(p.sample_ms(40_000), Some(10.));
+        p.record_hang(80_000);
+        p.observe(20_000, 1.);
+        assert_eq!(p.sample_ms(10_000), None);
     }
 
     #[test]

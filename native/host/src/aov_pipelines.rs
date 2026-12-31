@@ -59,16 +59,18 @@ pub(crate) fn create_pipelines(
     });
     let pipeline =
         |entry| crate::RayPipeline::new(gpu, &pipeline_layout, module, entry, constants, fragment);
-    let trace = pipeline(if checked && !fragment {
-        "mtAov"
-    } else {
-        "aovTrace"
-    });
-    let center = pipeline(if checked && !fragment {
-        "mtAovCenter"
-    } else {
-        "aovTraceCenter"
-    });
+    let probe = checked && !fragment;
+    let pair = crate::compilation::pair(
+        device,
+        || Ok(pipeline(if probe { "mtAov" } else { "aovTrace" })),
+        || {
+            Ok(pipeline(if probe {
+                "mtAovCenter"
+            } else {
+                "aovTraceCenter"
+            }))
+        },
+    );
     let internal_error = pollster::block_on(internal.pop());
     let validation_error = pollster::block_on(validation.pop());
     if let Some(error) = internal_error {
@@ -77,6 +79,7 @@ pub(crate) fn create_pipelines(
     if let Some(error) = validation_error {
         return Err(error.to_string().into());
     }
+    let (trace, center) = pair?;
     Ok(Pipelines {
         layout,
         trace,

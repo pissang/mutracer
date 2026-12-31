@@ -1,3 +1,4 @@
+import {graphSlot} from '../../continuationLayout.js';
 import * as tail from './continuation.wgsl.js';
 import {SINGLE_SAMPLE_PREVIEW_BIT} from '../../previewJitter.js';
 import {VOLUME_SAMPLES_MASK, VOLUME_SAMPLES_SHIFT} from '../../WGPUSceneFeatures.js';
@@ -372,7 +373,7 @@ fn volumePrimary(ray: Ray, si: ptr<function, SurfaceInteraction>, ma: ptr<functi
   var queryRay = ray;
   for (var layer = 0; layer < ${maxPathEvents}; layer++) {
 ${materialHooks.deferred ? `    if (graphReady) {
-      layer = graphQ.paths[graphLast-1u].layer;
+      layer = ${graphSlot('graphLast-1u')}.layer;
       restoreSurface(si);
     } else {
       intersectScene(queryRay, si, 0, false, false, layer == 0);
@@ -412,7 +413,9 @@ export function createVolumeIntegratorWgsl(
   // Baking RGB removes a loop around the entire path and its guide replay.
   // Keep the loop when SPECTRAL is an overridable pipeline constant.
   const channels = spectral === false ? '{\n    let channel = 0;' : 'for (var channel = 0; channel < count; channel++) {';
-  const checkpoint = !!materialHooks.deferred && mode === 'analytic' && lighting;
+  // A resumed box needs the original camera interval for guides. Rebuild
+  // it from the saved segment end without adding fields to each hit.
+  const checkpoint = !!materialHooks.deferred && lighting;
   const resume = continuation !== undefined && !tail.probing(continuation);
   const singleBox = mode === 'singleBox';
   const tracking = mode === 'tracking';
@@ -582,11 +585,11 @@ ${radianceOutputs ? '      resetRadianceSplit();\n' : ''}      *outAux = origina
 fn integrator(uv: vec2f, ray: Ray, outAux: ptr<function, RayTraceAuxiliary>) -> vec4f {
   var si: SurfaceInteraction; var ma: OpenPbrResolvedMaterial;
   var maximum = INF;
-${checkpoint ? `  var guideTr:f32;
+${checkpoint ? `  var guideTr:f32;${singleBox ? '\n  var cameraSpan: vec2f;' : ''}
   if (graphFast) {
-    let h = &graphQ.paths[graphLast-1u];
-    maximum = (*h).maximum; guideTr = (*h).path.tr;
-    (*outAux).albedo = (*h).path.albedo; (*outAux).normal = (*h).path.normal;
+    let tail = &${graphSlot('graphLast-1u', 'tails')};
+    maximum = (*tail).maximum; guideTr = (*tail).path.tr;${singleBox ? '\n    cameraSpan = volumeBoxInterval(ray, maximum);' : ''}
+    (*outAux).albedo = (*tail).path.albedo; (*outAux).normal = (*tail).path.normal;
   } else {
 ` : ''}${resume ? tail.primary(tracking) + '\n' : ''}  volumePrimary(ray, &si, &ma);${materialHooks.deferred ? '\n  if (graphSuspended) { return vec4f(0); }' : ''}
   if (si.hit && HAS_BEVEL && rtUniform.bevel != 0 && ma.bevel > 0.0) { si.normal = getBevelNormal(si, ma.bevel); }
@@ -602,7 +605,7 @@ ${primaryInput}  if (si.hit && (ma.materialType == STANDARD || ma.materialType =
     si.albedoSampled = true;
   }
   if (si.hit) { maximum = si.rayT; }
-${singleBox ? `  ${resume ? '' : 'let '}cameraSpan = volumeBoxInterval(ray, maximum);\n` : ''}  ${resume || checkpoint ? '' : 'let '}guideTr = ${guide};
+${singleBox ? `  ${resume || checkpoint ? '' : 'let '}cameraSpan = volumeBoxInterval(ray, maximum);\n` : ''}  ${resume || checkpoint ? '' : 'let '}guideTr = ${guide};
 ${resume || checkpoint ? '  }\n' : ''}  let originalAux = *outAux;
   // Rough surfaces/glass already have a stable fallback. Coverage paths and
   // metals that blend in their reflected guide need their ordinary

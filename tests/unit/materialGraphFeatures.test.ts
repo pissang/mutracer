@@ -35,6 +35,29 @@ describe('graph shader capabilities',()=>{
   expect(materialGraphConstants({...base,USE_UV1:true},s.requested).USE_UV1).toBe(true);
   const image=new MaterialGraph({nodes:[{id:'i',category:'image',type:'color3'}],terminal:{baseColor:{node:'i'}}});s.request([new OpenPBRMaterial({graph:image})]);expect(materialGraphConstants(base,s.requested,geometry).USE_UV1).toBe(false);
  });
+ it('keeps trace constants stable when an editable program adds and removes a UV input',()=>{
+  const state=new MaterialGraphState();
+  state.interpreterAvailable=true;
+  const material=new OpenPBRMaterial();
+  const noise=new MaterialGraph({nodes:[{id:'p',category:'noise3d',type:'float'}],terminal:{specularRoughness:{node:'p'}}});
+  const uv=new MaterialGraph({nodes:[
+   {id:'uv',category:'texcoord',type:'vector2',inputs:{index:{type:'integer',value:1}}},
+   {id:'x',category:'extract',type:'float',inputs:{in:{connection:{node:'uv'}},index:{type:'integer',value:0}}}
+  ],terminal:{specularRoughness:{node:'x'}}});
+  const variants=new Set<string>();
+  for(const graph of [noise,uv,noise]){
+   material.graph=graph;
+   state.request([material]);
+   const plan=state.requested;
+   expect(plan.programs?.size).toBe(1);
+   const constants=materialGraphConstants(base,plan);
+   expect(constants.USE_UV1).toBe(true);
+   variants.add(JSON.stringify(constants));
+   expect(state.installShader(plan.shaderKey!)).toBe(true);
+   expect(state.prefetch(0)).toBeUndefined();
+  }
+  expect(variants.size).toBe(1);
+ });
  it('selects transport and alpha support by terminal',()=>{
   expect(materialGraphConstants(base,scene('transmissionWeight').plan).MATERIAL_CAPABILITIES).toBe(1);
   expect(materialGraphConstants(base,scene('baseMetalness').plan).MATERIAL_CAPABILITIES).toBe(2);

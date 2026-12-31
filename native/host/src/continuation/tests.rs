@@ -596,13 +596,13 @@ fn bounded_target(
         .try_packet(
             |_| Ok(packet.borrow_mut().take().unwrap()),
             |plan, mode| {
-                Ok(Queue::new(
+                Queue::new(
                     &plan.device,
                     mode,
                     wire::HEADER + TEST_SLOTS * wire::STRIDE,
                     plan.controls.as_ref(),
                     plan.fragment,
-                ))
+                )
             },
         )
         .unwrap();

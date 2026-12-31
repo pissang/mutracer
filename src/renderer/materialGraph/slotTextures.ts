@@ -1,3 +1,4 @@
+import {isCausticSpecular} from '../caustics.js';
 import Texture, {isTextureDataSource} from '../../scene/Texture.js';
 import type OpenPBRMaterial from '../../scene/OpenPBRMaterial.js';
 import {isProceduralSkyImage} from '../../scene/skyParameters.js';
@@ -97,11 +98,14 @@ export class SlotTextures {
         }
         return texture;
     }
-    lower(material: OpenPBRMaterial): OpenPBRMaterial | undefined {
+    lower(material: OpenPBRMaterial, compiledSurface = false): OpenPBRMaterial | undefined {
         const result = materialSlotPlan(material);
         if (!result) return;
         const {plan, sources} = result;
         const lowered = Object.assign(Object.create(Object.getPrototypeOf(material)), material, plan.values) as OpenPBRMaterial;
+        // Keep smooth casters on texture slots. The caustic integrators
+        // cannot yet query a compiled surface at an arbitrary light vertex.
+        if (compiledSurface && !isCausticSpecular(lowered)) return;
         lowered.aovId = material.aovId;
         const overrides: Partial<OpenPBRMaterial> = {...plan.values};
         try {

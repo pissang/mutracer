@@ -1,3 +1,6 @@
+import {graphTerminals} from './materialGraph/ir.js';
+import {queuedResults} from './materialGraph/queuedResults.js';
+export {PATH_EVENTS_PER_BOUNCE} from './pathLimits.js';
 export type VolumeContinuation = 'compact' | 'count';
 export type PathContinuation = VolumeContinuation | 'surface' | 'probeSurface' | 'probeBox';
 // Leave enough work after the split to amortize the indirect dispatch.
@@ -15,21 +18,26 @@ export const queueHeaderFields = /* wgsl */ `
   medium: atomic<u32>, other: atomic<u32>, resumed: atomic<u32>,`;
 export const CONTINUATION_HEADER_BYTES = 32;
 export const CONTINUATION_BYTES = 128;
-// Deferred material hits retain the path and thirteen more 16-byte blocks.
 export const graphReceiptBytes = CONTINUATION_HEADER_BYTES + 16;
 export const graphBins = 32;
 export const graphHeader = graphReceiptBytes + graphBins * Uint32Array.BYTES_PER_ELEMENT;
 export const graphCounters = `first: u32, repeated: atomic<u32>, fast: atomic<u32>,
       misses: atomic<u32>, lights: atomic<u32>, mismatch: atomic<u32>,
       bins: array<atomic<u32>, ${graphBins}>,`;
-export const graphStride = CONTINUATION_BYTES + 13 * 16;
+// Reserve the full stride on both hosts so changes to frame requirements
+// never resize a live queue. The dispatch kernels read only the header.
+export const compactGraphStride = CONTINUATION_BYTES + 12 * 16;
+export const framedGraphStride = compactGraphStride + 16;
+export const graphStride = framedGraphStride + queuedResults(graphTerminals).bytes;
 export const materialWaves = 24;
-// Below this raster size the dispatch and receipt cost outweighs running
-// existing surface bytecode in the software traversal kernel.
-export const minMaterialQueuePixels = 64 * 1024;
 export const graphMiB = 128;
 export const argsBytes = 3 * Uint32Array.BYTES_PER_ELEMENT;
-export const graphCapacity = Math.floor((graphMiB * 1024 * 1024 - graphHeader - argsBytes) / graphStride);
+// Group consecutive tickets so a camera hit only touches the dense hit array.
+export const graphBlock = WORKGROUP_SIZE * WORKGROUP_SIZE;
+export const graphCapacity = Math.floor((graphMiB * 1024 * 1024 - graphHeader - argsBytes) / (graphStride * graphBlock)) * graphBlock;
+export function graphSlot(index: string, part: 'hits' | 'tails' = 'hits') {
+  return `graphQ.blocks[(${index}) / ${graphBlock}u].${part}[(${index}) % ${graphBlock}u]`;
+}
 export const graphBytes = graphHeader + graphCapacity * graphStride;
 export const defaultMiB = 64;
 const budget = defaultMiB * 1024 * 1024;
@@ -44,8 +52,7 @@ export function continuationDispatch(edge: number, includeDraw = false, graph = 
   const lanes = edge * edge;
   const computeOffset = drawArgsBytes / Uint32Array.BYTES_PER_ELEMENT;
   // Tickets are cumulative. A path can enqueue at most once per wave.
-  const range = graph ? `for (var i = 0u; i < ${graphBins}u; i++) { atomicStore(&q.bins[i], 0u); }
-      q.first = q.attempted;
+  const range = graph ? `q.first = q.attempted;
       // An overflow leaves holes in the ticket stream. Stop this sample before reading them.
       q.attempted = select(q.first, atomicLoad(&q.count), atomicLoad(&q.other) == 0u);
       let valid = q.attempted - q.first;` : `q.attempted = atomicLoad(&q.count);
@@ -57,7 +64,9 @@ export function continuationDispatch(edge: number, includeDraw = false, graph = 
     }
     @group(0) @binding(0) var<storage, read_write> q: Header;
     @group(0) @binding(1) var<storage, read_write> args: array<u32>;
-    @compute @workgroup_size(1) fn reset() {
+    @compute @workgroup_size(${graph ? graphBins : 1}) fn reset(@builtin(local_invocation_index) lane: u32) {${graph ? `
+      atomicStore(&q.bins[lane], 0u);
+      if (lane != 0u) { return; }` : ''}
       atomicStore(&q.count, 0u);
       q.resume = 0u;${graph ? `
       q.first = 0u;

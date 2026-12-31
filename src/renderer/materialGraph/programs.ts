@@ -1,3 +1,4 @@
+import {packSurfaceScalars} from './surfaceParameters.js';
 import {extendedProgram} from './fixed.js';
 import {MATERIAL_FLOAT_COUNT} from '../materialLayoutSchema.js';
 import {graphCategories, graphTerminals, type GraphIR} from './ir.js';
@@ -30,6 +31,13 @@ export function instructionCount(program?: GraphProgram) {
     return program ? (program.surface.instructions.length + program.opacity.instructions.length + program.emission.instructions.length) / GRAPH_INSTRUCTION_FLOATS : undefined;
 }
 
+/** Terminals that change neither pipeline constants nor shared hooks: an editing
+ * interpreter carries all of them, so a graph connecting another one needs no compile. */
+export const PLAIN_TERMINALS = ['baseWeight', 'baseColor', 'baseDiffuseRoughness', 'specularWeight', 'specularColor', 'specularRoughness', 'specularIor',
+    'transmissionColor', 'fuzzColor', 'fuzzRoughness', 'coatRoughness', 'coatIor', 'coatDarkening', 'thinFilmThickness', 'thinFilmIor'];
+export const ALL_FAMILIES = new Set<GraphOp>();
+for (let op = GraphOp.Unary; op <= GraphOp.Normalmap; op++) ALL_FAMILIES.add(op);
+
 export function interpreterConfig(programs: (GraphProgram | undefined)[], allFamilies?: ReadonlySet<GraphOp>, seenTerminals?: ReadonlySet<string>) {
     const families = new Set<GraphOp>(allFamilies), terminals = new Set<string>(seenTerminals);
     // Emission and opacity loops cover only the current structures: they are inlined
@@ -47,6 +55,22 @@ export function interpreterConfig(programs: (GraphProgram | undefined)[], allFam
     // A universal editing interpreter may receive new sub-operations without
     // recompilation. Only a closed program set can specialize individual cases.
     return {fixedPrograms: allFamilies ? undefined : programs, terminals: Object.keys(terminalTypes).filter(t => terminals.has(t)), families, emission, opacity, directOperands};
+}
+
+// Assign ordinals in the same order as the parameter headers on both hosts.
+// Graphs outside the bytecode limits keep their specialized evaluator.
+export function fixedGraphPlan<T>(structures: T[], resolve: (graph: T, index: number) => {
+    key: string; program: GraphProgram | undefined;
+}) {
+    const programs = new Map<string, GraphProgram>();
+    const specialized: T[] = [];
+    for (let i = 0; i < structures.length; i++) {
+        const {key, program} = resolve(structures[i], i);
+        if (program) programs.set(key, program);
+        else specialized.push(structures[i]);
+    }
+    const interpreter = programs.size ? interpreterConfig(Array.from(programs.values())) : undefined;
+    return {programs, specialized, interpreter};
 }
 
 export interface InterpreterConfig {
@@ -77,18 +101,35 @@ function packedEntries(program: GraphProgram, chunks: (number[] | Float32Array)[
     return {packed, capacity, shadowCount: shadow.length / GRAPH_INSTRUCTION_FLOATS};
 }
 
+// Each graph instance starts with emission color and luminance.
+const emissionSlots = 2;
+
+export function packGraphBuffer(buffer: Float32Array, chunks: (number[] | Float32Array)[],
+    programs: ReadonlyMap<string, GraphProgram>, bindings: GraphBinding[], padding: number, geometryRegisters = false) {
+    const headers = appendGraphPrograms(chunks, buffer.length / MATERIAL_FLOAT_COUNT, programs, bindings, geometryRegisters);
+    const packed = new Float32Array(buffer.length + chunks.length * MATERIAL_FLOAT_COUNT);
+    packed.set(buffer);
+    for (let i = 0; i < chunks.length; i++) packed.set(chunks[i], buffer.length + i * MATERIAL_FLOAT_COUNT);
+    for (const [material, key, start] of bindings) {
+        packed[material * MATERIAL_FLOAT_COUNT + padding] = -headers.get(key)!;
+        const program = programs.get(key)!;
+        if (program.queuedSurface) {
+            packSurfaceScalars(packed, buffer.length + (start + emissionSlots) * MATERIAL_FLOAT_COUNT, program.parameterWidths.length);
+        }
+    }
+    return packed;
+}
+
 export function appendGraphPrograms(chunks: (number[] | Float32Array)[], base: number, programs: ReadonlyMap<string, GraphProgram>, bindings: GraphBinding[], geometryRegisters = false) {
     // Programs follow the parameter records; materials address their structure's
     // header record with a negative topology ID.
     const headers = new Map<string, number>(), parameters = new Map<string, number[]>();
-    // The first two slots hold emission color and luminance.
     for (const [, key, start] of bindings) {
         let slots = parameters.get(key);
         if (!slots) parameters.set(key, slots = []);
-        slots.push(start + 2);
+        slots.push(start + emissionSlots);
     }
-    // normalMapScale.x in the program header groups hits by program, independent
-    // of parameter values and the variable number of instruction records.
+    // The same dense ordinal drives both sorting and compiled dispatch.
     const extended = [...programs.values()].some(extendedProgram);
     let programIndex = 0;
     for (const [key, program] of programs) {

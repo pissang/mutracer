@@ -18,10 +18,12 @@ export function materialGraphConstants(constants:Record<string,boolean|number>,p
         result.USE_TANGENT=geometry?.tangent!=null;
     }
     if(terminal('normal','coatNormal') || plan.interpreterTerminals?.includes('coatNormal'))result.USE_COAT_NORMAL_FRAMES=true;
-    // texcoord.index is editable data, so both UV sets must remain available.
+    // A program can acquire a texcoord node without changing the trace
+    // shader. Keep both UV sets available across those edits, including
+    // when a separate material pass consumes the UVs from the hit record.
     // Compact WebGPU geometry has no UV metadata on its layout facade; the
     // packed UV1 offset aliases UV0 when a mesh has no secondary coordinates.
-    if(structures.some(g=>g.nodes.some(n=>n.category==='texcoord')))result.USE_UV1=true;
+    if(plan.interpreter || structures.some(g=>g.nodes.some(n=>n.category==='texcoord')))result.USE_UV1=true;
     if(terminal('emissionColor','emissionLuminance'))result.LIGHT_CAPABILITIES=Number(result.LIGHT_CAPABILITIES ?? 0)|LIGHT_SHADER_CAPABILITIES.emissive;
     if(terminal('opacity','shadowOpacity')){result.HAS_ALPHA=true;result.HAS_ALPHA_MASK=true;result.HAS_ALPHA_BLEND=true;}
     if(terminal('coatWeight'))result.HAS_COAT=true;

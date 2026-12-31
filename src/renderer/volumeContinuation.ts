@@ -1,8 +1,7 @@
 import {researchTransport} from './researchTransport.js';
 import {samplingPatternCode} from './sampling.js';
 
-import type {GraphPlan} from './materialGraph/state.js';
-import {minMaterialQueuePixels, supportsSurfaceDepth, materialWaves, graphBytes, graphCapacity, argsBytes, bufferBytes, continuationCapacity, continuationDispatch, type VolumeContinuation} from './continuationLayout.js';
+import {PATH_EVENTS_PER_BOUNCE, supportsSurfaceDepth, materialWaves, graphBytes, graphCapacity, argsBytes, bufferBytes, continuationCapacity, continuationDispatch, type VolumeContinuation} from './continuationLayout.js';
 export {CONTINUATION_BINDING, CONTINUATION_HEADER_BYTES, CONTINUATION_BYTES, continuationCapacity, type VolumeContinuation} from './continuationLayout.js';
 
 export type TraceContinuation = VolumeContinuation | 'surface';
@@ -20,12 +19,6 @@ export function continuationMode(requested: TraceContinuation | undefined, limit
   if (limits.maxStorageBuffersPerShaderStage >= 10 &&
       limits.maxStorageBufferBindingSize >= bufferBytes && limits.maxBufferSize >= bufferBytes &&
       limits.maxComputeWorkgroupsPerDimension * edge * edge >= continuationCapacity) return requested;
-}
-
-export function preferInlineSurface(plan: GraphPlan, volume: boolean, pixels: number) {
-  const programs = plan.shape?.fixed;
-  return !volume && pixels > 0 && pixels < minMaterialQueuePixels && !!programs?.size &&
-    Array.from(programs.values()).every(program => !!program.queuedSurface);
 }
 
 export function fitsMaterialQueue(limits: GPUSupportedLimits, edge: number) {
@@ -92,23 +85,42 @@ function bindTrace(pass: GPUComputePassEncoder, pipeline: GPUComputePipeline, gr
   for (let i = 0; i < groups.length; i++) pass.setBindGroup(i, groups[i]);
 }
 
+interface MaterialDispatch {
+  stages: readonly GPUComputePipeline[];
+  bounces: number;
+  volume: boolean;
+  singleWave: boolean;
+}
+
+function materialWaveCount(material: MaterialDispatch) {
+  const {stages, bounces, volume, singleWave} = material;
+  if (singleWave) return 1;
+  // Direct evaluation covers the primary, each scatter and the final query.
+  // Sorted volume paths also suspend on transparent layers. The receipt
+  // rejects any path still pending after the last dispatch.
+  if (stages.length === 1) return Math.min(materialWaves, bounces + 2);
+  return volume ? materialWaves : Math.min(materialWaves, bounces * PATH_EVENTS_PER_BOUNCE + 1);
+}
+
 export function dispatchTrace(pass: GPUComputePassEncoder, pipeline: GPUComputePipeline,
   groups: GPUBindGroup[], width: number, height: number, edge: number,
-  queue?: ReturnType<typeof createContinuation>, owner?: object, material?: readonly GPUComputePipeline[], bounces = materialWaves) {
+  queue?: ReturnType<typeof createContinuation>, owner?: object, material?: MaterialDispatch) {
   queue?.reset(pass);
   bindTrace(pass, pipeline, groups);
   if (owner) researchTransport()?.capture(owner);
   pass.dispatchWorkgroups(Math.ceil(width / edge), Math.ceil(height / edge), 1);
-  // Opaque paths query the primary, each scatter and the final vertex.
-  // Longer walks are rejected by the same receipt as any pending work.
-  const waves = material?.length === 1 ? Math.min(materialWaves, bounces + 2) : material ? materialWaves : 1;
-  if (queue) for (let i = 0; i < waves; i++) {
+  if (!queue) return;
+  const waves = material ? materialWaveCount(material) : 1;
+  for (let i = 0; i < waves; i++) {
     queue.prepare(pass);
-    if (material) for (const graph of material) {
-      bindTrace(pass, graph, groups);
+    // Prepare replaces only group zero. All trace and material pipelines
+    // share the remaining groups for the lifetime of this compute pass.
+    pass.setBindGroup(0, groups[0]);
+    if (material) for (const graph of material.stages) {
+      pass.setPipeline(graph);
       pass.dispatchWorkgroupsIndirect(queue.args, 0);
     }
-    bindTrace(pass, pipeline, groups);
+    pass.setPipeline(pipeline);
     pass.dispatchWorkgroupsIndirect(queue.args, 0);
   }
 }

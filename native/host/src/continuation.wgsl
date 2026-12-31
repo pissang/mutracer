@@ -7,7 +7,7 @@
     }
     @group(0) @binding(0) var<storage, read_write> q: Header;
     @group(0) @binding(1) var<storage, read_write> args: array<u32>;
-    @compute @workgroup_size(1) fn reset() {
+    @compute @workgroup_size(1) fn reset(@builtin(local_invocation_index) lane: u32) {
       atomicStore(&q.count, 0u);
       q.resume = 0u;
       atomicStore(&q.medium, 0u);

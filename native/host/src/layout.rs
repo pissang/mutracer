@@ -427,12 +427,13 @@ pub(crate) mod continuation {
     pub const PROBE: usize = 1024;
     pub const ON: usize = 2048;
     pub const MATERIAL: usize = 16384;
-    pub const MIN_MATERIAL_PIXELS: usize = 65536;
     pub const GRAPH_MIB: usize = 128;
     pub const GRAPH_HEADER: usize = 176;
     pub const GRAPH_RECEIPT: usize = 48;
-    pub const GRAPH_STRIDE: usize = 336;
+    pub const GRAPH_STRIDE: usize = 512;
+    pub const GRAPH_BLOCK: usize = 64;
     pub const GRAPH_WAVES: usize = 24;
+    pub const PATH_EVENTS_PER_BOUNCE: usize = 3;
     pub const PROBE_GROUPS: usize = 2048;
     pub const PROBE_WORDS: usize = 4;
     pub const LIVE: usize = 0;

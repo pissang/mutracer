@@ -102,6 +102,17 @@ export function traceQueryStage(cache: Pick<WGPUShaderCache, 'createShaderModule
   }};
 }
 
+// A graph key can contain the complete graph. Keep the original strings
+// separate so each poll can compare them without escaping them as JSON.
+export interface TraceInputs {
+  graph: string;
+  shader: string;
+  settings: string;
+}
+export function sameTraceInputs(previous: TraceInputs | undefined, next: TraceInputs) {
+  return previous?.graph === next.graph && previous.shader === next.shader && previous.settings === next.settings;
+}
+
 /** One compiled shader configuration. Its compilation task owns all of these fields. */
 export interface TraceVariant {
   material?: GPUComputePipeline[];
@@ -122,7 +133,6 @@ export interface TraceVariant {
   error?: unknown;
 }
 export interface TraceRequest {
-  inlineSurface?: boolean;
   world?: SceneEnvironmentCache['world']; worldKey?: string;
   /** An accepted editing family may add scene bevel after calibration changes. */
   editingFamily?: string;

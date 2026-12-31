@@ -1,8 +1,6 @@
-import {deferGraph} from '../../src/renderer/materialGraph/deferred.js';
-import {extendedProgram,fixedProgramTier,sceneGraphProgram} from '../../src/renderer/materialGraph/fixed.js';
+import {sceneGraphProgram} from '../../src/renderer/materialGraph/fixed.js';
 import {type GraphProgram} from '../../src/renderer/materialGraph/interpreter.js';
-import {type GraphBinding,appendGraphPrograms,graphInterpreterBytes,graphSourceEstimate,instructionCount,interpreterConfig} from '../../src/renderer/materialGraph/programs.js';
-import {DEFAULT_GRAPH_COMPILE_MODEL,DEFAULT_GRAPH_TIER_BUDGET,interpreterCompileMs,planGraphTiers} from '../../src/renderer/materialGraph/planner.js';
+import {type GraphBinding, fixedGraphPlan, packGraphBuffer, type interpreterConfig} from '../../src/renderer/materialGraph/programs.js';
 import {graphEmissionProposal} from '../../src/renderer/materialEmission.js';
 import MaterialState from '../../src/scene/MaterialState.js';
 import type TextureState from '../../src/scene/TextureState.js';
@@ -99,46 +97,19 @@ export interface NativeGraphPlan {
     interpreter?:ReturnType<typeof interpreterConfig>;
     diagnostics:NativeGraphDiagnostic[];
 }
-/** Native commits install one final variant. Without measured hit counts use the
- * same equal per-material weights as the browser's cold planner. */
+/** Stable program IDs also address the inline fallback and auxiliary queries. */
 export function nativeGraphPlan(materials:MaterialState[]):NativeGraphPlan {
-    const graphs=new Map<string,GraphIR>(),usage=new Map<string,number>(),diagnostics:NativeGraphDiagnostic[]=[];
+    const graphs=new Map<string,GraphIR>(),diagnostics:NativeGraphDiagnostic[]=[];
     for(const material of materials)if(material instanceof NativeMaterial) {
         diagnostics.push(...material.graphDiagnostics);
         const graph=material.effectiveGraph?.ir;
         if(!graph?.terminal.length)continue;
         const key=graphStructureKey(graph);
         graphs.set(key,graph);
-        usage.set(key,(usage.get(key)??0)+1);
     }
     const keys=Array.from(graphs.keys()).sort(),structures=keys.map(key=>graphs.get(key)!);
-    const programs=new Map<string,GraphProgram>();
-    if(!keys.length)return {key:'',structures,specialized:[],programs,diagnostics};
-    const model=DEFAULT_GRAPH_COMPILE_MODEL;
-    const candidates=keys.map(key=>{
-        const ir=graphs.get(key)!,program=sceneGraphProgram(ir).program;
-        if(program)programs.set(key,program);
-        return {key,usage:usage.get(key)!,instructions:instructionCount(program),...graphSourceEstimate(ir,model)};
-    });
-    // Like Web, keep one closed interpreter for sets with large queued graphs.
-    // Otherwise specializing part of the set reintroduces inlined evaluators.
-    const fixed=Array.from(programs.values()),tier=fixedProgramTier(fixed);
-    const cost=graphInterpreterBytes(interpreterConfig(fixed));
-    const decision=planGraphTiers(candidates,model,DEFAULT_GRAPH_TIER_BUDGET,interpreterCompileMs(cost,model));
-    const specialized:GraphIR[]=[];
-    for(const key of keys)if(!programs.has(key) || (tier==='surface' ? !programs.get(key)?.queuedSurface : !tier && decision.specialized.has(key))) {
-        specialized.push(graphs.get(key)!);
-        programs.delete(key);
-    }
-    // The same topology set with different usage weights may choose a different split.
-    const key=keys.map(k=>programs.has(k)?'-'+k:k).join('\n');
-    return {key,structures,specialized,programs,diagnostics,
-        interpreter:programs.size?interpreterConfig(Array.from(programs.values())):undefined};
-}
-// Only a hint for scene compilation. The target still checks the exact shader and sampling mode.
-export function deferredCandidate(plan: NativeGraphPlan, surface = false) {
-    if (surface) return plan.programs.size ? Array.from(plan.programs.values()).every(p => !!p.queuedSurface) : plan.specialized.some(deferGraph);
-    return !!plan.interpreter && (plan.specialized.some(deferGraph) || Array.from(plan.programs.values()).some(extendedProgram));
+    const plan = fixedGraphPlan(structures, (graph, i) => ({key: keys[i], program: sceneGraphProgram(graph).program}));
+    return {key: keys.join('\n'), structures, diagnostics, ...plan};
 }
 export function nativeEmissionProposal(material:MaterialState) {
     if(material.unlit || material.shadowCatcher || !(material instanceof NativeMaterial))return;
@@ -176,11 +147,7 @@ export function packNativeGraphs(buffer:Float32Array,materials:MaterialState[],t
         chunks.push(material.emissionColor.slice(),[material.emissionLuminance]);
         for(let j=0;j<generated.parameters.length;j+=4)chunks.push(generated.parameters.slice(j,j+4));
     }
-    const headers=appendGraphPrograms(chunks,buffer.length/MATERIAL_FLOAT_COUNT,plan.programs,interpreted);
-    for(const [index,key] of interpreted)buffer[index*MATERIAL_FLOAT_COUNT+padding]=-headers.get(key)!;
-    const result=new Float32Array(buffer.length+chunks.length*MATERIAL_FLOAT_COUNT);result.set(buffer);
-    for(let i=0;i<chunks.length;i++)result.set(chunks[i],buffer.length+i*MATERIAL_FLOAT_COUNT);
-    return result;
+    return packGraphBuffer(buffer,chunks,plan.programs,interpreted,padding);
 }
 export function decodeNativeGraph(u:Uint32Array,f:Float32Array,at:number,textures:TextureState[]):NativeGraph|undefined {
     if(!at)return undefined;

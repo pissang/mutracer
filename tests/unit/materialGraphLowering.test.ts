@@ -38,6 +38,14 @@ describe('library graph slot lowering',()=>{
         expect(lowering.lower(new OpenPBRMaterial({graph}))!.roughnessMap).toBe(first.roughnessMap);
         texture.markUpdated();expect(lowering.lower(material)!.roughnessMap!.image).not.toBe(first.roughnessMap!.image);
     });
+    it('preserves image nodes for compiled surface programs when the renderer supports them',()=>{
+        const {material,texture}=fixture(),state=new MaterialGraphState();
+        state.interpreterAvailable=true;
+        state.request([material]);
+        expect(state.requested.structures).toHaveLength(1);
+        expect(state.renderMaterials([material])[0]).toBe(material);
+        expect(state.textures()).toContain(texture);
+    });
     it('updates lowerable gain edits without scheduling graph compilation or texture rebuilds',()=>{
         const {material,graph}=fixture(),state=new MaterialGraphState(),tracker=new MaterialChangeTracker();
         state.request([material]);tracker.capture([material]);const revision=state.revision;

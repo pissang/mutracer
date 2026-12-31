@@ -17,7 +17,7 @@ function outputValue(value: Numeric, output: string): Numeric {
     return output === 'out' ? value : [value['xyzwrgba'.indexOf(output.slice(3)) % 4]];
 }
 /** Shared deterministic emitter. Surface parameters are dynamic. Directional environment graphs specialize their constants. */
-export function generateGraphIR(graph: GraphIR, name = 'mx_eval', directional = false): GeneratedGraphIR {
+export function generateGraphIR(graph: GraphIR, name = 'mx_eval', directional = false, packedScalars = false): GeneratedGraphIR {
     const diagnostics=validateGraphIR(graph);
     if(diagnostics.length) throw new Error(diagnostics.map(d=>`${d.code} node=${d.node} port=${d.port}: ${d.message}`).join('\n'));
     const parameters = graph.parameters.slice();
@@ -26,7 +26,9 @@ export function generateGraphIR(graph: GraphIR, name = 'mx_eval', directional = 
     const refs: string[] = [], uniform: Numeric[] = [], lines: string[] = [], keys: string[] = [], expressions: string[] = [];
     let foldedNodes = 0, commonExpressions = 0;
     const foldedWidths: number[] = [];
-    const param = (slot: number, type: Type) => `${directional ? `world_parameters_${name}[${slot}]` : `mx_parameter(base, ${slot})`}${width(type) === 4 ? '' : `.${'xyzw'.slice(0, width(type))}`}`;
+    const param = (slot: number, type: Type) => packedScalars && width(type) === 1
+        ? `mx_scalar(base, ${slot})`
+        : `${directional ? `world_parameters_${name}[${slot}]` : `mx_parameter(base, ${slot})`}${width(type) === 4 ? '' : `.${'xyzw'.slice(0, width(type))}`}`;
     const ref = (i: number, output: string) => output === 'out' ? refs[i] : `(${refs[i]}).${(output === 'outcolor' ? 'rgb' : output.slice(3)).replace('r', 'x').replace('g', 'y').replace('b', 'z').replace('a', 'w')}`;
     for (let i=0; i<graph.nodes.length/5; i++) {
         const at=i*5;

@@ -16,8 +16,6 @@ pub struct NativeLayout {
     pub material_graphs: Vec<crate::api::MaterialGraphDiagnostic>,
     #[serde(default)]
     pub deferred_materials: bool,
-    #[serde(default)]
-    pub surface_bytecode: bool,
     pub has_alpha: bool,
     pub attribute_stride_bytes: usize,
     pub position_offset_bytes: usize,

@@ -5,6 +5,9 @@ use layout::continuation as wire;
 
 mod adaptive;
 mod material;
+pub(crate) use material::MaterialReadbacks;
+#[cfg(test)]
+pub(crate) use material::material_slots;
 mod policy;
 use adaptive::History;
 pub(super) use adaptive::Usage;
@@ -25,19 +28,12 @@ pub(super) fn has_deferred_materials(scene: &Scene) -> bool {
         .is_some_and(|l| l.deferred_materials)
 }
 
-pub(super) fn surface_bytecode(scene: &Scene) -> bool {
-    scene
-        .native_layout
-        .as_ref()
-        .is_some_and(|l| l.surface_bytecode)
-}
-
 pub(super) fn defer_inline(scene: &Scene) -> bool {
     has_deferred_materials(scene) && Config::read().for_target(true).mode == wire::MATERIAL
 }
 
 impl Config {
-    // Only replace the automatic survey for eligible mixed graphs. AOT still
+    // Only replace the automatic survey for eligible material graphs. AOT still
     // validates the exact shader, and reserve checks device memory headroom.
     fn for_target(self, material: bool) -> Self {
         if material && self.mode == wire::PROBE && self.budget >= wire::GRAPH_MIB {
@@ -165,15 +161,16 @@ impl Request {
                     if mode == wire::PROBE {
                         return Ok(Queue::probe(device, history.unwrap()));
                     }
-                    let mut queue = plan.reuse.clone().unwrap_or_else(|| {
-                        Queue::new(
+                    let mut queue = match &plan.reuse {
+                        Some(queue) => queue.clone(),
+                        None => Queue::new(
                             device,
                             mode,
                             plan.size,
                             plan.controls.as_ref(),
                             plan.fragment,
-                        )
-                    });
+                        )?,
+                    };
                     queue.probe = check.map(|h| Arc::new(h.probe(device)));
                     Ok(queue)
                 },
@@ -185,9 +182,10 @@ impl Request {
             let queue = packet.scratch.as_mut().ok_or("Missing material queue")?;
             let at = layout::ray_uniform::BOUNCES;
             let bounces = i32::from_le_bytes(packet.trace[at..at + 4].try_into().unwrap());
-            queue.guard = Some(Arc::new(material::Guard::new(build(0)?)));
+            queue.start_material(build(0)?);
             if let Some(dispatch) = queue.dispatch.as_mut() {
                 dispatch.bounces = bounces.max(0) as usize;
+                dispatch.surface = packet.trace.len() == layout::ray_uniform::BYTES;
             }
         }
         Ok(packet)
@@ -284,11 +282,7 @@ fn plan(
 ) -> Request {
     let config =
         config.for_target(options.sample_tiles.is_none() && has_deferred_materials(&scene.scene));
-    if config.mode == 0
-        || !eligible(scene, options, reflected)
-        || (config.mode == wire::MATERIAL
-            && material::prefer_inline(&scene.scene, scene.hardware.is_some(), size))
-    {
+    if config.mode == 0 || !eligible(scene, options, reflected) {
         return Request::default();
     }
     if config.mode == wire::BOX {
@@ -304,8 +298,11 @@ fn plan(
         config,
         &scene.gpu,
         previous.and_then(|t| t.continuation.as_ref()),
-        size,
-        camera,
+        adaptive::View::new(
+            size,
+            camera,
+            scene.gpu.fragment_trace(scene.hardware.is_some()),
+        ),
         false,
     )
 }
@@ -329,12 +326,11 @@ impl Cache {
         config: Config,
         gpu: &GpuDevice,
         previous: Option<&Queue>,
-        size: [u32; 2],
-        camera: &[u8; 128],
+        view: adaptive::View,
         strips: bool,
     ) -> Request {
         let device = &gpu.device;
-        let fragment = gpu.fragment_target.is_some();
+        let adaptive::View { size, fragment, .. } = view;
         if config.mode == wire::PROBE && !policy::worth_surveying(size) {
             return Request::default();
         }
@@ -350,8 +346,13 @@ impl Cache {
         };
         let limits = device.limits();
         let reuse = |mode, bytes: usize| {
-            previous
-                .filter(|q| mode != wire::PROBE && q.mode == mode && q.paths.size() == bytes as u64)
+            previous.filter(|q| {
+                mode != wire::PROBE
+                    && q.mode == mode
+                    && q.paths.size() == bytes as u64
+                    && q.dispatch()
+                        .is_some_and(|d| d.args.size() == argument_bytes(fragment, mode) as u64)
+            })
         };
         let queued_mode = if config.mode == wire::PROBE {
             wire::ON
@@ -379,7 +380,6 @@ impl Cache {
             return Request::default();
         }
         let (mode, mib, history) = if config.mode == wire::PROBE {
-            let view = adaptive::View::new(size, camera, fragment);
             let (mut mode, mut h) = self.views.select(view.clone(), &tiers);
             // A strip resets the queue header. Only a full mask survey can
             // refresh an estimate of the whole raster in that case.
@@ -481,19 +481,15 @@ impl Viewport {
     ) -> Request {
         let gpu = &snapshot.gpu;
         let config = Config::read().for_target(has_deferred_materials(&snapshot.scene));
-        if config.mode == wire::MATERIAL
-            && material::prefer_inline(&snapshot.scene, snapshot.hardware, size)
-        {
-            return Request::default();
-        }
         if config.mode == 0 || config.mode == wire::BOX {
             return Request {
                 mode: config.mode,
                 ..Default::default()
             };
         }
+        let view = adaptive::View::new(size, camera, gpu.fragment_trace(snapshot.hardware));
         self.cache
-            .reserve(config, gpu, self.scratch.as_ref(), size, camera, true)
+            .reserve(config, gpu, self.scratch.as_ref(), view, true)
     }
 
     pub(crate) fn submitted(&mut self, request: Request, queue: Option<Queue>) {
@@ -596,6 +592,8 @@ pub(super) struct Dispatch {
     pub(super) height: u32,
     pub(super) slots: u32,
     bounces: usize,
+    surface: bool,
+    single_wave: bool,
     reset: Stage,
     prepare: Stage,
 }
@@ -642,7 +640,7 @@ impl Queue {
         size: usize,
         controls: Option<&Controls>,
         fragment: bool,
-    ) -> Self {
+    ) -> Result<Self> {
         let buffer = |label, bytes, extra| {
             let mut usage = wgpu::BufferUsages::STORAGE | extra;
             if mode == wire::COUNT
@@ -670,15 +668,16 @@ impl Queue {
             wgpu::BufferUsages::INDIRECT,
         );
         let material = mode == wire::MATERIAL;
-        let slots = if material {
-            (size - wire::GRAPH_HEADER) / wire::GRAPH_STRIDE
+        let (slots, capacity) = if material {
+            material::material_slots(size)
         } else {
-            (size - wire::HEADER) / wire::STRIDE
+            let slots = (size - wire::HEADER) / wire::STRIDE;
+            (slots, slots)
         };
-        let controls = controls
-            .filter(|_| !material)
-            .cloned()
-            .unwrap_or_else(|| Controls::new(device, fragment, material));
+        let controls = match controls.filter(|_| !material) {
+            Some(cached) => cached.clone(),
+            None => Controls::new(device, fragment, material)?,
+        };
         let stage = |pipeline: wgpu::ComputePipeline, buffers: &[&wgpu::Buffer]| {
             let entries = buffers
                 .iter()
@@ -697,7 +696,7 @@ impl Queue {
         };
         let reset = stage(controls.reset, &[&paths]);
         let prepare = stage(controls.prepare, &[&paths, &args]);
-        Self {
+        Ok(Self {
             guard: None,
             paths,
             mode,
@@ -705,12 +704,14 @@ impl Queue {
             dispatch: Some(Dispatch {
                 args,
                 height: slots.div_ceil(wire::RESUME_WIDTH) as u32,
-                slots: slots as u32,
+                slots: capacity as u32,
                 bounces: wire::GRAPH_WAVES,
+                surface: false,
+                single_wave: false,
                 reset,
                 prepare,
             }),
-        }
+        })
     }
 }
 fn argument_bytes(fragment: bool, mode: usize) -> usize {
@@ -726,7 +727,7 @@ fn argument_bytes(fragment: bool, mode: usize) -> usize {
 const _: () = assert!(wire::HEADER + wire::DRAW_ARGS + wire::ARGS < wire::STRIDE);
 
 impl Controls {
-    fn new(device: &wgpu::Device, fragment: bool, material: bool) -> Self {
+    fn new(device: &wgpu::Device, fragment: bool, material: bool) -> Result<Self> {
         let source = if material {
             include_str!("material_dispatch.wgsl")
         } else {
@@ -746,10 +747,12 @@ impl Controls {
                 cache: None,
             })
         };
-        Self {
-            reset: pipeline("reset"),
-            prepare: pipeline(if fragment { "prepareDraw" } else { "prepare" }),
-        }
+        let (reset, prepare) = compilation::pair(
+            device,
+            || Ok(pipeline("reset")),
+            || Ok(pipeline(if fragment { "prepareDraw" } else { "prepare" })),
+        )?;
+        Ok(Self { reset, prepare })
     }
 }
 impl Dispatch {

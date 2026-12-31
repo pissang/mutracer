@@ -9,6 +9,8 @@ import Camera from '../../src/scene/Camera';
 import {makeWGPURenderTargets} from '../../src/renderer/WGPURenderingPipeline';
 import WGPUBloomPass from '../../src/renderer/WGPUBloomPass';
 import type { OIDNWeb } from '../../src/renderer/denoiser';
+import {graphReceiptBytes} from '../../src/renderer/continuationLayout';
+import {materialReadbackBytes} from '../../src/renderer/materialReceipt';
 import {WGPUAov} from '../../src/renderer/WGPUAov';
 import type {MaterialGraphCompilationState} from '../../src/renderer/materialGraph/state';
 
@@ -865,25 +867,71 @@ it.each([false, true])('submits the whole offline batch and verifies every mater
   const camera = new Camera({projection: 'perspective'});
   const pass = mocks.TracePass.latest;
   pass.materialQueue = {} as GPUBuffer;
+  const capacity = materialReadbackBytes / graphReceiptBytes;
+  const samples = capacity * 2 + 1;
   const resolve: (() => void)[] = [];
+  const read = vi.fn((index: number, size: number) => {
+    const data = new Uint32Array(size / Uint32Array.BYTES_PER_ELEMENT);
+    const row = new Uint32Array([1, 1, 1, 1, 0, 1, 0, 0, 1, 0, 0, 0]);
+    for (let i = 0; i < data.length; i += row.length) data.set(row, i);
+    if (reject && index === 1) data[row.length + 4] = 1;
+    return data.buffer;
+  });
   vi.spyOn(pipeline.device, 'createBuffer').mockImplementation(() => {
     const index = resolve.length;
     const ready = new Promise<void>(done => resolve.push(done));
-    const header = new Uint32Array([1, 1, 1, 1, Number(reject && index === 1), 1, 0, 0, 1, 0, 0, 0]);
-    return {mapAsync: () => ready, getMappedRange: () => header.buffer, destroy() {}} as unknown as GPUBuffer;
+    return {mapAsync: () => ready, getMappedRange: (_offset: number, size: number) => read(index, size), destroy() {}} as unknown as GPUBuffer;
   });
-  pipeline.setOfflineRenderOptions({samplesPerBatch: 3, deferPostProcess: true, sampleSequenceOffset: 0});
-  expect(pipeline.trace(camera, 3)).toBe(true);
-  expect(pass.createPass).toHaveBeenCalledTimes(3);
+  pipeline.setOfflineRenderOptions({samplesPerBatch: samples, deferPostProcess: true, sampleSequenceOffset: 0});
+  expect(pipeline.trace(camera, samples)).toBe(true);
+  expect(pass.createPass).toHaveBeenCalledTimes(samples);
+  expect(resolve).toHaveLength(3);
   resolve[0](); resolve[2]();
   await Promise.resolve();
-  expect(pipeline.trace(camera, 3)).toBe(true);
+  expect(pipeline.trace(camera, samples)).toBe(true);
   expect(pipeline.getTotalSamplesRendered()).toBe(0);
   resolve[1]();
   await Promise.resolve();
-  expect(pipeline.trace(camera, 3)).toBe(reject);
+  expect(read).toHaveBeenCalledTimes(3);
+  expect(pipeline.trace(camera, samples)).toBe(reject);
   expect(pass.rejectMaterialQueue).toHaveBeenCalledTimes(Number(reject));
-  expect(pipeline.getTotalSamplesRendered()).toBe(reject ? 0 : 3);
+  expect(pipeline.getTotalSamplesRendered()).toBe(reject ? 0 : samples);
+  pipeline.dispose();
+});
+
+it.each([false, true])('replays unexpected secondary hits before publishing a batch (fault %s)', async fault => {
+  const pipeline = createPipeline(false);
+  const camera = new Camera({projection: 'perspective'});
+  const pass = mocks.TracePass.latest;
+  pass.materialQueue = {} as GPUBuffer;
+  let extra = false;
+  const getMappedRange = () => new Uint32Array([
+    extra ? 3 : 2, 1, 2, 2, 0, 2, 0, Number(extra), 2, 0, 0, 0,
+    2, 1, 2, 2, Number(extra && fault), 2, 0, 0, 2, 0, 0, 0
+  ]).buffer;
+  vi.spyOn(pipeline.device, 'createBuffer').mockImplementation(() => ({
+    mapAsync: async () => {}, getMappedRange, unmap() {}, destroy() {}
+  }) as unknown as GPUBuffer);
+  pipeline.setOfflineRenderOptions({samplesPerBatch: 2, deferPostProcess: true, sampleSequenceOffset: 7});
+  async function submit(singleWave: boolean) {
+    expect(pipeline.trace(camera, 2)).toBe(true);
+    expect(pass.createPass.mock.calls.at(-1)?.at(-1)).toBe(singleWave);
+    await pipeline.pendingTraceChecks!();
+  }
+  await submit(false);
+  expect(pipeline.trace(camera, 2)).toBe(false);
+  pipeline.restartSamples();
+  extra = true;
+  await submit(true);
+  expect(pipeline.trace(camera, 2)).toBe(true);
+  expect(pipeline.getTotalSamplesRendered()).toBe(0);
+  expect(pass.rejectMaterialQueue).toHaveBeenCalledTimes(Number(fault));
+  if (!fault) {
+    extra = false;
+    await submit(false);
+    expect(pipeline.trace(camera, 2)).toBe(false);
+    expect(pipeline.getTotalSamplesRendered()).toBe(2);
+  }
   pipeline.dispose();
 });
 

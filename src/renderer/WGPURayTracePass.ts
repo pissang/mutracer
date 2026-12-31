@@ -1,5 +1,5 @@
 import {getWebGPUErrorMessage, joinWebGPUErrors, isWebGPUPipelineSpecializationFailure,
-  editingStructure, editingShaderCapabilities, type TraceRequest, type TraceVariant, deviceCompileProfile, shaderCompilationNow, traceDiagnostics, requestTracePipelines, requestMaterialPipelines, traceQueryStage} from './traceCompilation.js';
+  editingStructure, editingShaderCapabilities, type TraceInputs, sameTraceInputs, type TraceRequest, type TraceVariant, deviceCompileProfile, shaderCompilationNow, traceDiagnostics, requestTracePipelines, requestMaterialPipelines, traceQueryStage} from './traceCompilation.js';
 export {getWebGPUErrorMessage, isWebGPUPipelineSpecializationFailure} from './traceCompilation.js';
 import {samplingPatternCode} from './sampling.js';
 import {guideOutputBytes, viewportGuideRule} from './guideLayout.js';
@@ -50,7 +50,7 @@ import {
   writeTraceSampling
 } from './sceneAssembly.js';
 import {reflectionCaptureStorageBuffers, tracePipelineLayout} from './tracePipelineLayout.js';
-import {CONTINUATION_BINDING, fitsMaterialQueue, preferInlineSurface, continuationMode, requestedContinuation, ContinuationResources, dispatchTrace, type TraceContinuation} from './volumeContinuation.js';
+import {CONTINUATION_BINDING, fitsMaterialQueue, continuationMode, requestedContinuation, ContinuationResources, dispatchTrace, type TraceContinuation} from './volumeContinuation.js';
 import {WGPUBindlessMaterialData} from './WGPUBindlessMaterialData.js';
 import {WGPUBindlessTextures} from './WGPUBindlessTextures.js';
 import {bindlessShaderSource} from './wgpuBindlessSource.js';
@@ -408,7 +408,7 @@ class WGPURayTracePass {
   private _traceModules = new Map<string, {module: GPUShaderModule; bytes: number; lines: number; fingerprint: string}>();
   private _requestedVariant?: TraceVariant;
   private _activeVariant?: TraceVariant;
-  private _activeInputs?: string;
+  private _activeInputs?: TraceInputs;
   private _awaitingRetirement?: Promise<void>;
   private _resourceError: unknown;
   private _aovPipelinesFailed = false;
@@ -462,13 +462,13 @@ class WGPURayTracePass {
     return this._activeVariant?.material ? this._queues?.current?.buffer : undefined;
   }
 
-  // Reject this variant for the pass lifetime. Compile the ordinary shader only on demand.
+  // Request the replay before another target can observe an empty active variant.
   rejectMaterialQueue() {
     this._materialRejected = true;
-    this._activeInputs = undefined;
-    this._activeVariant = undefined;
     this._rayTracePipeline = undefined;
-    this._needsUpdateBindGroups = true;
+    const target = this._activeTarget, pending = this.updatePipeline();
+    const retry = this._requestedVariant;
+    void pending?.then(() => { if (target === this._activeTarget && retry === this._requestedVariant) this.updatePipeline(); });
   }
   private _queues?: ContinuationResources;
   // Regional rays use full-frame coordinates. The tail queue also lacks the unoffset light-tree origin.
@@ -653,7 +653,7 @@ class WGPURayTracePass {
    * interleave without invalidating each other. Returns a promise while the
    * requested state waits on the GPU; undefined means nothing is outstanding.
    */
-  updatePipeline(): Promise<void> | undefined {
+  updatePipeline(offline = false): Promise<void> | undefined {
     if (this._disposed || this._skyError || ((this._lightTracing || this._photonMapping) && this._causticError)) return;
     if ((this._lightTracing || this._photonMapping) && !getCausticsRuntime()) {
       return this._causticLoading ??= loadCausticsRuntime().then(() => {}, cause => {
@@ -696,8 +696,8 @@ class WGPURayTracePass {
       const geometry = this._preparedMeshData?.geometry;
       if (this._rtUniform.vertexLayout) packWgpuVertexLayout(this._constants, this._rtUniform.vertexLayout);
       const fallbackSignature = JSON.stringify([this._sceneEnvironment?.worldKey, this._constants, this._spatialLights, this._hasDisplacement, this._alphaBlendStrategy, this._blasLayoutMask, this._causticKey, !!this._bindless, ...(this._captureReflections ? ['reflections'] : [])]) + (this._localContinuation ?? '') + (this._materialRejected ? '/inline' : '');
-      // A variant request: lean (what the scene needs) or, with editing prefetch, the
-      // editing variant that also enables every lobe and code-adding structure flag.
+      // Offline samples cannot use the preview's temporary constant materials.
+      if (offline && this.graphs.preparing) return this.graphs.preparing;
       const request = (editing: boolean, plan: GraphPlan) => this._traceRequest(editing, plan, fallbackSignature);
       // With editing prefetch the editing variant carries the universal graph interpreter, so
       // once compiled it renders any lobe and graph edit; graph edits then skip the debounce.
@@ -722,11 +722,9 @@ class WGPURayTracePass {
         return universal.request;
       };
       const editingReady = () => this._traceVariants.get(editingRequest()?.signature ?? '')?.status === 'ready';
-      const graphPlan = this.graphs.candidate(!!this._rayTracePipeline, editingReady);
+      const graphPlan = this.graphs.candidate(!!this._rayTracePipeline, editingReady, offline);
       const graphConstants = materialGraphConstants(this._constants, graphPlan, geometry);
-      const pipelineInputs = JSON.stringify([
-        graphPlan.key,
-        graphShaderKey(graphPlan),
+      const settings = JSON.stringify([
         graphConstants, this._sceneEnvironment?.worldKey, this._spatialLights,
         Boolean(this._constants.SPECTRAL) && this._shareSpectralPrefix,
         this._hasDisplacement,
@@ -737,10 +735,11 @@ class WGPURayTracePass {
         !!this._bindless,
         ...(this._captureReflections ? ['reflections'] : [])
       ]) + (this._localContinuation ?? '') + (this._materialRejected ? '/inline' : '');
+      const pipelineInputs = {graph: graphPlan.key, shader: graphShaderKey(graphPlan), settings};
       // Steady rendering must not repeat capability retention and pipeline-key
       // preparation. Dirty resources still take the normal bind-group path.
       if (
-        pipelineInputs === this._activeInputs &&
+        sameTraceInputs(this._activeInputs, pipelineInputs) &&
         this._rayTracePipeline &&
         this._rayTraceBindGroups &&
         !this._needsUpdateBindGroups
@@ -846,7 +845,6 @@ class WGPURayTracePass {
       shareSpectralPrefix: Boolean(constants.SPECTRAL) && this._shareSpectralPrefix,
       hasDisplacement: runtimeVertexLayout || this._hasDisplacement,
       ...(runtimeVertexLayout ? {runtimeVertexLayout: true} : {}),
-      ...(preferInlineSurface(plan, !!constants.HAS_VOLUMES, this._width * this._height) ? {inlineSurface: true} : {}),
       ...(this._materialRejected ? {materialRejected: true} : {}),
       continuation: this._localContinuation, lightTree: this._spatialLights,
       caustics: this._causticKey,
@@ -886,7 +884,7 @@ class WGPURayTracePass {
     // Interpreted structures share one shader key, so a structure-set change
     // reuses the installed variant and only uploads programs.
     const signature = graphShaderKey(plan) ? baseSignature + '\n' + graphShaderKey(plan) : baseSignature;
-    return {inlineSurface: structure.inlineSurface, constants, hasAlpha, hasSceneAlpha, defineCode, pipelineConstantsKeys, structureKey, capabilities, baseSignature, signature, editingFamily,
+    return {constants, hasAlpha, hasSceneAlpha, defineCode, pipelineConstantsKeys, structureKey, capabilities, baseSignature, signature, editingFamily,
       world: this._sceneEnvironment?.world, worldKey: structure.worldKey, graphPlan: plan, fallbackSignature, continuation: structure.continuation, lightTree: structure.lightTree, blasLayoutMask: structure.blasLayoutMask, captureReflections: this._captureReflections};
   }
 
@@ -923,7 +921,7 @@ class WGPURayTracePass {
   }
 
   /** Runs only for a ready variant, without yielding, so tracing can start in this call. */
-  private _installTraceVariant(variant: TraceVariant, pipelineInputs: string) {
+  private _installTraceVariant(variant: TraceVariant, pipelineInputs: TraceInputs) {
     if (this.graphs.installShader(variant.graphKey)) {
       this.graphs.compilation={sourceBytes:variant.diagnostics.sourceBytes,sourceGenerationTimeMs:variant.diagnostics.sourceGenerationTimeMs,moduleCreationTimeMs:variant.diagnostics.moduleCreationTimeMs,totalTimeMs:variant.diagnostics.totalTimeMs};
       this._emissiveTriangles=this._collectEmissiveTriangles();
@@ -1018,7 +1016,7 @@ class WGPURayTracePass {
         materialXNormals: !!constants.USE_MATERIALX_NORMAL_MAPS,
         causticGraphFlags
       });
-      const materialHooks = hooks(!this._materialRejected && !shader.inlineSurface);
+      const materialHooks = hooks(!this._materialRejected);
       const emitterSource = (mode: 'lightTracing' | 'photonMapping') => {
         let code = getCausticsRuntime()!.causticLightCompute(constants, blasLayoutMask, hasDisplacement, mode, '',
           causticDiagnostics.fullEmissionRandom !== false, true, true, false, true,
@@ -1542,7 +1540,7 @@ class WGPURayTracePass {
     clear: boolean,
     tiles: [number, number],
     timing?: WGPURayTraceTimingCapture,
-    accumulatedSamples = 0
+    accumulatedSamples = 0, singleWave = false
   ) {
     // Update light buffer.
     if (this._needsUpdateAnalyticLightsBuffer) {
@@ -1633,7 +1631,6 @@ class WGPURayTracePass {
         endOfPassWriteIndex: 1
       };
     }
-
     const pass = encoder.beginComputePass(descriptor);
     if (this._bindless?.table) setResourceTable(pass, this._bindless.table);
     if (!this._rayTracePipeline || !this._rayTraceBindGroups) {
@@ -1643,8 +1640,10 @@ class WGPURayTracePass {
       this._targetOutputs.get(this._activeTarget)!.guide!.dispatch(pass, this._rayTracePipeline,
         this._activeVariant.guidePipeline, this._rayTraceBindGroups, dispatchWidth, dispatchHeight);
     } else {
+      const stages = this._activeVariant?.material;
       dispatchTrace(pass, this._rayTracePipeline, this._rayTraceBindGroups, dispatchWidth, dispatchHeight,
-        this._transport?.workgroupSize ?? WORKGROUP_SIZE, this._queues?.current, this, this._activeVariant?.material, this._activeVariant?.material && this._rtUniform.views.bounces[0]);
+        this._transport?.workgroupSize ?? WORKGROUP_SIZE, this._queues?.current, this,
+        stages && {stages, bounces: this._rtUniform.views.bounces[0], volume: !!this._constants.HAS_VOLUMES, singleWave});
     }
     pass.end();
     if (this._lightTracing && this._causticLight) {

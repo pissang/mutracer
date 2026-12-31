@@ -3,7 +3,7 @@ import type * as Runtime from './runtime.js';
 import type OpenPBRMaterial from '../../scene/OpenPBRMaterial.js';
 import {GraphCompileCalibration, graphCompilerBackend} from '../shaderCompilePolicy.js';
 
-export type GraphState = Pick<CompilerState, keyof CompilerState>;
+export type GraphState = Pick<CompilerState, keyof CompilerState> & {readonly preparing?: Promise<void>};
 let runtime: typeof Runtime | undefined;
 let pending: Promise<typeof Runtime> | undefined;
 export function loadMaterialGraphRuntime() {
@@ -89,6 +89,7 @@ export function createMaterialGraphState(onReady?: () => void): GraphState {
     }).catch(error => {failedRevision = current.revision; current.fail(current.revision, error);});
     return new Proxy(fallback, {
         get(_target, property) {
+            if (property === 'preparing') return current === fallback && fallback.status === 'compiling' ? loading : undefined;
             if (property === 'request') return (materials: OpenPBRMaterial[]) => {
                 if (current !== fallback) {current.request(materials); return;}
                 const hasGraphs = materials.some(m => !!m.graph);

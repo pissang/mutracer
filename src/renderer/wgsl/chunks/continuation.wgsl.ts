@@ -1,5 +1,5 @@
 import {materialCall, type MaterialShaderHooks} from '../materialShaderHooks.js';
-import {surveyLanes, CONTINUATION_BINDING, probeGroups, probeMasks, probeWords, queueHeaderFields, type PathContinuation} from '../../continuationLayout.js';
+import {graphSlot, surveyLanes, CONTINUATION_BINDING, probeGroups, probeMasks, probeWords, queueHeaderFields, type PathContinuation} from '../../continuationLayout.js';
 
 const nextDepth = 3;
 export function pathFlags(surface: boolean) {
@@ -189,13 +189,13 @@ export function graphCoordinates(edge: number) {
     let lane = select(globalId.x * ${edge}u + globalId.y, globalId.x + globalId.y * graphQ.resume, graphQ.resume > 1u);
     let ticket = graphQ.first + lane;
     if (ticket >= graphQ.attempted) { return; }
-    let index = readGraphIndex(ticket);
+    let index = graphIndex(ticket);
     atomicAdd(&graphQ.resumed, 1u);
-    let pixel = graphQ.paths[index].path.pixel;
+    let pixel = ${graphSlot('index')}.pixel;
     let width = u32(outputSize.x);
     coord = vec2u(pixel % width, pixel / width);
     graphLast = index + 1u;
-    graphFast = graphQ.paths[index].layer < 0;
+    graphFast = ${graphSlot('index')}.layer < 0;
     graphReady = true;
   }`;
 }
@@ -222,19 +222,25 @@ export function graphRestore(surface: boolean, lightTree: boolean) {
   if (surface) flags.push('sampleIgnored');
   return /* wgsl */ `
   if (graphFast) {
-    let h = &graphQ.paths[graphLast-1u];
-    let p = (*h).path;
+    let h = &${graphSlot('graphLast-1u')};${surface ? `
+    // At event zero the camera ray and initial integrator state were just
+    // reconstructed by main. Only traversal may have advanced the RNG.
+    if ((*h).layer == -1) {
+      s0 = (*h).rng; hashedCounter = (*h).counter;
+    } else {` : ''}
+    let tail = &${graphSlot('graphLast-1u', 'tails')};
+    let p = (*tail).path;
     path.ray = Ray(p.origin, p.near, p.direction, p.order);
     path.li = p.li; path.alpha = p.alpha; path.beta = p.beta; path.scatteringPdf = p.pdf;
-${lightTree ? '    path.lightTreeOrigin = (*h).origin;' : ''}
+${lightTree ? '    path.lightTreeOrigin = (*tail).origin;' : ''}
     ${flags.map((v,i) => `${v} = (p.flags & ${1 << i}u) != 0u;`).join('\n    ')}
-    s0 = p.rng; hashedCounter = p.counter;
-    samplingBounce = (*h).sampling; bounceIndex = (*h).bounce;
-    depth = -1 - (*h).layer;
+    ${surface ? 's0 = (*h).rng; ' : ''}hashedCounter = (*h).counter;
+    samplingBounce = (*tail).sampling; bounceIndex = (*tail).bounce;
+    depth = -2 - (*h).layer;
     ${surface ? `(*outAux).albedo = p.albedo; (*outAux).normal = p.normal;
     startEvent = i32(p.flags >> 16u);` : `resample = (p.flags & 1024u) != 0u;
     first = false; query = true; event = i32(p.flags >> 16u);
-    previewLighting = (p.flags & 2048u) != 0u;`}
+    previewLighting = (p.flags & 2048u) != 0u;`}${surface ? '\n    }' : ''}
   }
 `;
 }
@@ -251,13 +257,21 @@ export function graphQuery(surface: boolean, lightTree: boolean, viewport = fals
           if (graphSave != 0u) {
             // An unfinished guide walk needs more state than the compact hit.
             if (${surface ? 'event != 0 && !si.albedoSampled' : '!traceVolume || !graphEligible || split'}) { atomicAdd(&graphQ.misses,1u); }
-            let h = &graphQ.paths[graphSave-1u];
+            let h = &${graphSlot('graphSave-1u')};
+            // Nonnegative layers belong to the volume walk. Reserve -1 for
+            // a fresh camera path and encode every saved depth below it.
+            ${surface ? `if (event == 0) {
+              (*h).layer = -1;
+            } else {` : ''}
+            let tail = &${graphSlot('graphSave-1u', 'tails')};
+            (*h).layer = -2 - depth;
+            (*tail).sampling = samplingBounce; (*tail).bounce = bounceIndex;
             let flags = ${flags.map((v,i)=>`select(0u,${1<<i}u,${v})`).join(' | ')};
-            (*h).path = Continuation(path.ray.o,path.ray.tMin,path.ray.d,path.ray.minOrder,path.li,path.alpha,
-              path.beta,path.scatteringPdf,s0,${surface ? '(*outAux).albedo,1.,(*outAux).normal' : `select((*outAux).albedo,graphAlbedo,graphTr<1.),graphTr,
-              select((*outAux).normal,graphNormal,graphTr<1.)`},samplingPixel.x + samplingPixel.y * u32(rtUniform.outputSize.x),flags | (u32(event)<<16u),hashedCounter,si.triangleIndex,si.instanceIndex);
-            ${lightTree ? '(*h).origin = path.lightTreeOrigin; ' : ''}(*h).layer = -1 - depth;
-            ${surface ? viewport ? 'accumulateGuideMaterial((*h).path.pixel);' : '' : '(*h).maximum = graphMax;'}
+            (*tail).path = GraphPath(path.ray.o,path.ray.tMin,path.ray.d,path.ray.minOrder,path.li,path.alpha,
+              path.beta,path.scatteringPdf,${surface ? '(*outAux).albedo,1.,(*outAux).normal' : `select((*outAux).albedo,graphAlbedo,graphTr<1.),graphTr,
+              select((*outAux).normal,graphNormal,graphTr<1.)`},flags | (u32(event)<<16u));
+            ${lightTree ? '(*tail).origin = path.lightTreeOrigin;' : ''}${surface ? '\n            }' : ''}
+            ${surface ? viewport ? 'accumulateGuideMaterial((*h).pixel);' : '' : '(*tail).maximum = graphMax;'}
           }
           return vec4f(0);
         }

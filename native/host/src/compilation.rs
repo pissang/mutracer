@@ -84,3 +84,64 @@ impl Pause {
         }
     }
 }
+
+// wgpu error scopes are thread-local. The caller already owns the scopes
+// for the first job. Drain the worker even if the first job fails.
+pub(crate) fn pair<A, B: Send>(
+    device: &wgpu::Device,
+    first: impl FnOnce() -> crate::Result<A>,
+    second: impl FnOnce() -> crate::Result<B> + Send,
+) -> crate::Result<(A, B)> {
+    std::thread::scope(|scope| {
+        let worker = std::thread::Builder::new().spawn_scoped(scope, || {
+            let internal = device.push_error_scope(wgpu::ErrorFilter::Internal);
+            let result = crate::with_error_scopes(device, second, |e| e.to_string().into());
+            match pollster::block_on(internal.pop()) {
+                Some(error) => Err(error.to_string()),
+                None => result.map_err(|error| error.to_string()),
+            }
+        })?;
+        let a = first();
+        let b = worker
+            .join()
+            .map_err(|_| "Pipeline compilation worker panicked")?;
+        Ok((a?, b?))
+    })
+}
+
+#[test]
+#[ignore = "requires a real GPU"]
+fn pipeline_jobs_overlap_and_isolate_worker_errors() {
+    use std::{sync::mpsc, time::Duration};
+    let gpu = crate::GpuDevice::with_backend(0).unwrap();
+    let device = &gpu.device;
+    let (entered, ready) = mpsc::sync_channel(0);
+    let (first, second) = pair(
+        device,
+        || {
+            let other = ready.recv_timeout(Duration::from_secs(3))?;
+            assert_ne!(std::thread::current().id(), other);
+            Ok(1)
+        },
+        || {
+            entered.send(std::thread::current().id())?;
+            Ok(2)
+        },
+    )
+    .unwrap();
+    assert_eq!((first, second), (1, 2));
+    let outer = device.push_error_scope(wgpu::ErrorFilter::Validation);
+    let result = pair(
+        device,
+        || Ok(()),
+        || {
+            let _invalid = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+                label: Some("invalid worker shader"),
+                source: wgpu::ShaderSource::Wgsl("invalid".into()),
+            });
+            Ok(())
+        },
+    );
+    assert!(result.is_err());
+    assert!(pollster::block_on(outer.pop()).is_none());
+}

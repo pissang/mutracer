@@ -32,6 +32,19 @@ pub(crate) enum Sweep {
     Timed(u32),
 }
 
+impl Sweep {
+    pub(super) fn compute(governed: u32, long_flight: bool, material_queue: bool) -> Self {
+        // Each material strip pays for a full set of continuation passes.
+        // Long flights already limit samples per submission. Keep the measured
+        // ray budget here and let Raster::aligned_rows enforce queue capacity.
+        if long_flight && !material_queue {
+            Self::Rays(governed.min(FINE_RAYS))
+        } else {
+            Self::Rays(governed)
+        }
+    }
+}
+
 /// Photon frames advance in whole workgroups. Balance the tail so that a
 /// count just over the limit does not submit a nearly empty final command.
 pub(super) fn photon_step(photons: u32, max_photons: u32, width: u32) -> u32 {
@@ -48,6 +61,7 @@ pub(crate) struct Raster {
     size: [u32; 2],
     edge: u32,
     pub(crate) fragment: bool,
+    capacity: u32,
 }
 
 impl Raster {
@@ -56,6 +70,7 @@ impl Raster {
             size,
             edge,
             fragment: false,
+            capacity: u32::MAX,
         }
     }
 
@@ -73,6 +88,24 @@ impl Raster {
 
     pub(crate) fn with_fragment(mut self, fragment: bool) -> Self {
         self.fragment = fragment;
+        self
+    }
+
+    pub(crate) fn with_trace(
+        mut self,
+        pipeline: &crate::RayPipeline,
+        queue: Option<&continuation::Queue>,
+    ) -> Self {
+        self.fragment = pipeline.fragment();
+        // Render passes split the draw with scissors. Compute must limit the
+        // grid itself, including the partial workgroup at the right edge.
+        if !self.fragment
+            && let Some(dispatch) = queue
+                .filter(|q| q.mode() == layout::continuation::MATERIAL)
+                .and_then(continuation::Queue::dispatch)
+        {
+            self.capacity = dispatch.slots;
+        }
         self
     }
 
@@ -128,7 +161,10 @@ impl Raster {
     }
 
     fn aligned_rows(self, pixels: u32) -> u32 {
-        (pixels / self.size[0].max(1) / self.edge).max(1) * self.edge
+        let width = self.size[0].max(1);
+        let rows = pixels / width;
+        let limit = self.capacity / width.next_multiple_of(self.edge);
+        (rows.min(limit) / self.edge).max(1) * self.edge
     }
 
     /// Maximum pixels dispatched in any single strip for `sweep`.
@@ -263,8 +299,9 @@ impl<'a> Trace<'a> {
                 let waves = queue.waves(graphs.len());
                 for _ in 0..waves {
                     queue.prepare(pass);
-                    self.bind(pass);
-                    pass.set_bind_group(layout::group::FRAME as u32, frame, &[]);
+                    // Prepare binds only group zero. The trace and material
+                    // stages use the same frame, texture and output groups.
+                    pass.set_bind_group(layout::group::SCENE as u32, self.scene, &[]);
                     for graph in graphs {
                         pass.set_pipeline(graph);
                         pass.dispatch_workgroups_indirect(&queue.args, 0);
@@ -291,6 +328,38 @@ mod tests {
                 assert!(step <= cap);
                 assert_eq!(count.div_ceil(step), count.div_ceil(cap));
             }
+        }
+    }
+
+    #[test]
+    fn long_material_flights_keep_the_measured_budget_and_recovery_limits() {
+        let raster = Raster::new([1920, 1080], layout::continuation::EDGE as u32);
+        let ordinary = Sweep::compute(BEAUTY_RAYS, true, false);
+        let queued = Sweep::compute(BEAUTY_RAYS, true, true);
+        assert_eq!(ordinary, Sweep::Rays(FINE_RAYS));
+        assert!(raster.strips(queued).len() < raster.strips(ordinary).len());
+        for budget in [MIN_RAYS, REPLAY_RAYS, FINE_RAYS, BEAUTY_RAYS] {
+            assert_eq!(Sweep::compute(budget, true, true), Sweep::Rays(budget));
+            assert_eq!(Sweep::compute(budget, false, false), Sweep::Rays(budget));
+        }
+    }
+
+    #[test]
+    fn compute_strips_fit_material_capacity_even_with_padded_workgroups() {
+        let (_, wire_capacity) = continuation::material_slots(
+            layout::continuation::GRAPH_MIB * 1024 * 1024 - layout::continuation::ARGS,
+        );
+        assert_eq!(wire_capacity % layout::continuation::GRAPH_BLOCK, 0);
+        for size in [[512, 512], [1023, 901], [1920, 1080]] {
+            let mut raster = Raster::new(size, layout::continuation::EDGE as u32);
+            raster.capacity = wire_capacity as u32;
+            let mut y = 0;
+            for (start, grid) in raster.strips(Sweep::compute(BEAUTY_RAYS, true, true)) {
+                assert_eq!(start, y);
+                assert!(grid.x * grid.y * raster.edge.pow(2) <= raster.capacity);
+                assert_eq!(raster.next_strip(&mut y, BEAUTY_RAYS).unwrap().1, grid);
+            }
+            assert_eq!(y, size[1]);
         }
     }
 

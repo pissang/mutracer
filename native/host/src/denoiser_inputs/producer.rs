@@ -385,7 +385,7 @@ impl FrameProducer {
             vec![0; 52]
         };
         let raster = Raster::new(size, layout::continuation::EDGE as u32)
-            .with_fragment(self.trace.pipeline.fragment());
+            .with_trace(&self.trace.pipeline, scene.continuation.as_ref());
         let mut tile_uniforms = Vec::new();
         // Both grids address the same raster. Share immutable uniforms whenever
         // their starting rows coincide, including the full-frame fast path.
@@ -433,20 +433,9 @@ impl FrameProducer {
             // Retire strips before lazy initialization of downstream textures.
             aborted = aborted || strips.drain();
         }
-        if !aborted && strips.retry_probe(probe.as_ref(), &mut commands)? {
-            scene.recovering = true;
-            return self.produce_snapshot(
-                scene,
-                history,
-                metadata,
-                geometry,
-                camera_bytes,
-                &trace_bytes,
-                window,
-                aov_samples,
-            );
-        }
-        if !aborted
+        let retry_probe = !aborted && strips.retry_probe(probe.as_ref(), &mut commands)?;
+        if !retry_probe
+            && !aborted
             && let Some(queue) = &scene.continuation
             && let Some(packet) = queue.frame_retry(gpu)?
         {
@@ -465,6 +454,28 @@ impl FrameProducer {
                 geometry,
                 &packet.camera,
                 &packet.trace,
+                window,
+                aov_samples,
+            );
+        }
+        if retry_probe
+            || (!aborted
+                && scene
+                    .continuation
+                    .as_ref()
+                    .is_some_and(|q| q.take_wave_retry()))
+        {
+            scene.recovering |= retry_probe;
+            if let Some(queue) = &mut scene.continuation {
+                queue.plan_material(false);
+            }
+            return self.produce_snapshot(
+                scene,
+                history,
+                metadata,
+                geometry,
+                camera_bytes,
+                &trace_bytes,
                 window,
                 aov_samples,
             );
@@ -735,6 +746,7 @@ impl FrameProducer {
                             .create_command_encoder(&wgpu::CommandEncoderDescriptor {
                                 label: Some(TEMPORAL_BEAUTY),
                             });
+                    let mut readbacks = crate::continuation::MaterialReadbacks::new(trace.queue, 1);
                     if let crate::RayPipeline::Fragment(pipeline) = trace.pipeline {
                         crate::profiling::viewer::record(
                             crate::profiling::viewer::Stage::Trace,
@@ -745,7 +757,7 @@ impl FrameProducer {
                                     grid.extent,
                                     TEMPORAL_BEAUTY,
                                     writes,
-                                    trace.queue,
+                                    &mut readbacks,
                                 );
                             },
                         );
@@ -757,9 +769,7 @@ impl FrameProducer {
                         );
                         trace.encode(&mut pass, grid, std::slice::from_ref(group));
                         drop(pass);
-                        if let Some(q) = trace.queue {
-                            q.capture_material(&gpu.device, &mut encoder);
-                        }
+                        readbacks.capture(&gpu.device, &mut encoder, 1);
                     }
                     Some(encoder.finish())
                 },

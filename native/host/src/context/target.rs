@@ -210,3 +210,41 @@ pub(crate) fn continuation_mode(handle: u64) -> Result<usize> {
             .map_or(0, continuation::Queue::mode))
     })
 }
+
+/// Before the scene of `owner` changes: drain the jobs of the targets linked to
+/// it and mark them stale until they are set again.
+pub(super) fn retire_linked(registry: &mut Registry, owner: u64) -> Result<()> {
+    registry.contexts.get_mut(&owner).unwrap().publication = Arc::new(());
+    // A completing material queue still belongs to the old publication.
+    // Keep that scene available for receipt verification until the job drains.
+    let linked: Vec<_> = registry
+        .contexts
+        .values()
+        .filter(|c| c.link.as_ref().is_some_and(|l| l.scene == owner))
+        .map(|c| c.id)
+        .collect();
+    for id in linked {
+        let [Some(context), Some(source)] = registry.contexts.get_disjoint_mut([&id, &owner])
+        else {
+            return Err(fail(Status::InvalidState, "Invalid linked render target"));
+        };
+        if let Some(job) = context.job.as_mut().filter(|j| j.active()) {
+            job.stop(Stop::Superseded);
+            while job_active(context) {
+                advance_job(context, source.scene.as_ref(), 0)?;
+                std::thread::yield_now();
+            }
+        }
+        context.link.as_mut().unwrap().current = false;
+        if let Some(history) = context
+            .target
+            .as_mut()
+            .and_then(|t| t.frame_inputs.as_mut())
+        {
+            // Until stable scene correspondence is produced, a scene publication
+            // must not reuse temporal history from the retired publication.
+            history.invalidate(denoiser_inputs::ResetReason::TargetRebuilt);
+        }
+    }
+    Ok(())
+}

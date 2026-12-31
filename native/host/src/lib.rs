@@ -1373,8 +1373,8 @@ impl GpuScene {
         let offset = layout::ray_uniform::SAMPLE_SEQUENCE_OFFSET;
         let caustic_sequence_offset =
             u32::from_le_bytes(packet.trace[offset..offset + 4].try_into().unwrap());
-        let raster = Raster::new(size, workgroup_size)
-            .with_fragment(pipeline.as_ref().unwrap_or(&self.pipeline).fragment());
+        let launch = pipeline.as_ref().unwrap_or(&self.pipeline);
+        let raster = Raster::new(size, workgroup_size).with_trace(launch, continuation.as_ref());
         Ok(Target {
             probe,
             continuation,

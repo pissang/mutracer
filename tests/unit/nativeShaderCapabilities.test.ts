@@ -225,6 +225,19 @@ it('keeps native light tables and both shader variants in sync across powered-li
   }
 });
 
+it('retains the material queue for box and tracked fog without requesting a compact continuation', () => {
+  for (const box of [true, false]) {
+    const constants: Record<string, boolean | number> = {HAS_VOLUMES: true, HAS_VOLUME_NOISE: !box, SAMPLING_PATTERN: 0};
+    const mode = volumeTarget(CONTINUATION.MATERIAL, constants, {
+      lightTree: true, hasDisplacement: false, hasAlpha: false, hasSceneAlpha: false,
+      hasAnisotropyDirections: false, hasCoatNormals: false, blasLayoutMask: 1,
+      materialHooks: {deferred: 'graph'}
+    }, 4, box, false);
+    expect(mode).toBe(CONTINUATION.MATERIAL);
+    expect(!!constants.SINGLE_VOLUME_BOX).toBe(box);
+  }
+});
+
 it('keeps the spatial MIS origin out of compact native continuation records', () => {
   const request = (lightTree: boolean) => volumeTarget(CONTINUATION.SURFACE, {SAMPLING_PATTERN: 0},
     {lightTree, hasDisplacement: false, hasAlpha: false, hasSceneAlpha: false,
