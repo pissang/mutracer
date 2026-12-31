@@ -66,7 +66,7 @@ import {WGPU_SCENE_FEATURE_BITS} from '../../src/renderer/WGPUSceneFeatures.js';
 import { materialUsesMedium } from '../../src/renderer/materialParams.js';
 import { writeRawAtlasPlacement } from '../../src/renderer/textureAtlasPixels.js';
 import { wgpuMaterialConstants } from '../../src/renderer/wgpuMaterialConstants.js';
-import { ALL_MATERIAL_SHADER_CAPABILITIES, ALL_LIGHT_SHADER_CAPABILITIES, updateSceneShaderCapabilities, retainedShaderCapabilities } from '../../src/renderer/shaderCapabilities.js';
+import { ALL_MATERIAL_SHADER_CAPABILITIES, ALL_LIGHT_SHADER_CAPABILITIES, lightShaderCapabilities, LIGHT_SHADER_CAPABILITIES, updateSceneShaderCapabilities, retainedShaderCapabilities } from '../../src/renderer/shaderCapabilities.js';
 import { VOLUME_SAMPLES_MASK, wgpuSceneFeatureFlags } from '../../src/renderer/WGPUSceneFeatures.js';
 import { nativeIntersections, nativeHitDiagnostics } from './intersections.wgsl.js';
 import {nativeGraphFeatures, productionShader, type SceneShader} from './scene-shader.js';
@@ -114,7 +114,7 @@ function nativeMaterialConstants(materials:MaterialState[],table:MaterialData,ge
     if(graphs.some(g=>graphHasTerminal(g,'normal')||graphHasTerminal(g,'coatNormal')))constants.USE_COAT_NORMAL_FRAMES=true;
     constants.USE_TANGENT=geometry.tangent!=null;constants.USE_UV1=true; // Compact UV1 aliases UV0 when absent, including after graph edits.
     if(graphs.some(g=>graphHasTerminal(g,'opacity')||graphHasTerminal(g,'shadowOpacity'))){constants.HAS_ALPHA=true;constants.HAS_ALPHA_MASK=true;constants.HAS_ALPHA_BLEND=true;}
-    constants.HAS_COAT=true;constants.HAS_FUZZ=true;constants.HAS_THIN_FILM=true;
+    constants.HAS_COAT=true;constants.HAS_FUZZ=true;if(graphs.some(g=>graphHasTerminal(g,'thinFilmWeight')))constants.HAS_THIN_FILM=true;
     constants.MATERIAL_CAPABILITIES=Number(constants.MATERIAL_CAPABILITIES)|3;
   }
   return constants;
@@ -677,18 +677,18 @@ function composeScene(input: DecodedScene, prepared: PreparedScene, tlas: Flatte
   const atlas = table.atlas, atlasLayers = Math.max(1, atlas.pages.length), atlasBytes = independentTextures ? new Uint8Array(0) : packAtlas(table);
   const emissiveCache = nativeEmitterCache(!!configuration.causticFlags);
   const emissive = prepareNativeEmitters(emissiveCache, prepared, tlas, prepared.materials);
-  // Native scalar edits can enable metal/transmission without replacing the
-  // pipeline. Light-list edits can change types, and deformation can turn a
-  // degenerate emitter into a light, so retain every light implementation too.
+  const rt = sceneTraceUniform(input.volumes, constants);
+  // Deformation can activate degenerate emitters. Keep them available even
+  // when specializing analytic lights for expensive queued material shaders.
+  const deferredMaterials = !!constants.HAS_VOLUMES && deferredCandidate(graphPlan);
   constants.MATERIAL_CAPABILITIES = ALL_MATERIAL_SHADER_CAPABILITIES;
-  constants.LIGHT_CAPABILITIES = ALL_LIGHT_SHADER_CAPABILITIES;
+  constants.LIGHT_CAPABILITIES = deferredMaterials ? lightShaderCapabilities(lights.map(l => l.type), emissive.length) | LIGHT_SHADER_CAPABILITIES.emissive : ALL_LIGHT_SHADER_CAPABILITIES;
   updateSceneShaderCapabilities(constants);
   constants.SCENE_CAPABILITIES = retainedShaderCapabilities(constants).SCENE_CAPABILITIES;
   const hitTree = new LightHitTree(configuration.lightSampling);
   const lighting = prepareNativeLightSampling(hitTree, lights, table.lightTexturesIndices, emissive, estimateEnvironmentPower(environment));
   features.lightTree = lighting.spatial;
   const {lightData, lightWidth, lightHeight, lightUniform} = lighting;
-  const rt = sceneTraceUniform(input.volumes, constants);
   writeEnvironmentSettings(rt, environmentSettings);
   writeGroundedSettings(rt, grounded);
   rt.views.lightsCount[0] = lights.length;
@@ -737,7 +737,7 @@ function composeScene(input: DecodedScene, prepared: PreparedScene, tlas: Flatte
   add(RESOURCE.DISPLACEMENT, KIND.TEXTURE, new Uint8Array(new Float32Array([Number.MAX_SAFE_INTEGER]).buffer), 1, 1, 1, FORMAT.R32_FLOAT);
   const nativeLayout: NativeLayout = {
     materialGraphs:graphPlan.diagnostics.length?graphPlan.diagnostics:undefined,
-    deferredMaterials: constants.HAS_VOLUMES && deferredCandidate(graphPlan) ? true : undefined,
+    deferredMaterials: deferredMaterials || undefined,
     hasAlpha: Boolean(constants.HAS_ALPHA), attributeStrideBytes: stride * 4,
     positionOffsetBytes: offsets[0] * 4, blasOffset: rt.views.blasOffset[0],
     isEmpty: rt.views.isEmpty[0] !== 0, bevel: rt.views.bevel[0] !== 0,
@@ -1070,9 +1070,9 @@ export function sceneLightParameters(bytes: Uint8Array, token: number): Uint8Arr
 function stageLightEdit(token: number, state: NonNullable<ReturnType<typeof retainedScenes.get>>,
   lights: AnalyticLightState[], lightTextures?: number[]) {
   const lighting = prepareNativeLightSampling(state.hitTree, lights, lightTextures ?? state.table.lightTexturesIndices, state.emissive, state.environmentPower);
-  // A different selection strategy changes the shader and the texture layout.
-  // Request a full commit before publishing either part of the edit.
-  if (lighting.spatial !== state.shader.features.lightTree) return new Uint8Array(new Uint32Array([2, 2, 0, 0]).buffer);
+  // Rebuild before publishing a new light kind or sampling layout.
+  const required = lightShaderCapabilities(lights.map(l => l.type), state.emissive.length);
+  if ((required & ~Number(state.shader.constants.LIGHT_CAPABILITIES)) !== 0 || lighting.spatial !== state.shader.features.lightTree) return new Uint8Array(new Uint32Array([2, 2, 0, 0]).buffer);
   const rt = copyTraceUniform(state.rt);
   packLightingUniform(rt, lighting, token);
   rt.views.lightsCount[0] = lights.length;

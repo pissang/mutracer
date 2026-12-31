@@ -77,7 +77,6 @@ fn writeGraphIndex(ticket: u32, index: u32) {
 export const deferredTrace = queue + /* wgsl */ `
 var<private> graphSuspended: bool;
 var<private> graphFast: bool;
-var<private> graphLight: bool;
 var<private> graphMiss: bool;
 var<private> graphSave: u32;
 var<private> graphMax: f32;
@@ -158,9 +157,8 @@ fn restoreSurface(si:ptr<function,SurfaceInteraction>) {
   atomicAdd(&graphQ.fast,1u);
 }
 fn graphRequest(id: i32, base: i32) -> u32 {
-  if (graphLight) { atomicAdd(&graphQ.lights,1u); }
   let index = graphLast-1u;
-  if (!graphReady || graphLight || i32(materialsBuffer[graphQ.paths[index].material]._padding2)+2 != base || i32(materialsBuffer[graphQ.paths[index].material]._padding1) != id) {
+  if (!graphReady || i32(materialsBuffer[graphQ.paths[index].material]._padding2)+2 != base || i32(materialsBuffer[graphQ.paths[index].material]._padding1) != id) {
     atomicAdd(&graphQ.mismatch,1u); graphSuspended = true; return 0u;
   }
   graphReady = false;
@@ -212,7 +210,7 @@ fn graphLane(g: vec3u) -> u32 {
 fn graphBin(index: u32) -> u32 {
   let id = i32(materialsBuffer[graphQ.paths[index].material]._padding1);
   if (id < 0) {
-    return (${ids[ids.length - 1]}u + u32(materialsBuffer[-id].normalMapScale.x)) % ${graphBins}u;
+    return (${ids[ids.length - 1] ?? 0}u + u32(materialsBuffer[-id].normalMapScale.x)) % ${graphBins}u;
   }
   return u32(id) % ${graphBins}u;
 }
@@ -251,12 +249,14 @@ fn graphPass(@builtin(global_invocation_id) g: vec3u) {
   let h = &graphQ.paths[index];
   let id = i32(materialsBuffer[(*h).material]._padding1);
   let base = i32(materialsBuffer[(*h).material]._padding2)+2;
-  if (id >= 0 && !(${ids.map(i=>`id == ${i}`).join(' || ')})) { atomicAdd(&graphQ.mismatch, 1u); return; }
+  if (id >= 0 && !(${ids.map(i=>`id == ${i}`).join(' || ') || 'false'})) { atomicAdd(&graphQ.mismatch, 1u); return; }
   let instance = (*h).path.instance;
   var r: MXResult;
   if(id < 0) {
-    let len = i32(materialsBuffer[-id].color.x);
-    mx_run((1-id)*${lanes},len,base,MXContext((*h).uv.xy,(*h).uv.zw,(*h).position,instance,(*h).normal,normalize((*h).geomT),normalize((*h).geomB)),&r);
+    // The ordinary opacity entry immediately follows the surface entry.
+    // Only shadow rays need to evaluate coverage in the tracing kernel.
+    let lengths = vec2i(materialsBuffer[-id].color.xy);
+    mx_run((1-id)*${lanes},lengths.x + lengths.y,base,MXContext((*h).uv.xy,(*h).uv.zw,(*h).position,instance,(*h).normal,normalize((*h).geomT),normalize((*h).geomB)),lengths.x,&r);
   }
   ${ids.map(id=>`if (id == ${id}) { r = mx_eval_${id}(base,(*h).uv.xy,(*h).uv.zw,(*h).position,(*h).normal,normalize((*h).geomT),normalize((*h).geomB),mx_w2l(instance),mx_l2w(instance),r); }`).join('\n  ')}
   // Packed members keep every component in f32. Only mutually exclusive

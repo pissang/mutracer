@@ -159,7 +159,7 @@ describe('code structure rules (AGENTS.md)', () => {
     'native/cli/src/materialx.rs': 1506,
     'native/host/src/scene_api/gltf/model.rs': 1449,
     'src/util/fromTHREE.ts': 1259,
-    'src/renderer/wgsl/rayTrace.compute.ts': 1255,
+    'src/renderer/wgsl/rayTrace.compute.ts': 1250,
     'native/cli/src/stdio.rs': 1096,
     'native/cli/src/run.rs': 868,
     'native/host/src/display.rs': 1090,
@@ -173,7 +173,6 @@ describe('code structure rules (AGENTS.md)', () => {
     'native/host/src/scene_api/encoder.rs': 929,
     'src/renderer/bvhAccel.ts': 892,
     'native/host/src/scene_api/gltf/decode.rs': 868,
-    'src/renderer/materialGraph/state.ts': 804,
     'native/host/src/api/engine.rs': 809
   };
 

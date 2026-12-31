@@ -1,4 +1,4 @@
-import {LANES, PREFIX, OP_BITS, SUB_BITS, DEST_SHIFT, TYPE_SHIFT, RAMP_SHARED, SWIZZLE, RAMP_LINEAR, RAMP_EASE, SCALE_CHAIN, SLOPE} from './bytecode.js';
+import {LANES, PREFIX, OP_BITS, SUB_BITS, DEST_SHIFT, DEFAULT_REGISTERS, EXTENDED_REGISTERS, typeShift, RAMP_SHARED, SWIZZLE, RAMP_LINEAR, RAMP_EASE, SCALE_CHAIN, SLOPE} from './bytecode.js';
 // MaterialX 1.39.4 stdlib semantics; see THIRD_PARTY_NOTICES.md and LICENSES/MaterialX-*.txt.
 import {varyingCategory} from './fold.js';
 import {width} from './types.js';
@@ -19,7 +19,7 @@ export function graphInterpreterHelpers(families: ReadonlySet<GraphOp>) {
 }
 /** Fixed register file of the WGSL interpreter. Structures needing more live
  * values than this keep the specialized path. */
-export const GRAPH_INTERPRETER_REGISTERS = 16;
+export const GRAPH_INTERPRETER_REGISTERS = DEFAULT_REGISTERS;
 /** Operand slots per instruction record (three vec4 rows after the header). */
 export const GRAPH_INTERPRETER_OPERANDS = 12;
 /** Floats per instruction: header vec4 plus operand codes. */
@@ -84,11 +84,11 @@ export function decodeOperand(code: number) {
 }
 /** Normalize geometry operands in a private browser instruction copy. The
  * logical register budget stays unchanged; the interpreter seeds extra slots. */
-export function lowerBrowserGeometryOperands(record: number[]) {
+export function lowerBrowserGeometryOperands(record: number[], registers = DEFAULT_REGISTERS) {
     for (let k = 4; k < GRAPH_INSTRUCTION_FLOATS; k++) {
         const code = record[k];
         if (code >= 0 && operandKind(code) === OperandKind.Geometry)
-            record[k] = operandCode(OperandKind.Register, GRAPH_INTERPRETER_REGISTERS + (code >> 8), (code >> 3) & 7, code & 7);
+            record[k] = operandCode(OperandKind.Register, registers + (code >> 8), (code >> 3) & 7, code & 7);
     }
 }
 function selector(output: string) { return output === 'out' ? 0 : output === 'outcolor' ? 5 : 'xyzwrgba'.indexOf(output.slice(3)) % 4 + 1; }
@@ -262,8 +262,38 @@ export function runGraphProgram(entry: GraphProgramEntry, parameter: (slot: numb
     return result;
 }
 
-export interface GraphInterpreterRunner { fields: readonly string[]; families: ReadonlySet<GraphOp> }
+type Operations = ReadonlyMap<GraphOp, ReadonlySet<number>>;
+
+/** Exact operations for a closed entry. Fused instructions added during
+ * packing must stay unconditional within their original opcode families. */
+export function graphEntryOperations(programs: readonly (GraphProgram | undefined)[], entry: 'emission' | 'opacity'): Operations {
+    const ops = new Map<GraphOp, Set<number>>();
+    for (const program of programs) {
+        if (!program) continue;
+        const code = (entry === 'emission' ? program.emission : program.opacity).instructions;
+        for (let i = 0; i < code.length; i += GRAPH_INSTRUCTION_FLOATS) {
+            const op = code[i];
+            if (op === GraphOp.Store) continue;
+            let subs = ops.get(op);
+            if (!subs) {
+                subs = new Set();
+                ops.set(op, subs);
+            }
+            subs.add(code[i + 1]);
+        }
+    }
+    return ops;
+}
+
+export interface GraphInterpreterRunner {
+    fields: readonly string[];
+    families: ReadonlySet<GraphOp>;
+    operations?: Operations;
+    operandLoop?: boolean;
+}
 interface DecoderOptions {
+    extended?: boolean;
+    operations?: Operations;
     operandLoop?: boolean;
     sharedOpacity?: boolean;
     indexedResults?: boolean;
@@ -277,31 +307,37 @@ interface DecoderOptions {
  * adds an `mx_run_<name>` loop limited to its terminals and opcode families:
  * emission and opacity are evaluated at several call sites (light sampling,
  * shadow rays), where every inlined copy of the full surface loop costs compile time.
- * `operandLoop` (default false) shares one decoder in D3D12 browser kernels;
+ * `operandLoop` (default false) shares one decoder per instruction.
  * `geometryRegisters` uses extra slots beyond the logical register budget.
  * With `directOperands`, registers and packed parameters already have
- * the requested width. All decoder options default to false. */
+ * the requested width. By default all sub-operations are available. */
 export function graphInterpreterShader(fields: readonly string[], salt = 0, families?: ReadonlySet<GraphOp>,
     runners: Readonly<Record<string, GraphInterpreterRunner>> = {}, options: DecoderOptions = {}) {
     const {operandLoop, sharedOpacity, indexedResults, directOperands} = options;
     const geometryRegisters = options.geometryRegisters && operandLoop;
-    const R = GRAPH_INTERPRETER_REGISTERS + (geometryRegisters ? graphGeometry.length : 0);
+    const registers = options.extended ? EXTENDED_REGISTERS : DEFAULT_REGISTERS;
+    const R = registers + (geometryRegisters ? graphGeometry.length : 0);
     const operandCounts = Array<number>(GraphOp.Normalmap + 1).fill(1);
     for (const instruction of Object.values(graphInstructions))
         operandCounts[instruction.op] = Math.max(operandCounts[instruction.op], instruction.ports.length);
+    // The packed scale chain and slope consume a third operand.
+    operandCounts[GraphOp.Binary] = 3;
     operandCounts[GraphOp.Remap] = 9;
-    // D3D12 decodes each family's operand prefix once, before dispatch. This
-    // prevents every inlined argument load from duplicating context decoding.
-    // The default keeps four shared loads and loads later operands per family.
-    const a = (k: number) => operandLoop ? `(*args)[${k}]` : k < 4 ? `x${k}` : `mx_arg(rec,${k},base,ctx,regs)`;
     const storeFor = (fields: readonly string[]) => fields.map(field => `    case ${graphTerminals.indexOf(field)}: { (*result).${field} = v${width(terminalTypes[field]) === 1 ? '.x' : '.xyz'}; }`).join('\n');
-    const unary = graphUnary.map((name, i) => `      case ${i}: { return ${name === 'normalize' ? `select(normalize(x),sign(x),w==1)` : `${name === 'ln' ? 'log' : name}(x)`}; }`).join('\n');
     // Only the opcode families the programs use are compiled: unused cases cost
     // compile time and registers on every hit.
-    const runner = (s: string, fields: readonly string[], families: ReadonlySet<GraphOp> | undefined) => {
+    const runner = (s: string, fields: readonly string[], families: ReadonlySet<GraphOp> | undefined,
+        ops?: Operations, decodePrefix = operandLoop) => {
+        // Decode the operand prefix once per instruction when repeated inlining
+        // dominates. Otherwise share four loads and read later operands on demand.
+        const a = (k: number) => decodePrefix ? `(*args)[${k}]` : k < 4 ? `x${k}` : `mx_arg(rec,${k},base,ctx,regs)`;
         const kase = (family: GraphOp, code: string) => !families || families.has(family) ? code : '';
+        const uses = (op: GraphOp, ...subs: number[]) => !ops || subs.some(sub => ops.get(op)?.has(sub));
+        const cases = (op: GraphOp, values: string[]) => values.map((value, i) =>
+            uses(op, i) ? `        case ${i}: { return ${value}; }` : '').join('\n');
+        const unary = cases(GraphOp.Unary, graphUnary.map(name => name === 'normalize' ? 'select(normalize(x),sign(x),w==1)' : `${name === 'ln' ? 'log' : name}(x)`));
         const store = storeFor(fields);
-        return /* wgsl */`fn mx_exec${s}(rec: i32, op: i32, sub: i32, w: i32, color: bool, ${operandLoop ? `args: ptr<function, array<vec4f, 12>>, ctx: MXContext` : `x0: vec4f, x1: vec4f, x2: vec4f, x3: vec4f, base: i32, ctx: MXContext, regs: ptr<function, array<vec4f, ${R}>>`}) -> vec4f {
+        return /* wgsl */`fn mx_exec${s}(rec: i32, op: i32, sub: i32, w: i32, color: bool, ${decodePrefix ? `args: ptr<function, array<vec4f, ${GRAPH_INTERPRETER_OPERANDS}>>, ctx: MXContext` : `x0: vec4f, x1: vec4f, x2: vec4f, x3: vec4f, base: i32, ctx: MXContext, regs: ptr<function, array<vec4f, ${R}>>`}) -> vec4f {
   switch op {
 ${kase(GraphOp.Unary, `    case ${GraphOp.Unary}: {
       let x = ${a(0)};
@@ -313,12 +349,10 @@ ${unary}
 ${kase(GraphOp.Binary, `    case ${GraphOp.Binary}: {
       let x = ${a(0)}; let y = ${a(1)};
       switch sub {
-        case 0: { return x + y; } case 1: { return x - y; } case 2: { return x * y; } case 3: { return x / y; }
-        case 4: { return x - y * floor(x / y); } case 5: { return pow(x, y); } case 6: { return min(x, y); } case 7: { return max(x, y); }
-        case 8: { return vec4f(dot(x, y)); } case 9: { return vec4f(cross(x.xyz, y.xyz), 0.0); }
+${cases(GraphOp.Binary, ['x + y', 'x - y', 'x * y', 'x / y', 'x - y * floor(x / y)', 'pow(x, y)', 'min(x, y)', 'max(x, y)', 'vec4f(dot(x, y))', 'vec4f(cross(x.xyz, y.xyz), 0.0)', 'atan2(x, y)'])}
         case ${SCALE_CHAIN}: { let scaled = x * y; return scaled * ${a(2)}; }
         case ${SLOPE}: { let delta = y.x - ${a(2)}.x; return x * delta; }
-        default: { return atan2(x, y); }
+        default: { return x; }
       }
     }`)}
 ${kase(GraphOp.Mix, `    case ${GraphOp.Mix}: { return mix(${a(0)}, ${a(1)}, ${a(2)}); }`)}
@@ -346,7 +380,7 @@ ${kase(GraphOp.If, `    case ${GraphOp.If}: {
 ${kase(GraphOp.Remap, `    case ${GraphOp.Remap}: {
       let lo = ${a(3)}; let hi = ${a(4)};
       var v = (${a(0)} - ${a(1)}) / (${a(2)} - ${a(1)});
-      if(sub == 1) { v = sign(v) * pow(abs(v), vec4f(1.0) / ${a(5)}); }
+${uses(GraphOp.Remap, 1) ? `      if(sub == 1) { v = sign(v) * pow(abs(v), vec4f(1.0) / ${a(5)}); }` : ''}
       v = lo + v * (hi - lo);
       if(sub >= ${RAMP_LINEAR}) {
         if(sub == ${RAMP_SHARED}) { return mix(${a(5)}, ${a(6)}, vec4f(clamp(v.x, lo.x, hi.x))); }
@@ -355,7 +389,7 @@ ${kase(GraphOp.Remap, `    case ${GraphOp.Remap}: {
         else { v = clamp(v, l, h); }
         return mix(${a(7)}, ${a(8)}, vec4f(v.x));
       }
-      if(sub == 1 && ${a(6)}.x > 0.5) { v = clamp(v, lo, hi); }
+${uses(GraphOp.Remap, 1) ? `      if(sub == 1 && ${a(6)}.x > 0.5) { v = clamp(v, lo, hi); }` : ''}
       return v;
     }`)}
 ${kase(GraphOp.Smoothstep, `    case ${GraphOp.Smoothstep}: {
@@ -409,17 +443,18 @@ ${kase(GraphOp.Hsv, `    case ${GraphOp.Hsv}: {
       return vec4f(h, x.w);
     }`)}
 ${kase(GraphOp.Noise, `    case ${GraphOp.Noise}: {
-      let planar = sub == 0 || sub == 3 || sub == 5;
+      let planar = ${uses(GraphOp.Noise, 0, 3, 5) ? 'sub == 0 || sub == 3 || sub == 5' : 'false'};
       let dim = select(3, 2, planar);
       let q = ${a(0)}; let p = select(q.xyz, vec3f(q.xy, 0.0), planar);
       switch sub {
         // Noise and fractal share one mx_noise_octaves call (one inlined lattice loop).
-        case 0, 1, 2: {
+${uses(GraphOp.Noise, 0, 1, 2) ? `        case 0, 1, 2: {
           let fractal = sub == 2;
           return mx_noise_octaves(p, dim, w, fractal, select(1, i32(${a(3)}.x), fractal), select(1.0, ${a(4)}.x, fractal), select(1.0, ${a(5)}.x, fractal)) * ${a(1)} + select(vec4f(${a(2)}.x), vec4f(0.0), fractal);
         }
-        case 3, 4: { return vec4f(mx_cell(p, dim, -1)); }
-        default: { return vec4f(mx_worley(p, dim, w, ${a(6)}.x, i32(${a(7)}.x)), 0.0); }
+` : ''}${uses(GraphOp.Noise, 3, 4) ? `        case 3, 4: { return vec4f(mx_cell(p, dim, -1)); }
+` : ''}${uses(GraphOp.Noise, 5, 6) ? `        case 5, 6: { return vec4f(mx_worley(p, dim, w, ${a(6)}.x, i32(${a(7)}.x)), 0.0); }
+` : ''}        default: { return vec4f(0.0); }
       }
     }`)}
 ${kase(GraphOp.Image, `    case ${GraphOp.Image}: {
@@ -435,11 +470,14 @@ ${kase(GraphOp.Image, `    case ${GraphOp.Image}: {
 ${kase(GraphOp.Geometry, `    case ${GraphOp.Geometry}: {
       let s = ${a(0)}.x;
       switch sub {
-        case 0: { return vec4f(select(ctx.uv, ctx.uv1, s > 0.5), 0.0, 0.0); }
-        case 1: { return vec4f(select((mx_w2l(ctx.instance) * vec4f(ctx.position, 1.0)).xyz, ctx.position, s > 0.5), 0.0); }
-        case 2: { return vec4f(select(normalize((transpose(mx_l2w(ctx.instance)) * vec4f(ctx.normal, 0.0)).xyz), ctx.normal, s > 0.5), 0.0); }
-        case 3: { return vec4f(select(normalize((mx_w2l(ctx.instance) * vec4f(ctx.tangent, 0.0)).xyz), ctx.tangent, s > 0.5), 0.0); }
-        default: { return vec4f(select(normalize((mx_w2l(ctx.instance) * vec4f(ctx.bitangent, 0.0)).xyz), ctx.bitangent, s > 0.5), 0.0); }
+${cases(GraphOp.Geometry, [
+            'vec4f(select(ctx.uv, ctx.uv1, s > 0.5), 0.0, 0.0)',
+            'vec4f(select((mx_w2l(ctx.instance) * vec4f(ctx.position, 1.0)).xyz, ctx.position, s > 0.5), 0.0)',
+            'vec4f(select(normalize((transpose(mx_l2w(ctx.instance)) * vec4f(ctx.normal, 0.0)).xyz), ctx.normal, s > 0.5), 0.0)',
+            'vec4f(select(normalize((mx_w2l(ctx.instance) * vec4f(ctx.tangent, 0.0)).xyz), ctx.tangent, s > 0.5), 0.0)',
+            'vec4f(select(normalize((mx_w2l(ctx.instance) * vec4f(ctx.bitangent, 0.0)).xyz), ctx.bitangent, s > 0.5), 0.0)'
+        ])}
+        default: { return vec4f(0.0); }
       }
     }`)}
 ${kase(GraphOp.Transform, `    case ${GraphOp.Transform}: {
@@ -466,18 +504,18 @@ ${store}
 fn mx_run${s}(program: i32, count: i32, base: i32, ${sharedOpacity && !s ? 'initialContext: MXContext, opacityStart: i32' : 'ctx: MXContext'}, result: ptr<function, MXResult>) {
 ${sharedOpacity && !s ? `  var ctx = initialContext;` : ''}
   var regs: array<vec4f, ${R}>;${geometryRegisters ? `
-  regs[${GRAPH_INTERPRETER_REGISTERS}]=vec4f(ctx.uv,0.0,0.0);
-  regs[${GRAPH_INTERPRETER_REGISTERS + 1}]=mx_geometry(1,ctx);
-  regs[${GRAPH_INTERPRETER_REGISTERS + 2}]=vec4f(ctx.normal,0.0);
-  regs[${GRAPH_INTERPRETER_REGISTERS + 3}]=vec4f(ctx.tangent,0.0);
-  regs[${GRAPH_INTERPRETER_REGISTERS + 4}]=vec4f(ctx.bitangent,0.0);` : ''}
+  regs[${registers}]=vec4f(ctx.uv,0.0,0.0);
+  regs[${registers + 1}]=mx_geometry(1,ctx);
+  regs[${registers + 2}]=vec4f(ctx.normal,0.0);
+  regs[${registers + 3}]=vec4f(ctx.tangent,0.0);
+  regs[${registers + 4}]=vec4f(ctx.bitangent,0.0);` : ''}
   for(var pc = 0; pc < count; pc++) {
-${sharedOpacity && !s ? `    if(pc == opacityStart) { ctx.normal = vec3f(0.0,0.0,1.0); ctx.tangent = vec3f(1.0,0.0,0.0); ctx.bitangent = vec3f(0.0,1.0,0.0);${geometryRegisters ? ` regs[${GRAPH_INTERPRETER_REGISTERS + 2}]=vec4f(ctx.normal,0.0); regs[${GRAPH_INTERPRETER_REGISTERS + 3}]=vec4f(ctx.tangent,0.0); regs[${GRAPH_INTERPRETER_REGISTERS + 4}]=vec4f(ctx.bitangent,0.0);` : ''} }` : ''}
+${sharedOpacity && !s ? `    if(pc == opacityStart) { ctx.normal = vec3f(0.0,0.0,1.0); ctx.tangent = vec3f(1.0,0.0,0.0); ctx.bitangent = vec3f(0.0,1.0,0.0);${geometryRegisters ? ` regs[${registers + 2}]=vec4f(ctx.normal,0.0); regs[${registers + 3}]=vec4f(ctx.tangent,0.0); regs[${registers + 4}]=vec4f(ctx.bitangent,0.0);` : ''} }` : ''}
     let rec = program + pc;
     let row = vec4i(mx_codes(rec));
     let bits = row.x;
-    let header = vec4i(bits & ${(1<<OP_BITS)-1}, (bits >> ${OP_BITS}u) & ${(1<<SUB_BITS)-1}, (bits >> ${DEST_SHIFT}u) & ${GRAPH_INTERPRETER_REGISTERS-1}, bits >> ${TYPE_SHIFT}u);
-${operandLoop ? `    var args: array<vec4f, 12>;
+    let header = vec4i(bits & ${(1<<OP_BITS)-1}, (bits >> ${OP_BITS}u) & ${(1<<SUB_BITS)-1}, (bits >> ${DEST_SHIFT}u) & ${registers-1}, bits >> ${typeShift(!!options.extended)}u);
+${decodePrefix ? `    var args: array<vec4f, ${GRAPH_INTERPRETER_OPERANDS}>;
     let counts = array<i32,${operandCounts.length}>(${operandCounts.join(",")});
     for(var k=0;k<counts[clamp(header.x,0,${operandCounts.length-1})];k++){ args[k]=mx_arg(rec,k,base,${geometryRegisters ? '' : 'ctx,'}&regs); }
     if(header.x == ${GraphOp.Store}) { mx_store${s}(header.y,args[0],result); continue; }
@@ -486,11 +524,11 @@ ${operandLoop ? `    var args: array<vec4f, 12>;
     if(header.x == ${GraphOp.Store}) { mx_store${s}(header.y, x0, result); continue; }
     let x1 = mx_operand(codes.y, base, ctx, &regs); let x2 = mx_operand(codes.z, base, ctx, &regs); let x3 = mx_operand(codes.w, base, ctx, &regs);
 `}    let w = header.w & 15; let tid = header.w >> 4u;
-    var v = mx_exec${s}(rec, header.x, header.y, w, tid == 3 || tid == 4, ${operandLoop ? "&args, ctx" : "x0, x1, x2, x3, base, ctx, &regs"});
+    var v = mx_exec${s}(rec, header.x, header.y, w, tid == 3 || tid == 4, ${decodePrefix ? "&args, ctx" : "x0, x1, x2, x3, base, ctx, &regs"});
     if(header.x == ${GraphOp.Copy} && header.y == 0) {
       if(tid == 2) { v = vec4f(select(0.0, 1.0, v.x != 0.0)); } else if(tid == 1) { v = vec4f(trunc(v.x)); }
     }
-    regs[clamp(header.z, 0, ${GRAPH_INTERPRETER_REGISTERS - 1})] = mx_canon(v, w);
+    regs[clamp(header.z, 0, ${registers - 1})] = mx_canon(v, w);
   }
 }
 `;
@@ -539,5 +577,5 @@ fn mx_operand(code: i32, base: i32, ${geometryRegisters ? '' : 'ctx: MXContext, 
 fn mx_arg(rec: i32, k: i32, base: i32, ${geometryRegisters ? '' : 'ctx: MXContext, '}regs: ptr<function, array<vec4f, ${R}>>) -> vec4f {
   return mx_operand(mx_code(rec, k), base, ${geometryRegisters ? '' : 'ctx, '}regs);
 }
-` + runner('', fields, families) + Object.entries(runners).map(([name, r]) => runner(`_${name}`, r.fields, r.families)).join('');
+` + runner('', fields, families, options.operations) + Object.entries(runners).map(([name, r]) => runner(`_${name}`, r.fields, r.families, r.operations, operandLoop || r.operandLoop)).join('');
 }

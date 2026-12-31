@@ -1,14 +1,15 @@
+import {extendedProgram} from './fixed.js';
 import {deferGraph, deferredModule, deferredResult, deferredTrace, requestFunction, supportsDeferredResults} from './deferred.js';
 import {LANES} from './bytecode.js';
 import type {MaterialShaderHooks} from '../wgsl/materialShaderHooks.js';
 // MaterialX 1.39.4 operator semantics: https://github.com/AcademySoftwareFoundation/MaterialX/tree/v1.39.4/libraries/stdlib
 // See THIRD_PARTY_NOTICES.md and LICENSES/MaterialX-*.txt.
-import {noiseShader} from './noiseShader.js';
+import {noiseShader, type PerlinMode} from './noiseShader.js';
 import { INSTANCE_VEC4_STRIDE } from '../bvhAccel.js';
 import { terminalTypes, width } from './nodes.js';
 import {generateGraphIR} from './generate.js';
 import {GraphSource, graphGeometry, graphCategories, graphTerminals, type GraphIR} from './ir.js';
-import {graphInterpreterHelpers, graphInterpreterShader, graphTerminalMask, type GraphInterpreterRunner, GraphOp} from './interpreter.js';
+import {graphEntryOperations, type GraphProgram, graphInterpreterHelpers, graphInterpreterShader, graphTerminalMask, type GraphInterpreterRunner, GraphOp} from './interpreter.js';
 function terminalNames(graph: GraphIR) {
     const names: string[]=[];
     for(let i=0;i<graph.terminal.length;i+=3) names.push(graphTerminals[graph.terminal[i]]);
@@ -22,14 +23,16 @@ function hasCategory(graph: GraphIR, names: string[]) {
 const fields: Record<string, string> = { baseDiffuseRoughness: 'diffuseRoughness', opacity:'alpha' };
 /** Interpreted structures in a variant: only their terminal union shapes the source. */
 export interface GraphInterpreterOptions { terminals: readonly string[]; /** Inert literal that changes the source; measurement only. */ salt?: number; /** Opcode families the programs use. Default all. */ families?: ReadonlySet<GraphOp>;
+    /** Closed set of programs. Omit for editable variants that accept new operations. */
+    fixedPrograms?: readonly (GraphProgram | undefined)[];
     /** Opcode families of the interpreted emission programs. Absent: light sampling never runs the interpreter. */ emission?: ReadonlySet<GraphOp>;
     /** Opcode families of the interpreted opacity programs. Absent: shadow rays never run the interpreter. */ opacity?: ReadonlySet<GraphOp>;
     /** Only whole parameters and registers are read. Default false. */ directOperands?: boolean;
-    /** Share a decoder loop in D3D12 browser kernels. Default false preserves other hosts. */ operandLoop?: boolean;
+    /** Decode operands in a loop. Defaults to false except for fixed deferred shadow programs. */ operandLoop?: boolean;
     /** Universal browser result slots. Default false retains named fields. */ indexedResults?: boolean;
     /** Seed browser-only geometry registers before interpreting. Default false. */ geometryRegisters?: boolean;
     /** Share cellular hash channels in D3D12 universal kernels. Default false. */ vectorCells?: boolean;
-    /** Flatten Perlin corners in D3D12 universal kernels. Default false. */ flatPerlin?: boolean }
+    /** Flatten Perlin corners. Defaults to false except in fixed deferred tracing kernels. */ flatPerlin?: boolean }
 /** Pure shared graph fragments; templates own signatures, call sites and layout.
  * Specialized structures get IDs 1..N; with `interpreter`, negative IDs address a
  * program header record in `materialsBuffer` (see `graphInterpreterShader`).
@@ -55,8 +58,8 @@ export function materialGraphShaderIR(structures: GraphIR[], frames = true, inte
     if (used.some(field => emission.includes(field))) for (const field of emission) if (!used.includes(field)) used.push(field);
     // Only an interpreter is worth sharing: a fully specialized variant inlines only its
     // emissive structures twice, and evaluating them ahead of NEE costs GPU time.
-    const sharedSite = shared && litEmission && !!interpreter && emission.some(field => used.includes(field));
-    const sharedOpacity = sharedSite && !!interpreter?.operandLoop && !!interpreter.opacity && used.includes('opacity');
+    const shareInterpreter = shared && litEmission && !!interpreter && emission.some(field => used.includes(field));
+    const sharedOpacity = shareInterpreter && !!interpreter?.operandLoop && !!interpreter.opacity && used.includes('opacity');
     const members = used.map(name => {const type=terminalTypes[name];return `  ${name}: ${width(type) === 1 ? 'f32' : v(width(type))},`;}).join('\n');
     let declarations = indexedResults ? `struct MXResult { values:array<vec4f,${graphTerminals.length}>, };\n` : `struct MXResult {\n${members}\n};\n`;
     const record = declarations;
@@ -67,25 +70,37 @@ export function materialGraphShaderIR(structures: GraphIR[], frames = true, inte
   if(color) { texel = vec4f(decodeMapColor(index,texel.rgb),texel.a); } return texel;
 }
 `;
-    const graphMath = graphMathShaderIR(structures.concat(world), !!interpreter && !interpreter.families, interpreter?.families && graphInterpreterHelpers(interpreter.families), interpreter?.vectorCells, interpreter?.flatPerlin);
-    declarations += graphMath;
     let surfaceRunner = '';
-    const canPack = split && sharedSite && frames && !sharedOpacity && !indexedResults &&
+    const canPack = split && shareInterpreter && frames && !sharedOpacity && !indexedResults &&
         !!interpreter?.emission && !!interpreter.families && !interpreter.families.has(GraphOp.Image) &&
         supportsDeferredResults(used);
+    const deferred = structures.map(g => canPack && deferGraph(g));
+    const extended = !!interpreter?.fixedPrograms?.some(extendedProgram);
+    const useQueue = canPack && (extended || deferred.includes(true));
+    // Queued surfaces already run in a different kernel. Evaluate emission
+    // directly at the sampled triangle instead of selecting each light twice.
+    const sharedSite = shareInterpreter && !useQueue;
+    if (useQueue) declarations += deferredTrace;
+    const fixed = useQueue ? interpreter?.fixedPrograms : undefined;
+    // Keep the original lattice loop for specialized surface functions.
+    const perlin = interpreter?.flatPerlin ? 'flat' : 'nested';
+    const graphMath = (mode: PerlinMode) => graphMathShaderIR(
+        structures.concat(world), !!interpreter && !interpreter.families,
+        interpreter?.families && graphInterpreterHelpers(interpreter.families), interpreter?.vectorCells, mode
+    );
+    declarations += graphMath(fixed ? 'flat' : perlin);
     const deferredIds: number[] = [];
     let functions = '';
     structures.forEach((g, index) => {
         const id = index + 1;
         const source = generateGraphIR(g, `mx_eval_${id}`).source + '\n';
-        if (canPack && deferGraph(g)) {
-            if (!deferredIds.length) declarations += deferredTrace;
+        if (deferred[index]) {
             deferredIds.push(id);
             declarations += requestFunction(g, id);
             functions += source;
         } else declarations += source;
     });
-    if (deferredIds.length) declarations += `fn isDeferred(id:i32) -> bool { return ${deferredIds.map(i=>`id == ${i}`).join(' || ')}; }\n`;
+    if (useQueue) declarations += `fn isDeferred(id:i32) -> bool { return ${deferredIds.map(i=>`id == ${i}`).join(' || ') || 'false'}; }\n`;
     const evaluator = (i: number) => deferredIds.includes(i+1) ? `mx_request_${i+1}` : `mx_eval_${i+1}`;
     const transform = (i: number, instance: string) => deferredIds.includes(i+1)
         ? instance : `mx_w2l(${instance}), mx_l2w(${instance})`;
@@ -96,15 +111,22 @@ export function materialGraphShaderIR(structures: GraphIR[], frames = true, inte
     declarations += matrix(true) + matrix(false);
     if (interpreter) {
         const runners: Record<string, GraphInterpreterRunner> = {};
-        if (interpreter.emission && !sharedSite) runners.emission = {fields: emission.filter(field => used.includes(field)), families: interpreter.emission};
+        if (interpreter.emission && !shareInterpreter) runners.emission = {fields: emission.filter(field => used.includes(field)), families: interpreter.emission};
         if (interpreter.opacity && used.includes('opacity')) runners.opacity = {fields: used.filter(t => t === 'opacity' || t === 'shadowOpacity'), families: interpreter.opacity};
         const options = {
-            operandLoop: interpreter.operandLoop, sharedOpacity, indexedResults,
+            extended, operandLoop: interpreter.operandLoop, sharedOpacity, indexedResults,
             geometryRegisters: interpreter.geometryRegisters, directOperands: interpreter.directOperands
         };
-        if (deferredIds.length) {
-            surfaceRunner = graphInterpreterShader(used, interpreter.salt, interpreter.families, {}, options);
-            declarations += graphInterpreterShader(emission, interpreter.salt, interpreter.emission, runners, options);
+        if (useQueue) {
+            surfaceRunner = graphInterpreterShader(used, interpreter.salt, interpreter.families, {}, {...options, sharedOpacity: true});
+            // Shadow visibility inlines the decoder at every query. Keep the
+            // fast direct loads at the single shared emission site.
+            if (fixed && runners.opacity) {
+                runners.opacity.operations = graphEntryOperations(fixed, 'opacity');
+                runners.opacity.operandLoop = true;
+            }
+            const operations = fixed && graphEntryOperations(fixed, 'emission');
+            declarations += graphInterpreterShader(emission, interpreter.salt, interpreter.emission, runners, {...options, operations});
             declarations += deferredResult;
         } else declarations += graphInterpreterShader(used, interpreter.salt, interpreter.families, runners, options);
     }
@@ -145,7 +167,7 @@ export function materialGraphShaderIR(structures: GraphIR[], frames = true, inte
         const tangents = frames ? `normalize(${si}.geometryTangent), normalize(${si}.geometryBitangent)` : `${v(3)}(1.0,0.0,0.0), ${v(3)}(0.0,1.0,0.0)`;
         if (interpreter) {
             body += `    if(mx_id < 0) {\n      ${programHeader('mx_id')}\n      let mx_mask = ${mask};\n`;
-            if (pre || deferredIds.length) {
+            if (pre || useQueue) {
                 const source = pre ? 'mx_pre' : 'stored';
                 if (!pre) body += '      let stored = graphResult(mx_id, mx_base + 2);\n';
                 body += used.map(field => `      if((mx_mask & ${bit(field)}) != 0u) { ${resultWrite('mx_result', field, resultRead(source, field))} }\n`).join('');
@@ -181,7 +203,12 @@ export function materialGraphShaderIR(structures: GraphIR[], frames = true, inte
         const materialId='i32(materialsBuffer[materialIndex]._padding1)';
         const parameterBase='i32(materialsBuffer[materialIndex]._padding2)';
         let helper=`fn mx_opacity(materialIndex:i32,uv:vec2f,uv1:vec2f,position:vec3f,instanceIndex:i32,fallback:f32,shadow:bool) -> f32 {\n  var result:MXResult;\n${init}\n`;
-        if(interpreter?.opacity)helper+=`  if(${materialId} < 0) { ${programHeader(materialId)} let shadowCount = i32(materialsBuffer[mx_program].normalMapIndex);
+        if(interpreter?.opacity)helper+=`  if(${materialId} < 0) { ${programHeader(materialId)} ${useQueue ? `
+    if (!shadow) {
+      if (graphMiss || graphLast == 0u || ((${mask}) & ${bit('opacity')}) == 0u) { return clamp(fallback, 0.0, 1.0); }
+      return clamp(graphQ.paths[graphLast - 1u].extra.y, 0.0, 1.0);
+    }
+    ` : ''}let shadowCount = i32(materialsBuffer[mx_program].normalMapIndex);
     let separate = shadow && shadowCount > 0;
     let count = select(i32(mx_header.y), shadowCount, separate);
     if(count > 0) { mx_run_opacity((mx_program + 1) * ${LANES} + i32(mx_header.x) + select(0, i32(mx_header.y + mx_header.z), separate), count, ${parameterBase} + 2, MXContext(uv, uv1, position, instanceIndex, ${v(3)}(0.0,0.0,1.0), ${v(3)}(1.0,0.0,0.0), ${v(3)}(0.0,1.0,0.0)), &result); ${shadowOpacity ? `if(shadow && ((${mask}) & ${bit('shadowOpacity')}) != 0u) { return clamp(${resultRead('result','shadowOpacity')},0.0,1.0); }` : ''} } }\n`;
@@ -197,7 +224,15 @@ export function materialGraphShaderIR(structures: GraphIR[], frames = true, inte
         const init=used.map(field=>`  ${resultWrite('result',field,field==='emissionColor'?'mx_parameter(base,0).rgb':field==='emissionLuminance'?'mx_parameter(base,1).x':field==='coatColor'?'data.coatColor':field==='coatWeight'?'coatWeight':zero(field))}`).join('\n');
         declarations+=`fn mx_emission(materialIndex:i32,uv:vec2f,uv1:vec2f,position:vec3f,instanceIndex:i32,normal:vec3f,fallback:vec3f) -> vec3f {
   let data=materialsBuffer[materialIndex];
-  let id=i32(data._padding1); let base=i32(data._padding2);
+  let id=i32(data._padding1); let base=i32(data._padding2);${useQueue ? `
+  // Auxiliary volume draws use their own dimensions and no surface light sample.
+  if (id == 0 || samplingBounce != bounceIndex) { return fallback; }
+  // A queued surface result belongs to the hit, never to a sampled light.
+  if (isDeferred(id)) {
+    atomicAdd(&graphQ.lights,1u); atomicAdd(&graphQ.mismatch,1u);
+    graphSuspended = true;
+    return fallback;
+  }` : ''}
   var coatWeight=data.coatWeight;
   if(USE_COAT_WEIGHT_MAPS && data.coatWeightMapIndex>=0.0) { let index=i32(data.coatWeightMapIndex); coatWeight*=sampleMap(index,getMapUvSet(index,uv,uv1)).r; }
   var result:MXResult;
@@ -206,15 +241,15 @@ ${init}
         if(interpreter?.emission)declarations+=`  if(id < 0) {
     ${programHeader('id')}
     if(mx_header.z > 0.0) {
-      mx_run_emission((mx_program + 1) * ${LANES} + i32(mx_header.x) + i32(mx_header.y), i32(mx_header.z), base + 2, MXContext(uv, uv1, position, instanceIndex, normal, vec3f(1,0,0), vec3f(0,1,0)), &result);
+      ${useQueue ? 'mx_run' : 'mx_run_emission'}((mx_program + 1) * ${LANES} + i32(mx_header.x) + i32(mx_header.y), i32(mx_header.z), base + 2, MXContext(uv, uv1, position, instanceIndex, normal, vec3f(1,0,0), vec3f(0,1,0)), &result);
       var value=${resultRead('result','emissionColor')}*${resultRead('result','emissionLuminance')};
       if(data.matType==0.0) { value*=mix(vec3f(1),sqrt(max(${resultRead('result','coatColor')},vec3f(0))),clamp(${resultRead('result','coatWeight')},0.0,1.0)); }
       return value;
     }
   }
 `;
-        structures.forEach((g,i)=>{if(emission.some(field=>hasTerminal(g,field)))declarations+=`  if(id==${i+1}) {
-    result=${evaluator(i)}(base+2,uv,uv1,position,normal,vec3f(1,0,0),vec3f(0,1,0),${deferredIds.includes(i+1) ? 'instanceIndex' : 'mx_w2l(instanceIndex),mx_l2w(instanceIndex)'},result);
+        structures.forEach((g,i)=>{if(!deferred[i] && emission.some(field=>hasTerminal(g,field)))declarations+=`  if(id==${i+1}) {
+    result=${evaluator(i)}(base+2,uv,uv1,position,normal,vec3f(1,0,0),vec3f(0,1,0),${transform(i,'instanceIndex')},result);
     var value=${resultRead('result','emissionColor')}*${resultRead('result','emissionLuminance')};
     if(data.matType==0.0) { value*=mix(vec3f(1),sqrt(max(${resultRead('result','coatColor')},vec3f(0))),clamp(${resultRead('result','coatWeight')},0.0,1.0)); }
     return value;
@@ -227,7 +262,6 @@ ${init}
     ${programHeader('id')}
     var start = (mx_program + 1) * ${LANES}; var count = i32(mx_header.x)${sharedOpacity ? ' + i32(mx_header.y)' : ''};
     if(emission) { start += i32(mx_header.x) + i32(mx_header.y); count = i32(mx_header.z); }
-    ${deferredIds.length ? 'if (!emission) { return graphResult(id, base + 2); }' : ''}
     if(count > 0) { mx_run(start, count, base + 2, MXContext(uv, uv1, position, instanceIndex, normal, tangent, bitangent), ${sharedOpacity ? 'select(i32(mx_header.x), -1, emission), ' : ''}&result); *emits = emission; }
   }
 ` : '';
@@ -281,8 +315,8 @@ fn mx_vertex(query:bool,ma:ptr<function,OpenPbrResolvedMaterial>,si:ptr<function
       ${resultWrite('initial','coatWeight','coatWeight')} ${resultWrite('initial','coatColor','data.coatColor')}
     }
     var emits = false;
-${deferredIds.length ? '    graphLight = !surface; graphMiss = surface && !(*si).hit;\n' : ''}    let result = mx_evaluate(materialIndex, !surface, uv, uv1, position, instanceIndex, normal, tangent, bitangent, initial, &emits);
-${deferredIds.length ? '    graphLight = false; graphMiss = false;\n' : ''}    // The material load consumes the result in this iteration: no MXResult crosses
+    let result = mx_evaluate(materialIndex, !surface, uv, uv1, position, instanceIndex, normal, tangent, bitangent, initial, &emits);
+    // The material load consumes the result in this iteration: no MXResult crosses
     // the loop in memory.
     if(surface) { (*si).normal = getMaterialPrecomputed(ma, materialIndex, uv, uv1, instanceIndex, (*si).vertexColor, ${coatNormal ? 'si' : '*si'}, result); }
     else if(emits) {
@@ -313,8 +347,8 @@ fn mx_nee_random(candidate:u32) -> vec3f {
         ...(sharedOpacity ? {precomputedOpacity: structures.some(g => hasTerminal(g, 'opacity')) ?
             `select(mx_opacity(materialIndex,uv,uv1,mx_si.position,instanceIndex,matData.alpha,false), clamp(${resultRead('mx_pre','opacity')},0.0,1.0), i32(matData._padding1) < 0)` :
             `clamp(${resultRead('mx_pre','opacity')},0.0,1.0)`} : {})}};
-    if (deferredIds.length) hooks.deferred = deferredModule(parameter + matrix(true) + matrix(false) +
-        record + graphMath + surfaceRunner, functions, deferredIds, bit, LANES);
+    if (useQueue) hooks.deferred = deferredModule(parameter + matrix(true) + matrix(false) +
+        record + graphMath(extended && !deferredIds.length ? 'sharedHash' : perlin) + surfaceRunner, functions, deferredIds, bit, LANES);
     return hooks;
 }
 
@@ -333,7 +367,7 @@ function worldShader(world: GraphIR[]) {
     if (world.length === 1) source += 'fn mx_camera(d:vec3f) -> vec3f { return mx_world(d); }\n';
     return source;
 }
-export function graphMathShaderIR(structures:readonly GraphIR[], all = false, extra?: {noise: boolean; hsv: boolean; rotate3d: boolean}, vectorCells = false, flatPerlin = false) {
+export function graphMathShaderIR(structures:readonly GraphIR[], all = false, extra?: {noise: boolean; hsv: boolean; rotate3d: boolean}, vectorCells = false, perlin: PerlinMode = 'nested') {
     let declarations=`fn mx_rotate(p: vec2f, degrees: f32) -> vec2f { let a=degrees*0.017453292519943295; return vec2f(cos(a)*p.x-sin(a)*p.y,sin(a)*p.x+cos(a)*p.y); }
 fn mx_place2d(uv:vec2f,pivot:vec2f,scale:vec2f,angle:f32,offset:vec2f,order:f32) -> vec2f {
   if(order<0.5) { return mx_rotate((uv-pivot)/scale,angle)-offset+pivot; }
@@ -362,7 +396,7 @@ fn mx_rgbtohsv(value:vec3f) -> vec3f {
 }
 `;
     }
-    if(all || extra?.noise || structures.some(g=>hasCategory(g, ['noise2d','noise3d','fractal3d','cellnoise2d','cellnoise3d','worleynoise2d','worleynoise3d']))) declarations += noiseShader(vectorCells, flatPerlin);
+    if(all || extra?.noise || structures.some(g=>hasCategory(g, ['noise2d','noise3d','fractal3d','cellnoise2d','cellnoise3d','worleynoise2d','worleynoise3d']))) declarations += noiseShader(vectorCells, perlin);
     if(all || extra?.rotate3d || structures.some(g => hasCategory(g, ['rotate3d']))) {
         declarations += `fn mx_rotate3d(p:vec3f,degrees:f32,axis:vec3f) -> vec3f {
   let n=normalize(axis);let a=degrees*0.017453292519943295;let c=cos(a);let s=sin(a);

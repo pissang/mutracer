@@ -3,7 +3,8 @@ import {causticFogWgsl} from '../../src/renderer/wgsl/chunks/caustics.wgsl';
 import {packVolumes} from '../../src/renderer/volumeData';
 import {analyticHitsWgsl} from '../../src/renderer/wgsl/chunks/analyticHits.wgsl';
 import {createVolumeFlightWgsl, createVolumeMediumWgsl, createVolumePrimaryWgsl, volumeMotionWgsl} from '../../src/renderer/wgsl/chunks/volume.wgsl';
-import {checkVolumeNoiseValues, runVolumeShader} from './volumeNoise';
+import {checkVolumeNoiseValues} from './volumeNoise';
+import {runVec4Shader} from './runVec4Shader';
 
 // Pass the real packed matrix through to WGSL, including float32 rounding.
 function volumeTransform(z: number, end: number) {
@@ -146,8 +147,9 @@ ${createVolumePrimaryWgsl(4)}
     var path: Path; var si: SurfaceInteraction;
     path.beta = vec3f(1);
     path.ray = Ray(vec3f(0), vec3f(0,0,1), select(0.0, 8.0, id.x == 8u));
-    let winner = sampleVolumeEvent(&path, &si, id.x == 8u);
-    output[id.x] = vec4f(path.li.rg, f32(winner), select(0.0, 1.0, path.abort));
+    let hit = sampleVolumeEvent(&path, &si, id.x == 8u, true);
+    finishVolumeSegment(&path, &si, hit, false);
+    output[id.x] = vec4f(path.li.rg, f32(hit.index), select(0.0, 1.0, path.abort));
     return;
   }
   if (id.x == 5u) {
@@ -203,7 +205,7 @@ function boxCases(single: boolean) {
   const mode = single ? 'singleBox' : 'analytic';
   return prelude + createVolumeMediumWgsl(mode) + createVolumeFlightWgsl(mode) + /* wgsl */ `
 @compute @workgroup_size(1) fn main(@builtin(global_invocation_id) id: vec3u) {
-  let test = id.x / 2u;
+  let test = id.x / 3u;
   var v: VolumeRecord;
   v.worldToLocal = ${volumeTransform(2, 4)};
   v.params.x = select(log(2.0), 1e-12, test == 6u);
@@ -223,7 +225,7 @@ function boxCases(single: boolean) {
   var aux = RayTraceAuxiliary(vec3f(1.0), vec3f(0, 1, 0), true);
   ${single ? `let span = volumeBoxInterval(ray, maximum);
   volumeGuides(span, exp(-volumeBoxDepth(span)), &aux);` : 'volumeGuides(ray, maximum, &aux);'}
-  if (id.x % 2u == 0u) {
+  if (id.x % 3u == 0u) {
     output[id.x] = vec4f(aux.albedo.r, aux.normal.y, f32(aux.isBlank), volumeTransmittance(ray, maximum));
     return;
   }
@@ -233,14 +235,21 @@ function boxCases(single: boolean) {
   si.mediumType = i32(test == 5u);
   let resample = test == 8u;
   if (resample) { path.ray.tMin = 3.5; }
-  let winner = sampleVolumeEvent(&path, &si, resample${single ? ', !resample, span' : ''});
-  output[id.x] = vec4f(f32(winner), f32(draws), path.ray.o.z - ray.o.z, aux.albedo.b);
+  let hit = sampleVolumeEvent(&path, &si, resample, true${single ? ', !resample, span' : ''});
+  finishVolumeSegment(&path, &si, hit, false);
+  // Compare the world position and flight distance independently. Subtracting
+  // the large origin again can lose the low bits of a thin slab's distance.
+  if (id.x % 3u == 1u) {
+    output[id.x] = vec4f(f32(hit.index), f32(draws), hit.distance, aux.albedo.b);
+  } else {
+    output[id.x] = vec4f(path.ray.o, si.position.z);
+  }
 }`;
 }
 
 async function checkSingleBox() {
-  const reference = await runVolumeShader(18, boxCases(false));
-  const fast = await runVolumeShader(18, boxCases(true));
+  const reference = await runVec4Shader(27, boxCases(false));
+  const fast = await runVec4Shader(27, boxCases(true));
   const check = (index: number, expected: number) => {
     if (!Number.isFinite(fast[index]) || Math.abs(fast[index] - expected) > 1e-5) {
       throw Error(`box result ${index}: expected ${expected}, got ${fast[index]}`);
@@ -250,20 +259,20 @@ async function checkSingleBox() {
   // Parallel face, outside, clipped, short, suppressed, inside material,
   // positive density rounding Tr to one, translated thin slab, alpha skip.
   [.25, 1, 1, Math.SQRT1_2, .25, .25, 1, Math.exp(-1), .25].forEach((tr, i) => {
-    check(i * 8, tr + (1 - tr) * .25);
-    check(i * 8 + 1, tr);
-    check(i * 8 + 2, +(i === 1 || i === 2));
-    check(i * 8 + 3, tr);
+    check(i * 12, tr + (1 - tr) * .25);
+    check(i * 12 + 1, tr);
+    check(i * 12 + 2, +(i === 1 || i === 2));
+    check(i * 12 + 3, tr);
   });
-  [3, 0, 0, 3, 0, 0, 3, 3, 31].forEach((draws, i) => check(i * 8 + 5, draws));
-  check(4, 0); check(6, 3); check(8 * 8 + 4, -1);
+  [3, 0, 0, 3, 0, 0, 3, 3, 31].forEach((draws, i) => check(i * 12 + 5, draws));
+  check(4, 0); check(6, 3); check(10, 3); check(11, 3); check(8 * 12 + 4, -1);
 }
 
 export async function checkVolumeTransport() {
   await checkSingleBox();
   await checkVolumeGuideReplay();
   const {maxError} = await checkVolumeNoiseValues();
-  const values = await runVolumeShader(12, wgsl);
+  const values = await runVec4Shader(12, wgsl);
   const expected = [3 + Math.LN2 / 100, 0, 0, 0, 10, 1, 0, 0,
     .5, 0, .375, .125, .875 / 3, 0, .875 * 2 / 3, .125, .75, 0, .25, 0, 1, -1, 0, 2,
     Math.exp(-1), Math.exp(-1), Math.exp(-.25), Math.exp(-.5), 1, 0, 0, 1, 0, 1, 0, 1, 1/16, .5, .125, 1,

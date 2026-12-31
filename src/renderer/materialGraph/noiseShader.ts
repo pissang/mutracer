@@ -2,7 +2,10 @@
 // https://github.com/AcademySoftwareFoundation/MaterialX/blob/v1.39.4/libraries/stdlib/genglsl/lib/mx_noise.glsl
 // Copyright (c) 2009-2010 Sony Pictures Imageworks Inc., et al. (OSL BSD-3-Clause).
 // See LICENSES/MaterialX-OSL-BSD-3-Clause.txt and THIRD_PARTY_NOTICES.md.
-export function noiseShader(vectorCells = false, flatPerlin = false) {
+export type PerlinMode = 'nested' | 'flat' | 'sharedHash';
+export function noiseShader(vectorCells = false, perlin: PerlinMode = 'nested') {
+    const shared = perlin === 'sharedHash';
+    const flatPerlin = perlin === 'flat';
     // The three cellular channels share dimension control flow; each lane
     // retains the scalar hash's u32 mixing and float conversion.
     const cellular = vectorCells ? 'mx_cell3(q,dim)' : 'vec3f(mx_cell(q,dim,0),mx_cell(q,dim,1),mx_cell(q,dim,2))';
@@ -46,18 +49,23 @@ fn mx_grad(hash:u32,p:vec3f,dim:i32) -> f32 {
   if(dim==2){v=2.0*mx_pick(p.x,p.y,h<4u);}
   return mx_pick(u,-u,(h&1u)!=0u)+mx_pick(v,-v,(h&2u)!=0u);
 }
-fn mx_perlin(p:vec3f,dim:i32,channel:i32) -> f32 {
+fn mx_perlin(p:vec3f,dim:i32,${shared ? 'more:bool' : 'channel:i32'}) -> ${shared ? 'vec3f' : 'f32'} {
   let base:vec3i=vec3i(floor(p));let f:vec3f=p-floor(p);
   let t:vec3f=f*f*f*(f*(f*6.0-15.0)+10.0);
-  var result:f32=0.0;
+  var result:${shared ? 'vec3f=vec3f(0.0)' : 'f32=0.0'};
   ${flatPerlin ? 'for(var corner=0;corner<select(8,4,dim==2);corner++){let x=corner&1;let y=(corner>>1)&1;let z=corner>>2;' : `for(var z:i32=0;z<2;z++){
     if(dim==2 && z==1){break;}
     for(var y:i32=0;y<2;y++){for(var x:i32=0;x<2;x++){`}
       let off:vec3i=vec3i(x,y,z);var h:u32=mx_hash(base+off,dim,0);
-      if(channel>=0){h=(h>>u32(channel*8))&255u;}
+      ${shared ? '' : 'if(channel>=0){h=(h>>u32(channel*8))&255u;}'}
       var weight:f32=mx_pick(1.0-t.x,t.x,x==1)*mx_pick(1.0-t.y,t.y,y==1);
       if(dim==3){weight*=mx_pick(1.0-t.z,t.z,z==1);}
-      result+=mx_grad(h,f-vec3f(off),dim)*weight;
+      ${shared ? `let q=f-vec3f(off);
+      result.x+=mx_grad(h,q,dim)*weight;
+      if(more){
+        result.y+=mx_grad(h>>8u,q,dim)*weight;
+        result.z+=mx_grad(h>>16u,q,dim)*weight;
+      }` : 'result+=mx_grad(h,f-vec3f(off),dim)*weight;'}
 ${flatPerlin ? '  }' : '    }}\n  }'}
   return result*mx_pick(0.9820,0.6616,dim==2);
 }
@@ -66,11 +74,19 @@ ${flatPerlin ? '  }' : '    }}\n  }'}
 fn mx_noise_channels(p:vec3f,s:vec3f,dim:i32,n:i32,fractal:bool) -> vec4f {
   var result:vec4f=vec4f(0.0);
 
-  for(var c:i32=0;c<n;c++){
+${shared ? `  // The first three channels use successive bytes of the same lattice hash.
+  // Only fractal pairs and fourth channels need a second point.
+  let pair=n==2 && fractal;
+  let last=select(1,2,n==4 || pair);
+  for(var passIndex=0;passIndex<last;passIndex++){
+    let v=mx_perlin(select(p,s,passIndex==1),dim,passIndex==0 && n>1 && !pair);
+    if(passIndex==0){result=vec4f(v.xy,select(0.,v.z,n>=3),0.);}
+    else{result[n-1]=v.x;}
+  }` : `  for(var c:i32=0;c<n;c++){
     var q:vec3f=p;var channel:i32=-1;
     if(n!=1 && !(n==2 && fractal)){if(c<3){channel=c;}else{q=s;}}else if(c==1){q=s;}
     result[c]=mx_perlin(q,dim,channel);
-  }
+  }`}
   if(n==1){return vec4f(result.x);}
   return result;
 }
