@@ -58,8 +58,8 @@ export function materialGraphShaderIR(structures: GraphIR[], frames = true, inte
     if (used.some(field => emission.includes(field))) for (const field of emission) if (!used.includes(field)) used.push(field);
     // Only an interpreter is worth sharing: a fully specialized variant inlines only its
     // emissive structures twice, and evaluating them ahead of NEE costs GPU time.
-    const sharedSite = shared && litEmission && !!interpreter && emission.some(field => used.includes(field));
-    const sharedOpacity = sharedSite && !!interpreter?.operandLoop && !!interpreter.opacity && used.includes('opacity');
+    const shareInterpreter = shared && litEmission && !!interpreter && emission.some(field => used.includes(field));
+    const sharedOpacity = shareInterpreter && !!interpreter?.operandLoop && !!interpreter.opacity && used.includes('opacity');
     const members = used.map(name => {const type=terminalTypes[name];return `  ${name}: ${width(type) === 1 ? 'f32' : v(width(type))},`;}).join('\n');
     let declarations = indexedResults ? `struct MXResult { values:array<vec4f,${graphTerminals.length}>, };\n` : `struct MXResult {\n${members}\n};\n`;
     const record = declarations;
@@ -71,12 +71,15 @@ export function materialGraphShaderIR(structures: GraphIR[], frames = true, inte
 }
 `;
     let surfaceRunner = '';
-    const canPack = split && sharedSite && frames && !sharedOpacity && !indexedResults &&
+    const canPack = split && shareInterpreter && frames && !sharedOpacity && !indexedResults &&
         !!interpreter?.emission && !!interpreter.families && !interpreter.families.has(GraphOp.Image) &&
         supportsDeferredResults(used);
     const deferred = structures.map(g => canPack && deferGraph(g));
     const extended = !!interpreter?.fixedPrograms?.some(extendedProgram);
     const useQueue = canPack && (extended || deferred.includes(true));
+    // Queued surfaces already run in a different kernel. Evaluate emission
+    // directly at the sampled triangle instead of selecting each light twice.
+    const sharedSite = shareInterpreter && !useQueue;
     if (useQueue) declarations += deferredTrace;
     const fixed = useQueue ? interpreter?.fixedPrograms : undefined;
     // Keep the original lattice loop for specialized surface functions.
@@ -108,7 +111,7 @@ export function materialGraphShaderIR(structures: GraphIR[], frames = true, inte
     declarations += matrix(true) + matrix(false);
     if (interpreter) {
         const runners: Record<string, GraphInterpreterRunner> = {};
-        if (interpreter.emission && !sharedSite) runners.emission = {fields: emission.filter(field => used.includes(field)), families: interpreter.emission};
+        if (interpreter.emission && !shareInterpreter) runners.emission = {fields: emission.filter(field => used.includes(field)), families: interpreter.emission};
         if (interpreter.opacity && used.includes('opacity')) runners.opacity = {fields: used.filter(t => t === 'opacity' || t === 'shadowOpacity'), families: interpreter.opacity};
         const options = {
             extended, operandLoop: interpreter.operandLoop, sharedOpacity, indexedResults,
@@ -221,7 +224,15 @@ export function materialGraphShaderIR(structures: GraphIR[], frames = true, inte
         const init=used.map(field=>`  ${resultWrite('result',field,field==='emissionColor'?'mx_parameter(base,0).rgb':field==='emissionLuminance'?'mx_parameter(base,1).x':field==='coatColor'?'data.coatColor':field==='coatWeight'?'coatWeight':zero(field))}`).join('\n');
         declarations+=`fn mx_emission(materialIndex:i32,uv:vec2f,uv1:vec2f,position:vec3f,instanceIndex:i32,normal:vec3f,fallback:vec3f) -> vec3f {
   let data=materialsBuffer[materialIndex];
-  let id=i32(data._padding1); let base=i32(data._padding2);
+  let id=i32(data._padding1); let base=i32(data._padding2);${useQueue ? `
+  // Auxiliary volume draws use their own dimensions and no surface light sample.
+  if (id == 0 || samplingBounce != bounceIndex) { return fallback; }
+  // A queued surface result belongs to the hit, never to a sampled light.
+  if (isDeferred(id)) {
+    atomicAdd(&graphQ.lights,1u); atomicAdd(&graphQ.mismatch,1u);
+    graphSuspended = true;
+    return fallback;
+  }` : ''}
   var coatWeight=data.coatWeight;
   if(USE_COAT_WEIGHT_MAPS && data.coatWeightMapIndex>=0.0) { let index=i32(data.coatWeightMapIndex); coatWeight*=sampleMap(index,getMapUvSet(index,uv,uv1)).r; }
   var result:MXResult;
@@ -230,15 +241,15 @@ ${init}
         if(interpreter?.emission)declarations+=`  if(id < 0) {
     ${programHeader('id')}
     if(mx_header.z > 0.0) {
-      mx_run_emission((mx_program + 1) * ${LANES} + i32(mx_header.x) + i32(mx_header.y), i32(mx_header.z), base + 2, MXContext(uv, uv1, position, instanceIndex, normal, vec3f(1,0,0), vec3f(0,1,0)), &result);
+      ${useQueue ? 'mx_run' : 'mx_run_emission'}((mx_program + 1) * ${LANES} + i32(mx_header.x) + i32(mx_header.y), i32(mx_header.z), base + 2, MXContext(uv, uv1, position, instanceIndex, normal, vec3f(1,0,0), vec3f(0,1,0)), &result);
       var value=${resultRead('result','emissionColor')}*${resultRead('result','emissionLuminance')};
       if(data.matType==0.0) { value*=mix(vec3f(1),sqrt(max(${resultRead('result','coatColor')},vec3f(0))),clamp(${resultRead('result','coatWeight')},0.0,1.0)); }
       return value;
     }
   }
 `;
-        structures.forEach((g,i)=>{if(emission.some(field=>hasTerminal(g,field)))declarations+=`  if(id==${i+1}) {
-    result=${evaluator(i)}(base+2,uv,uv1,position,normal,vec3f(1,0,0),vec3f(0,1,0),${deferredIds.includes(i+1) ? 'instanceIndex' : 'mx_w2l(instanceIndex),mx_l2w(instanceIndex)'},result);
+        structures.forEach((g,i)=>{if(!deferred[i] && emission.some(field=>hasTerminal(g,field)))declarations+=`  if(id==${i+1}) {
+    result=${evaluator(i)}(base+2,uv,uv1,position,normal,vec3f(1,0,0),vec3f(0,1,0),${transform(i,'instanceIndex')},result);
     var value=${resultRead('result','emissionColor')}*${resultRead('result','emissionLuminance')};
     if(data.matType==0.0) { value*=mix(vec3f(1),sqrt(max(${resultRead('result','coatColor')},vec3f(0))),clamp(${resultRead('result','coatWeight')},0.0,1.0)); }
     return value;
@@ -251,7 +262,6 @@ ${init}
     ${programHeader('id')}
     var start = (mx_program + 1) * ${LANES}; var count = i32(mx_header.x)${sharedOpacity ? ' + i32(mx_header.y)' : ''};
     if(emission) { start += i32(mx_header.x) + i32(mx_header.y); count = i32(mx_header.z); }
-    ${useQueue ? 'if (!emission) { return graphResult(id, base + 2); }' : ''}
     if(count > 0) { mx_run(start, count, base + 2, MXContext(uv, uv1, position, instanceIndex, normal, tangent, bitangent), ${sharedOpacity ? 'select(i32(mx_header.x), -1, emission), ' : ''}&result); *emits = emission; }
   }
 ` : '';
@@ -305,8 +315,8 @@ fn mx_vertex(query:bool,ma:ptr<function,OpenPbrResolvedMaterial>,si:ptr<function
       ${resultWrite('initial','coatWeight','coatWeight')} ${resultWrite('initial','coatColor','data.coatColor')}
     }
     var emits = false;
-${useQueue ? '    graphLight = !surface; graphMiss = surface && !(*si).hit;\n' : ''}    let result = mx_evaluate(materialIndex, !surface, uv, uv1, position, instanceIndex, normal, tangent, bitangent, initial, &emits);
-${useQueue ? '    graphLight = false; graphMiss = false;\n' : ''}    // The material load consumes the result in this iteration: no MXResult crosses
+    let result = mx_evaluate(materialIndex, !surface, uv, uv1, position, instanceIndex, normal, tangent, bitangent, initial, &emits);
+    // The material load consumes the result in this iteration: no MXResult crosses
     // the loop in memory.
     if(surface) { (*si).normal = getMaterialPrecomputed(ma, materialIndex, uv, uv1, instanceIndex, (*si).vertexColor, ${coatNormal ? 'si' : '*si'}, result); }
     else if(emits) {

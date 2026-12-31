@@ -285,13 +285,15 @@ fn volumeFlightSample(i: i32, redraw: bool) -> f32 {
 ${lighting ? volumeLightingWgsl(single) : ''}
 // Sample to geometry. An emitter contributes exactly when the free flight
 // survives to its distance. A nearer light cannot end flight for farther ones.
-fn sampleVolumeEvent(path: ptr<function, Path>, si: ptr<function, SurfaceInteraction>, resample: bool${single ? ', first: bool, cameraSpan: vec2f' : ''}${lighting ? ', lighting: VolumeLighting' : ''}) -> i32 {
-  if ((*si).mediumType > 0 || (*si).volumeSuppressed) { return -1; }
+struct VolumeEvent { index: i32, distance: f32 }
+fn sampleVolumeEvent(path: ptr<function, Path>, si: ptr<function, SurfaceInteraction>, resample: bool, trace: bool${single ? ', first: bool, cameraSpan: vec2f' : ''}${lighting ? ', lighting: VolumeLighting' : ''}) -> VolumeEvent {
   let maximum = select(INF, (*si).rayT, (*si).hit);
+  let miss = VolumeEvent(-1, maximum);
+  if (!trace || (*si).mediumType > 0 || (*si).volumeSuppressed) { return miss; }
 ${single ? /* wgsl */ `  var interval = cameraSpan;
   // Alpha continuations can still be fromEye at depth zero with a new tMin.
   if (!first) { interval = volumeBoxInterval((*path).ray, maximum); }
-  if (interval.y <= interval.x) { return -1; }
+  if (interval.y <= interval.x) { return miss; }
   var u = volumeFlightSample(0, resample);${lighting ? `
   if (lighting.extra) { u = lighting.probability * sample1D(bounceDim(MEDIUM_DISTANCE)); }` : ''}
   let nearest = interval.x + (-log(1.0 - u)) / rtUniform.volumeRecords[0].params.x;
@@ -316,42 +318,41 @@ ${single ? /* wgsl */ `  var interval = cameraSpan;
     if (volumeModulated(volume)) { candidate = volumeDeltaDistance((*path).ray, volume, interval, u, 0xc910u + u32(i) * 256u); }` : 'let candidate = volumeDistance((*path).ray, volume, interval, -log(1.0 - u));'}
     if (candidate < interval.y && candidate < nearest) { nearest = candidate; winner = i; }
   }`}
-  if (winner >= 0) {
-    // A surviving segment is completed at the surface instead. Resolve
-    // hits here only when a collision interrupts the segment.
-    if (!(*path).fromEye) {
-      accumulateAnalyticHits(path, (*si).spectralChannel, nearest);
-      if ((*path).hitLight) { (*path).abort = true; return winner; }
-    }
-    (*path).ray.o += nearest * (*path).ray.d;
+  if (winner < 0) { return miss; }
+  return VolumeEvent(winner, nearest);
+}
+
+// A segment ends at its first collision or the surface. Test emitters once,
+// before moving the ray origin, with the same open lower bound in both cases.
+fn finishVolumeSegment(path: ptr<function, Path>, si: ptr<function, SurfaceInteraction>,
+    hit: VolumeEvent, resolveSurface: bool) {
+  let collision = hit.index >= 0;
+  if (select(resolveSurface, !(*path).fromEye, collision)) {
+    accumulateAnalyticHits(path, (*si).spectralChannel, hit.distance);
+    if (collision && (*path).hitLight) { (*path).abort = true; return; }
+  }
+  if (collision) {
+    (*path).ray.o += hit.distance * (*path).ray.d;
     (*si).position = (*path).ray.o;
     // A volume event has no originating surface.
     (*si).triangleIndex = -1; (*si).instanceIndex = -1;
   }
-  return winner;
 }
 `;
 }
 
 export function createVolumeWgsl(mode: VolumeMode = 'analytic', caustics = false, lighting = false) {
   return createVolumeMediumWgsl(mode) + createVolumeFlightWgsl(mode, lighting) + /* wgsl */ `
-fn shadeVolumeVertex(path: ptr<function, Path>, si: ptr<function, SurfaceInteraction>, winner: i32, depth: ptr<function, i32>) {
+fn beginVolumeScatter(path: ptr<function, Path>, si: ptr<function, SurfaceInteraction>, winner: i32) {
   let volume = rtUniform.volumeRecords[${mode === 'singleBox' ? '0' : 'winner'}];
   (*path).beta *= volume.colorAnisotropy.rgb;
   (*path).alpha = 1.0; (*path).volumeScattered = true;
   (*path).scatteringMediumEntered = true;
   if (max(max((*path).beta.x, (*path).beta.y), (*path).beta.z) <= 0.0) { (*path).abort = true; return; }
-  let originalAnisotropy = (*si).mediumAnisotropy;
   (*si).mediumAnisotropy = volume.colorAnisotropy.w;
-  var material: OpenPbrResolvedMaterial; var prepared: OpenPbrPreparedBsdf;
-  bounceIndex = u32(*depth);
-  // A collision ends any preceding surface caustic chain. Only PT
-  // samples this event, even after a diffuse receiver and smooth glass.
-${caustics ? '  causticAdvance(path, material, false, false);\n' : ''}  let scattered = sampleScattering(si, material, prepared, path, vec3f(0.0), false);
-  (*si).mediumAnisotropy = originalAnisotropy;
-  (*path).ray = makeRay((*path).ray.o, scattered.direction);
-  (*path).scatteringPdf = scattered.pdf; (*path).scatteringIsDelta = false;
-  (*path).fromEye = false; (*path).isNextRefraction = false;
+${caustics ? '  causticAdvance(path, OpenPbrResolvedMaterial(), false, false);\n' : ''}}
+
+fn finishVolumeScatter(path: ptr<function, Path>, depth: ptr<function, i32>) {
   *depth += 1;
   if (USE_RR && *depth >= RR_MAX) {
     let survival = min(1.0, max(max((*path).beta.x, (*path).beta.y), (*path).beta.z));
@@ -384,47 +385,23 @@ ${materialHooks.deferred ? '    graphMiss = !(*si).hit;\n' : ''}    ${materialCa
 }
 `; }
 
-// Only real collisions advance the path. A conditional lighting sample
-// contributes direct illumination but leaves the original segment intact.
-function volumeStepWgsl(single: boolean, lighting: boolean, maxPathEvents: number) {
-  return /* wgsl */ `
-fn advanceVolume(path: ptr<function, Path>, si: ptr<function, SurfaceInteraction>,
-    depth: ptr<function, i32>, exhausted: bool, resample: bool${single ? ', first: bool, cameraSpan: vec2f' : ''}${lighting ? ', condition: bool' : ''}) -> bool {
-${lighting ? `  let counter = hashedCounter;
-  let bounce = samplingBounce;
-  var light = VolumeLighting(1.0, false);
-  var count = 1u;
-  if (condition && !exhausted && (*si).mediumType == 0 && !(*si).volumeSuppressed) {
-    light = volumeLighting((*path).ray, select(INF, (*si).rayT, (*si).hit));
-    if ((*path).fromEye && light.probability > 0.0) { count = volumeLightSamples(light.probability); }
-  }
-  let weight = select(1.0, light.probability / f32(count), light.probability > 0.0);
-  // Give lighting-only draws dimensions beyond all real bounces. Process
-  // the original flight last so only it can carry state into the next bounce.
-  for (var n = count; n > 0u; n--) {
-    if (n > 1u) { samplingBounce = ${maxPathEvents}u + n; }
-    let draw = VolumeLighting(light.probability, n > 1u || light.extra);
-` : ''}    var flight = *path; var vertex = *si; var nextDepth = *depth;
-    let winner = sampleVolumeEvent(&flight, &vertex, resample${single ? ', first, cameraSpan' : ''}${lighting ? ', draw' : ''});
-    if (exhausted) { flight.abort = true; }
-    if (winner >= 0 && !flight.abort) {${lighting ? `
-      if (weight < 1.0) { flight.li = vec3f(0.0); }` : ''}
-      shadeVolumeVertex(&flight, &vertex, winner, &nextDepth);${lighting ? `
-      if (weight < 1.0) { flight.li = (*path).li + weight * flight.li; }` : ''}
-    }${lighting ? `
-    if (draw.extra) {
-      hashedCounter = counter; samplingBounce = bounce;
-      // The original segment will resolve any emitter hit itself.
-      if (!flight.hitLight) { (*path).li = flight.li; }
-      continue;
-    }` : ''}
-    if (winner < 0) { return false; }
-    *path = flight; *si = vertex; *depth = nextDepth;
-    return true;${lighting ? `
-  }
-  return false;` : ''}
-}
-`;
+// Extra draws estimate lighting only. Draw zero reaches the surface when
+// the last draw was also lighting-only, without sampling free flight again.
+function volumeDraws(maxPathEvents: number) {
+  return /* wgsl */ `    let counter = hashedCounter;
+    let bounce = samplingBounce;
+    var light = VolumeLighting(1.0, false);
+    var count = 1u;
+    let condition = (first && cameraLighting) ||
+      (previewLighting && event <= 1 && event == depth && !split && !path.volumeScattered);
+    if (trace && condition && !exhausted && si.mediumType == 0 && !si.volumeSuppressed) {
+      light = volumeLighting(path.ray, select(INF, si.rayT, si.hit));
+      if (path.fromEye && light.probability > 0.0) { count = volumeLightSamples(light.probability); }
+    }
+    let weight = select(1.0, light.probability / f32(count), light.probability > 0.0);
+    for (var n = select(0u, count, trace); ; n--) {
+      if (n > 1u) { samplingBounce = ${maxPathEvents}u + n; }
+      let draw = VolumeLighting(light.probability, n > 1u || (n > 0u && light.extra));`;
 }
 
 export function createVolumeIntegratorWgsl(
@@ -435,7 +412,7 @@ export function createVolumeIntegratorWgsl(
   // Baking RGB removes a loop around the entire path and its guide replay.
   // Keep the loop when SPECTRAL is an overridable pipeline constant.
   const channels = spectral === false ? '{\n    let channel = 0;' : 'for (var channel = 0; channel < count; channel++) {';
-  const checkpoint = !!materialHooks.deferred && mode === 'analytic' && lighting && !!materialHooks.graph?.precomputed;
+  const checkpoint = !!materialHooks.deferred && mode === 'analytic' && lighting;
   const packFlags = tail.pathFlags(false);
   const resume = continuation !== undefined && !tail.probing(continuation);
   const singleBox = mode === 'singleBox';
@@ -457,7 +434,7 @@ export function createVolumeIntegratorWgsl(
   const activate = /* wgsl */ `spFork(&path, &si);
     primarySi.spectralChannel = spChannel; primarySi.wavelength = spWavelength;
     back = vec4f(sampling_spectral_rgb_filter(back.rgb, spChannel), back.a);`;
-  return createVolumePrimaryWgsl(maxPathEvents, materialHooks) + volumeStepWgsl(singleBox, lighting, maxPathEvents) + /* wgsl */ `
+  return createVolumePrimaryWgsl(maxPathEvents, materialHooks) + /* wgsl */ `
 ${sharePrefix ? prefixCheckpoint('spVolume', bindings) : ''}fn integrateVolumePath(uv: vec2f, ray: Ray, initialSi: SurfaceInteraction, initialMa: OpenPbrResolvedMaterial, traceVolume: bool${spanParameter}, outAux: ptr<function, RayTraceAuxiliary>) -> vec4f {
   var si = initialSi; var ma = initialMa;${sharePrefix ? /* wgsl */ `
   if (spEnabled) { si.spectralChannel = select(spChannel, 0, spActive); si.wavelength = spWavelength; }` : ''}
@@ -504,7 +481,7 @@ ${sharePrefix ? /* wgsl */ `  let spSlot = spCall; spCall++;
     spResume = true; ${activate}
   }
 ` : ''}  for (var step = 0; step < ${(maxPathEvents + 1) * 2 + 2}; step++) {
-    ${materialHooks.graph?.precomputed !== undefined ? `let mxQuery = ${sharePrefix ? '!spResume && query' : 'query'};
+    let mxQuery = ${sharePrefix ? '!spResume && query' : 'query'};
 ${checkpoint ? `    if (mxQuery) {
       if (graphReady) {
         restoreSurface(&si);
@@ -525,11 +502,9 @@ ${checkpoint ? `    if (mxQuery) {
         }
       }
     }` : '    if (mxQuery) { intersectScene(path.ray, &si, depth, event != 0, path.isNextRefraction, false); }'}
-    // Surface and volume vertices sample NEE at the current depth.
-    mx_vertex(mxQuery, &ma, &si, u32(depth), true);
-    if (mxQuery) {${materialHooks.materialXNormals ? '\n      materialx_normal(&si);' : ''}` : `if (${sharePrefix ? '!spResume && query' : 'query'}) {
-      intersectScene(path.ray, &si, depth, event != 0, path.isNextRefraction, false);
-      ${materialCall('&ma', 'si', materialHooks)}`}
+${materialHooks.graph?.precomputed !== undefined ? `    mx_vertex(mxQuery, &ma, &si, u32(depth), true);
+    if (mxQuery) {${materialHooks.materialXNormals ? '\n      materialx_normal(&si);' : ''}` : `    if (mxQuery) {
+${checkpoint ? '      graphMiss = !si.hit;\n' : ''}      ${materialCall('&ma', 'si', materialHooks)}${checkpoint ? '\n      graphMiss = false;' : ''}`}
       if (event == 0 && si.hit && ma.materialType == STANDARD) {
         (*outAux).albedo = select(ma.baseColor, vec3f(1.0), ma.transmissionWeight > 0.5);
         (*outAux).normal = select(si.normal, -si.normal, dot(si.normal, si.position - cameraUniform.viewInv[3].xyz) > 0.0);
@@ -541,60 +516,80 @@ ${materialHooks.deferred ? `    if (graphSuspended) { return vec4f(0); }
 ` : ''}    query = true;
     ${sharePrefix ? 'if (!spResume) {\n      completionBounce = samplingBounce;' : 'let completionBounce = samplingBounce;'}
     samplingBounce = u32(depth);
-${sharePrefix ? '    }\n' : ''}    var collided = false;
-    if (${sharePrefix ? '!spResume && ' : ''}traceVolume && !skipVolume) {
-      let exhausted = event >= limit || (isOpaque && depth > bounceLimit);${lighting ? `
-      let condition = (first && cameraLighting) ||
-        (previewLighting && event <= 1 && event == depth && !split && !path.volumeScattered);` : ''}
-      collided = advanceVolume(&path, &si, &depth, exhausted, resample${singleBox ? ', first, cameraSpan' : ''}${lighting ? ', condition' : ''});
-    }
+${sharePrefix ? '    }\n' : ''}    let trace = ${sharePrefix ? '!spResume && ' : ''}traceVolume && !skipVolume;
     skipVolume = false;
-    if (collided) {
-      if (event == 0) { isOpaque = true; }
-      first = false; resample = false; event++;
-    } else {
-      if (${deterministicPrimaryAlpha ? 'true' : 'false'} && first && path.fromEye && si.hit && alphaCoverageMaterial(ma.materialType, true) && ma.alpha < 1.0) {
-        // Camera free flight was sampled before splitting coverage. Both
-        // branches share that prefix; the front branch must not resample it.
-        split = true; coverage = clamp(ma.alpha, 0.0, 1.0);
-        primarySi = si; primaryMa = ma;
-        si.albedoSampled = false;
-        path.ray = continueAlpha(path.ray, si);
-        first = false; resample = true;
-        continue;
-      }
-      if (event == 0) { isOpaque = ma.transmissionWeight < 0.001 && ma.subsurfaceWeight < 0.001 && ma.alpha > 0.99; }
-      first = false;
-      if (${hasShadowCatcher ? 'path.fromEye && si.hit && ma.materialType == SHADOW_CATCHER' : 'false'}) {
-        (*outAux).isShadowCatcher = true;
-        (*outAux).shadowCounts = sampleShadowCatcher(si, 0, &path);
-        path.li = vec3f(1.0); path.alpha = 1.0; path.abort = true;
-      } else {
-${sharePrefix ? /* wgsl */ `        if (spActive && event > 0 && ma.transmissionWeight > 0.001 && spDisperses(ma)) {
+    let exhausted = event >= limit || (isOpaque && depth > bounceLimit);
+${lighting ? volumeDraws(maxPathEvents) : '    loop {'}
+      let hit = sampleVolumeEvent(&path, &si, resample, ${lighting ? 'n > 0u' : 'trace'}${singleBox ? ', first, cameraSpan' : ''}${lighting ? ', draw' : ''});
+      let collision = hit.index >= 0;
+      let surface = !collision${lighting ? ' && !draw.extra' : ''};
+      if (surface) {
+${deterministicPrimaryAlpha ? `        if (first && path.fromEye && si.hit && alphaCoverageMaterial(ma.materialType, true) && ma.alpha < 1.0) {
+          // Both coverage branches share the camera free flight.
+          split = true; coverage = clamp(ma.alpha, 0.0, 1.0);
+          primarySi = si; primaryMa = ma;
+          si.albedoSampled = false;
+          path.ray = continueAlpha(path.ray, si);
+          first = false; resample = true;
+          break;
+        }
+` : ''}        if (event == 0) { isOpaque = ma.transmissionWeight < 0.001 && ma.subsurfaceWeight < 0.001 && ma.alpha > 0.99; }
+        first = false;
+${hasShadowCatcher ? `        if (path.fromEye && si.hit && ma.materialType == SHADOW_CATCHER) {
+          (*outAux).isShadowCatcher = true;
+          (*outAux).shadowCounts = sampleShadowCatcher(si, 0, &path);
+          path.li = vec3f(1.0); path.alpha = 1.0; path.abort = true;
+          event++; break;
+        }
+` : ''}${sharePrefix ? `        if (spActive && event > 0 && ma.transmissionWeight > 0.001 && spDisperses(ma)) {
           ${prefixSave('spVolume', bindings)}
           spForkCall = spSlot; ${activate}
         }
-` : ''}        if (event > 0) {
-          samplingBounce = completionBounce;
-          // Emitters behind the hit are left to the segment after an
-          // alpha-null traversal. Shading below advances the real depth.
+` : ''}        if (event > 0) { samplingBounce = completionBounce; }
+      }
+
+      var flight = path; var vertex = si; var nextDepth = depth;
+      finishVolumeSegment(&flight, &vertex, hit, surface && event > 0 && !(resample && path.fromEye));
+      if (collision && exhausted) { flight.abort = true; }
+      let scatter = collision && !flight.abort;
+      if (scatter) {
+${lighting ? '        if (weight < 1.0) { flight.li = vec3f(0.0); }\n' : ''}        beginVolumeScatter(&flight, &vertex, hit.index);
+      } else if (surface) {
+        if (event > 0) {
           var completionDepth = depth;
-          completeVertex(&path, &completionDepth, &si, &ma, resample);
+          completeVertex(&flight, &completionDepth, &vertex, &ma, resample);
         }
-        if (event >= limit) { path.abort = true; }
-        if (!path.abort) {
-          var ignored = false;
-          shadeVertex(uv, &path, &depth, &si, &ma, outAux, &ignored, isOpaque && depth > bounceLimit);
-          // An alpha-null traversal keeps the depth but draws a fresh hashed
-          // free-flight sample for the next segment.
+        if (event >= limit) { flight.abort = true; }
+      }
+
+      // Both event types share the same light selection, visibility and scattering site.
+      if ((collision || surface) && !flight.abort) {
+        var ignored = false;
+        shadeVertex(uv, &flight, &nextDepth, &vertex, &ma, outAux, &ignored, isOpaque && depth > bounceLimit, collision);
+        if (collision) {
+          vertex.mediumAnisotropy = si.mediumAnisotropy;
+          finishVolumeScatter(&flight, &nextDepth);
+        } else {
           resample = ignored;
-          if (!ignored) { depth++; }${diagnostics ? '' : /* wgsl */ `
-          // Only the guide pair survives RGB replay. Keep tracing split
-          // branches and wavelengths that share random state with later work.
-          if (!traceVolume && !SPECTRAL && ${deterministicPrimaryAlpha ? '!split && ' : ''}si.albedoSampled) { path.abort = true; }`}
+          if (!ignored) { nextDepth++; }${diagnostics ? '' : `
+          if (!traceVolume && !SPECTRAL && ${deterministicPrimaryAlpha ? '!split && ' : ''}vertex.albedoSampled) { flight.abort = true; }`}
         }
       }
+${lighting ? `      if (scatter && weight < 1.0) {
+        flight.li = path.li + weight * flight.li;
+      }
+      if (draw.extra) {
+        hashedCounter = counter; samplingBounce = bounce;
+        if (!flight.hitLight) { path.li = flight.li; }
+        continue;
+      }
+` : ''}      path = flight; si = vertex; depth = nextDepth;
+      if (collision) {
+        if (event == 0) { isOpaque = true; }
+        first = false; resample = false;
+      }
       event++;
+      break;
     }
 ${sharePrefix ? '    spResume = false;\n' : ''}${continuation ? tail.enqueue(continuation, tracking) + '\n' : ''}    if (path.abort) {
 ${radianceOutputs ? '      finalizeRadianceSplit(&path, outAux);\n' : ''}      let result = vec4f(path.li, path.alpha);

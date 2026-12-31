@@ -143,6 +143,7 @@ export default function rayTraceCompute(options: RayTraceShaderOptions, sceneInt
     compactVertices && sharedGraph && !!materialHooks.graph?.opacity && !enabled && !lightTracing && !photonMapping;
   const earlyScattering = queryPoints && (options.samplingPattern === 0 || options.samplingPattern === 1);
   const pendingQuery = pendingSceneQueryRef(earlyScattering);
+  const skipSurface = queryPoints ? 'resume' : hasVolumes ? 'collision' : '';
   // Each staged vertex must finish its camera and visibility queries within eight stages.
   if (queryPoints && 1 + Math.max(1, SHADOW_CATCHER_LIGHT_SAMPLES) > 8) {
     throw new Error('Unified editing queries: catcher light samples exceed the query stages');
@@ -157,7 +158,6 @@ export default function rayTraceCompute(options: RayTraceShaderOptions, sceneInt
   const transparentShadows = !!options.transparentShadows && hasTransmission && !queryPoints &&
     !enabled && !lightTracing && !photonMapping && !hasVolumes && compactVertices && spectral !== true;
   const guideArg = pairGuides ? ', outAux' : '';
-  const deterministicPrimaryAlpha = hasAlpha;
   const rasterWindow = !!(options.rasterWindow || options.cameraProjectionInverse);
   const hasShadowCatcher = sceneCapabilities === undefined || (sceneCapabilities & WGPU_SCENE_FEATURE_BITS.HAS_SHADOW_CATCHER) !== 0;
   // MNEE can refract a wavelength-dependent connection at an ordinary receiver,
@@ -338,10 +338,10 @@ ${backgroundShader(!!materialHooks.environment)}fn sampleSpectralSceneBackground
 
 // Split shading from hit completion so primary and secondary rays can share
 // one traversal/material-load call site in the common RGB integrator.
-fn shadeVertex(uv: vec2f, path: ptr<function, Path>, depth: ptr<function, i32>, si: ptr<function, SurfaceInteraction>, ma: ptr<function, OpenPbrResolvedMaterial>, outAux: ptr<function, RayTraceAuxiliary>, sampleIgnoredOut: ptr<function, bool>, exhausted: bool${queryPoints ? ', resume: bool' : ''}) {
-${opaqueGuides ? '  let guideView = -(*path).ray.d;\n' : ''}${queryPoints ? `  let matType = (*ma).materialType;
-  var shadeMaterial = false; if (!resume) {\n` : ''}  samplingBounce = u32(max(*depth, 0));
-${queryPoints ? '' : '  let matType = (*ma).materialType;'}
+fn shadeVertex(uv: vec2f, path: ptr<function, Path>, depth: ptr<function, i32>, si: ptr<function, SurfaceInteraction>, ma: ptr<function, OpenPbrResolvedMaterial>, outAux: ptr<function, RayTraceAuxiliary>, sampleIgnoredOut: ptr<function, bool>, exhausted: bool${skipSurface ? `, ${skipSurface}: bool` : ''}) {
+${opaqueGuides ? '  let guideView = -(*path).ray.d;\n' : ''}${skipSurface ? `  var shadeMaterial = false;
+  if (!${skipSurface}) {\n` : ''}  samplingBounce = u32(max(*depth, 0));
+  let matType = (*ma).materialType;
   // Alpha is stochastic coverage: accepted radiance keeps full weight. A null
   // traversal is decided first because it does not consume the bounce budget.
   let coverage = clamp((*ma).alpha, 0.0, 1.0);
@@ -447,13 +447,13 @@ ${queryPoints ? '' : '  let matType = (*ma).materialType;'}
       (*path).alpha = max(outputAlpha, (*path).alpha);
     }
     bounceIndex = u32(max(*depth, 0));
-${queryPoints ? '    shadeMaterial = true;' : `    SampleMaterial(si, ma, path${guideArg});`}
+${skipSurface ? '    shadeMaterial = true;' : `    SampleMaterial(si, ma, path${guideArg});`}
   }
 
-${queryPoints ? /* wgsl */ `  }
-  if (resume || shadeMaterial) {
-    SampleMaterial(si, ma, path, resume${guideArg});
-    if (${pendingQuery}.pending) { return; }
+${skipSurface ? /* wgsl */ `  }
+  if (${skipSurface} || shadeMaterial) {
+${hasVolumes ? '    if (collision) { bounceIndex = u32(*depth); }\n' : ''}    SampleMaterial(si, ma, path, ${skipSurface}${guideArg});
+    if (${queryPoints ? pendingQuery + '.pending' : 'collision'}) { return; }
   }
 ` : ''}  if (!(*si).albedoSampled && !(*sampleIgnoredOut)) {
     updateDenoisingGuides(si, ma, outAux, *depth${opaqueGuides ? ', guideView' : ''});
@@ -503,7 +503,7 @@ fn completeVertex(path: ptr<function, Path>, depth: ptr<function, i32>, si: ptr<
     return;
   }
 
-  accumulateAnalyticHits(path, (*si).spectralChannel, select(INF, (*si).rayT, (*si).hit));
+${hasVolumes ? '' : '  accumulateAnalyticHits(path, (*si).spectralChannel, select(INF, (*si).rayT, (*si).hit));'}
 
   if (USE_ENVMAP) {
     if (!(*si).hit) {${pairGuides ? `
@@ -723,7 +723,7 @@ ${sharePrefix ? /* wgsl */ `  let spSlot = spCall; spCall++;
       completeVertex(&path, &depth, si, ma, sampleIgnored${guideArg});
     }
 ${sharePrefix ? '    spResume = false;\n' : ''}    if (path.abort | (event >= eventLimit)) { break; }
-    ${transparentShadows ? shadowBudget : ''}shadeVertex(uv, &path, &depth, si, ma, outAux, &sampleIgnored, isNotTransparent & (depth > bounceLimit)${queryPoints ? ', false' : ''});
+    ${transparentShadows ? shadowBudget : ''}shadeVertex(uv, &path, &depth, si, ma, outAux, &sampleIgnored, isNotTransparent & (depth > bounceLimit)${skipSurface ? ', false' : ''});
     if (path.abort) { break; }
   }
 
@@ -731,7 +731,7 @@ ${radianceInstrumentation ? '  finalizeRadianceSplit(&path, outAux);\n' : ''}  r
 }
 
 fn integrateOnePath(uv: vec2f, si: ptr<function, SurfaceInteraction>, ray: Ray, ma: ptr<function, OpenPbrResolvedMaterial>, outAux: ptr<function, RayTraceAuxiliary>) -> vec4f {
-  ${deterministicPrimaryAlpha ? /* wgsl */ `let coverage = clamp((*ma).alpha, 0.0, 1.0);
+  ${hasAlpha ? /* wgsl */ `let coverage = clamp((*ma).alpha, 0.0, 1.0);
   // glTF BLEND is source-over opacity, not a physical glass boundary. Split
   // the primary ray so reflected radiance is attenuated by alpha every sample
   // while the complementary branch continues straight to the scene behind it.
@@ -773,7 +773,7 @@ ${radianceInstrumentation ? `      (*outAux).specularRadiance = mix(backAux.spec
 
 // Path tracing integrator as described in
 // http://www.pbr-book.org/3ed-2018/Light_Transport_I_Surface_Reflection/Path_Tracing.html#
-${hasVolumes ? createVolumeIntegratorWgsl(deterministicPrimaryAlpha, options.volumeMode, maxPathEvents, sharePrefix, materialHooks, primaryInput('si'), radianceInstrumentation, pathDiagnostic || debugGroup >= 0, continuation, volumeLighting, hasShadowCatcher, spectral) : spectral === false && deterministicPrimaryAlpha ? /* wgsl */ `fn integrator(uv: vec2f, ray: Ray, outAux: ptr<function, RayTraceAuxiliary>) -> vec4f {
+${hasVolumes ? createVolumeIntegratorWgsl(hasAlpha, options.volumeMode, maxPathEvents, sharePrefix, materialHooks, primaryInput('si'), radianceInstrumentation, pathDiagnostic || debugGroup >= 0, continuation, volumeLighting, hasShadowCatcher, spectral) : spectral === false && hasAlpha ? /* wgsl */ `fn integrator(uv: vec2f, ray: Ray, outAux: ptr<function, RayTraceAuxiliary>) -> vec4f {
 ${primaryVariables}
   var primarySi: SurfaceInteraction;
   var primaryMa: OpenPbrResolvedMaterial;
@@ -846,7 +846,7 @@ ${radianceInstrumentation ? '      resetRadianceSplit();\n' : ''}      path.alph
   }
   return vec4f(0.0);
 }
-` : spectral === false && !deterministicPrimaryAlpha ? /* wgsl */ `fn integrator(uv: vec2f, ray: Ray, outAux: ptr<function, RayTraceAuxiliary>) -> vec4f {
+` : spectral === false && !hasAlpha ? /* wgsl */ `fn integrator(uv: vec2f, ray: Ray, outAux: ptr<function, RayTraceAuxiliary>) -> vec4f {
 ${queryPoints ? primaryVariablesFor(mainSi, 'var querySurfaces: array<SurfaceInteraction, 2>;', materialDeclaration) : primaryVariables}
   ${pathDeclaration}
   ${mainPath}.ray = ray;
@@ -902,7 +902,7 @@ ${queryPoints ? `      break;
 ${radianceInstrumentation ? `  finalizeRadianceSplit(&${mainPath}, outAux);
 ` : ''}  return vec4f(${mainPath}.li, ${mainPath}.alpha);
 }
-` : spectral === true && !deterministicPrimaryAlpha ? /* wgsl */ `
+` : spectral === true && !hasAlpha ? /* wgsl */ `
 fn integrator(uv: vec2f, ray: Ray, outAux: ptr<function, RayTraceAuxiliary>) -> vec4f {
 ${primaryVariables}
   var primarySi: SurfaceInteraction;

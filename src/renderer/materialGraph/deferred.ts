@@ -77,7 +77,6 @@ fn writeGraphIndex(ticket: u32, index: u32) {
 export const deferredTrace = queue + /* wgsl */ `
 var<private> graphSuspended: bool;
 var<private> graphFast: bool;
-var<private> graphLight: bool;
 var<private> graphMiss: bool;
 var<private> graphSave: u32;
 var<private> graphMax: f32;
@@ -158,9 +157,8 @@ fn restoreSurface(si:ptr<function,SurfaceInteraction>) {
   atomicAdd(&graphQ.fast,1u);
 }
 fn graphRequest(id: i32, base: i32) -> u32 {
-  if (graphLight) { atomicAdd(&graphQ.lights,1u); }
   let index = graphLast-1u;
-  if (!graphReady || graphLight || i32(materialsBuffer[graphQ.paths[index].material]._padding2)+2 != base || i32(materialsBuffer[graphQ.paths[index].material]._padding1) != id) {
+  if (!graphReady || i32(materialsBuffer[graphQ.paths[index].material]._padding2)+2 != base || i32(materialsBuffer[graphQ.paths[index].material]._padding1) != id) {
     atomicAdd(&graphQ.mismatch,1u); graphSuspended = true; return 0u;
   }
   graphReady = false;
