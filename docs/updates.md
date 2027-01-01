@@ -207,12 +207,14 @@ bevel switch, sample count or seed. Data uploads, atlas/BVH work and accumulatio
 restarts may still be needed.
 
 A render waiting for a shader keeps its samples and image, and other renders keep
-sampling. Returning to a cached compatible combination reuses its pipeline, even
-while another combination is still compiling. Prepared
-combinations may be discarded after many different edits; recreating the Engine
-or recovering a lost device also requires preparing shaders again. Compilation time depends
-on the feature combination, BVH layout, browser and GPU driver. Denoising and
-post-processing passes have their own shaders and initialization costs.
+sampling. Returning to a cached compatible combination reuses its pipeline,
+even while another combination is still compiling. Many different edits can
+evict older shaders. Recreating the engine or recovering a lost device also
+requires preparing shaders again. Compilation time depends on the feature
+combination, BVH layout, browser and GPU driver. Switching
+between ordinary rendering and OIDN 3 temporal preview can require another
+path tracing shader on first use. Denoising and post-processing passes also
+have their own initialization costs.
 
 Analytic-light edits keep the environment map. Ambient and environment edits
 rebuild it. Rect-light texture edits require a full mesh update, because those
@@ -233,9 +235,10 @@ many distinct structures.
 
 Interactive rendering, including `refineUntil()`, can show the
 [graph fallback](./material-graphs.md#waiting-for-graphs) while compilation
-runs, then restarts accumulation when the new graph installs. With [editing
-prefetch](#editing-prefetch), compatible structures can render without that
-wait. Use [`converge()`](./api.md#convergeoptions) for fixed-sample offline
+runs, then restarts accumulation when the new graph installs. [Editing
+prefetch](#editing-prefetch) can avoid recompiling the path tracer for a
+compatible edit. The graph itself may still need compilation.
+Use [`converge()`](./api.md#convergeoptions) for fixed-sample offline
 output and frames for temporal denoising.
 
 Graphs add work at each hit of their materials. Opacity graphs also run on
@@ -255,8 +258,11 @@ On WebGPU, choose `shaderPrefetch` when constructing the engine.
 - `'editing'` also prepares a shared shader for interactive material and graph
   edits. The Web editor uses this mode. Call `engine.init()` before loading the
   model to overlap preparation with loading on D3D12 and Metal. Other WebGPU
-  backends start with the committed scene. Sampling can be slower until the
-  scene has been stable for about two seconds and its specialized shader is ready.
+  backends start with the committed scene. Sampling can be slower while the
+  shared shader is active. On initial load, the engine can prepare a faster
+  shader once the scene has been stable for about two seconds. After you
+  change a graph's structure, the shared shader can stay active even while
+  idle. Undo can reuse a cached shader.
 
 The shared editing shader supports up to 250 atlas entries with the default
 BVH2 layout. Larger atlases, other BVH layouts, bevel, dispersion, caustics,

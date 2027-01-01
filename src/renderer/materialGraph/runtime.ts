@@ -4,3 +4,4 @@ export {materialGraphShader} from './shader.js';
 export {materialGraphConstants} from './features.js';
 export {materialSurfaceAreas} from './usage.js';
 export {materialSlotPlan} from './slotTextures.js';
+export {canInlineGraphPlan} from './inlinePolicy.js';

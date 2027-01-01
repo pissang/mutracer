@@ -117,6 +117,42 @@ keeps its own guide. If the sampled replay fails, the first surface supplies
 the guide. The fused and deferred kernels use the same walk and preserve
 the beauty random stream.
 
+### WebGPU trace and guide dispatch
+
+The renderer makes two separate decisions. Material queue selection controls
+where a surface program runs. Viewport capture controls whether the spatial
+walk also records material contributions and a receiver for reprojection.
+Both decisions apply to [lean and editing kernels](./material-graph-codegen.md#webgpu-trace-variants).
+
+| Target in a scene without volumes | What the trace kernel includes |
+| --- | --- |
+| Ordinary or spatially denoised lean render | Omit viewport capture. Spatial OIDN can still follow reflected surfaces and pair glass branches. |
+| Lean render with viewport guides | Capture reflectance and the reprojection receiver along the sampled path. |
+| Shared editing pipeline | Compile support for both targets and select capture at dispatch time. This keeps target switches compatible with the warmed editing kernel. |
+
+`WGPURayTracePass` includes `viewportCapture` in the trace structure,
+pipeline signature and shader module key. Deferred graphs also need
+`QUEUED_VIEWPORT_GUIDES` so the queue has room for the records. A first
+switch can compile a second lean pipeline. Later switches reuse cached
+variants. Volume scenes keep their existing guide path.
+
+On compatible glass paths, `pairedGuide` handles the extra walk for the
+complementary lobe. For opaque reflections the sampled walk already
+provides any receiver hit. Keeping that capture in `main` lets it reuse the resolved
+material, blend weights and hit position. A separate pass would have to
+store these values or reconstruct them from the hit.
+
+On an Apple M4 Max in Chrome, removing viewport capture from an ordinary
+1080p plane without a material graph reduced median GPU trace time from
+20.35 to 16.25 ms at 4 spp.
+A separate experiment kept temporal preview enabled for a moving mirror
+at 720p and 1 spp. Median GPU time was 5.44 ms with capture in `main`,
+9.31 ms after saving full hit records and 5.73 ms after saving compact
+records and recomputing material contributions. The mirror timings include
+all trace and guide dispatches, AOV generation and input packing. Both
+experiments used Sobol sampling and four bounces. The timings exclude
+model inference and presentation.
+
 ### OIDN 3 viewport
 
 OIDN 3 and custom temporal filters consume the spatial guide walk directly.

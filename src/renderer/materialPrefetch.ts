@@ -1,3 +1,4 @@
+import {graphShaderKey} from './materialGraph/lazy.js';
 import {scheduleFrame} from '../util/frame.js';
 import {generatedTangentLayout} from './compactVertices.js';
 import {LIGHT_SHADER_CAPABILITIES, MATERIAL_SHADER_CAPABILITIES, type ShaderCapabilities} from './shaderCapabilities.js';
@@ -87,6 +88,22 @@ export function* editingPrefetchEdits(scene: Constants, options: {runtimeVertexL
   }
 }
 
+// Each edited structure needs a new graphPass, even when the shader cache
+// already holds its editing main. Request that pair immediately and never
+// schedule a structure-specific lean compile after the settle delay.
+export function selectEditingTrace(lean: TraceRequest, editing: TraceRequest, fallback: TraceRequest | undefined,
+  variants: ReadonlyMap<string, TraceVariant>, initialGraph: string | undefined, universal: boolean, tierChange: boolean) {
+  const ready = (r: TraceRequest) => variants.get(r.signature)?.status === 'ready';
+  if (tierChange || ready(lean) || editing.signature === lean.signature) return {chosen: lean};
+  const plan = lean.graphPlan;
+  if (plan.shape?.fixed && initialGraph !== undefined && plan.key !== initialGraph &&
+      variants.get(editing.signature)?.status !== 'failed') return {chosen: editing};
+  const covers = (r: TraceRequest) => graphShaderKey(r.graphPlan) === graphShaderKey(plan);
+  const serving = ready(editing) && (universal || covers(editing)) ? editing :
+    fallback && ready(fallback) && covers(fallback) ? fallback : undefined;
+  return serving ? {chosen: serving, leanRequest: {...lean, since: performance.now()}} : {chosen: lean};
+}
+
 export function editingPrefetchPlan<P extends {key: string; graphs: readonly unknown[]; shape?: {universal?: unknown; fixed?: unknown}}>(
   mode: ShaderPrefetch,
   graphPlan: P,
@@ -95,6 +112,10 @@ export function editingPrefetchPlan<P extends {key: string; graphs: readonly unk
   options: {followUp?: boolean; runtimeVertexLayout?: boolean; chosenIsLean: boolean; editingRequest?: TraceRequest; leanRequest?: TraceRequest}
 ) {
   const canEdit = mode === 'editing' && (!!editingPlan?.shape?.universal || !!editingPlan?.shape?.fixed);
+  // After a structural edit the queue already serves the new program. In
+  // particular, predicting spectral transport here would compile a separate
+  // interpreter main whenever the edited program gains an opcode family.
+  const servingEdit = canEdit && graphPlan.shape?.fixed && !options.chosenIsLean && !options.leanRequest;
   // Graph-free scenes prewarm bevel/spectral on the lighter graph-free editing kernel.
   const plan = canEdit && !graphPlan.key ? graphPlan : (canEdit ? editingPlan! : graphPlan);
   return {
@@ -102,7 +123,7 @@ export function editingPrefetchPlan<P extends {key: string; graphs: readonly unk
     plan,
     parallelism: canEdit ? 2 : undefined,
     first: canEdit ? (options.chosenIsLean ? options.editingRequest : undefined) : (options.leanRequest ?? (options.followUp ? undefined : options.editingRequest)),
-    candidates: canEdit
+    candidates: servingEdit ? [] : canEdit
       ? editingPrefetchEdits({...scene}, {runtimeVertexLayout: options.runtimeVertexLayout})
       : materialEdits({...scene}, {followUp: options.followUp, graphs: graphPlan.graphs})
   };

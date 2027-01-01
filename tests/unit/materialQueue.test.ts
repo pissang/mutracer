@@ -336,3 +336,37 @@ it.each(['opacity', 'emissionLuminance', 'coatWeight'])('retains main for %s ari
   }
   expect(created).toEqual(['main', 'graphPass', 'graphPass']);
 });
+
+it('shares negative program headers between lean and queued evaluators across scalar edits', async () => {
+  const state = new MaterialGraphState();
+  state.interpreterAvailable = true;
+  const {cache, created, layout} = fixture();
+  const graph = new MaterialGraph({
+    nodes: [{id: 'n', category: 'constant', type: 'float', inputs: {value: {value: .2}}}],
+    terminal: {specularRoughness: {node: 'n'}}
+  });
+  const material = new OpenPBRMaterial({graph});
+  const offset = (name: string) => materialLayoutFields().find(field => field.name === name)!.offset / 4;
+  const packed: Float32Array[] = [];
+  for (const value of [.2, .7, .2]) {
+    graph.setInput('n', 'value', {value});
+    state.request([material]);
+    const plan = state.requested;
+    state.installShader(plan.shaderKey!);
+    const buffer = state.pack(new Float32Array(MATERIAL_FLOAT_COUNT), []);
+    const header = -buffer[offset('_padding1')];
+    expect(header).toBeGreaterThan(0);
+    expect(buffer[header * MATERIAL_FLOAT_COUNT + offset('normalMapScale')]).toBe(1);
+    packed.push(buffer);
+    for (const queue of [undefined, {volume: false, coatFrames: false}]) {
+      const hooks = materialGraphShader(plan, false, true, [], queue);
+      expect(!!hooks.deferred).toBe(!!queue);
+      const module = cache.createShaderModule({code: hooks.graph!.declarations + hooks.graph!.evaluate});
+      await cache.createComputePipelineAsync({layout, compute: {entryPoint: 'main', module}});
+      if (hooks.deferred) await requestMaterialPipelines(cache, layout, module, hooks.deferred, hooks.directGraph);
+    }
+  }
+  expect(packed[0]).not.toEqual(packed[1]);
+  expect(packed[0]).toEqual(packed[2]);
+  expect(created).toEqual(['main', 'main', 'graphPass']);
+});

@@ -1,7 +1,7 @@
 import Render from '../../src/Render';
 import {renderFixture} from '../helpers/renderPipeline';
 import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest';
-import {editingPrefetchEdits, materialEdits, MaterialPrefetch, trimTraceVariants} from '../../src/renderer/materialPrefetch';
+import {editingPrefetchPlan, selectEditingTrace, editingPrefetchEdits, materialEdits, MaterialPrefetch, trimTraceVariants} from '../../src/renderer/materialPrefetch';
 import type {TraceRequest, TraceVariant} from '../../src/renderer/traceCompilation';
 import {compactVertexLayout, generatedTangentLayout} from '../../src/renderer/compactVertices';
 import {createPlaneGeometry} from '../../src/util/commonGeometry';
@@ -293,4 +293,40 @@ describe('idle material pipelines', () => {
     await vi.runAllTimersAsync();
     expect(start).toHaveBeenCalledTimes(2);
   });
+});
+
+it('prewarms the queue first and never schedules an uncached lean after structural edits', () => {
+  const variants = new Map<string, TraceVariant>();
+  const request = (key: string, editing: boolean): TraceRequest => ({
+    constants: {}, hasAlpha: false, hasSceneAlpha: false, defineCode: '', pipelineConstantsKeys: [],
+    structureKey: key, baseSignature: key, fallbackSignature: '', blasLayoutMask: 1,
+    lightTree: false, captureReflections: false, viewportCapture: editing,
+    capabilities: {SCENE_CAPABILITIES: 0, LIGHT_CAPABILITIES: 0, MATERIAL_CAPABILITIES: 0},
+    graphPlan: {key, graphs: [], structures: [], shape: {
+      fixed: new Map(), shaderKey: key, specialized: [], features: [], specializedBytes: 0, interpreterBytes: 0
+    }},
+    signature: key + (editing ? '/editing' : '/lean'), inlineGraph: !editing
+  });
+  const lean = request('original', false), editing = request('original', true);
+  const select = (key: string) => selectEditingTrace(request(key, false), request(key, true),
+    undefined, variants, 'original', false, false);
+  const ready = (r: TraceRequest) => variants.set(r.signature, {status: 'ready'} as TraceVariant);
+  expect(select('original').chosen.inlineGraph).toBe(true);
+  ready(lean);
+  const prefetch = editingPrefetchPlan('editing', lean.graphPlan, editing.graphPlan, {},
+    {chosenIsLean: true, editingRequest: editing});
+  expect(prefetch.first).toBe(editing);
+  ready(editing);
+  for (let i = 0; i < 12; i++) {
+    const key = String(i);
+    const next = select(key);
+    expect(next.chosen.inlineGraph).toBe(false);
+    const plan = next.chosen.graphPlan;
+    const followUp = editingPrefetchPlan('editing', plan, plan, {}, {chosenIsLean: false, editingRequest: next.chosen});
+    expect(followUp.first).toBeUndefined();
+    expect([...followUp.candidates]).toEqual([]);
+    ready(next.chosen);
+    expect(select(key)).toEqual({chosen: next.chosen});
+  }
+  expect(select('original')).toEqual({chosen: lean});
 });

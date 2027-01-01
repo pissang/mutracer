@@ -25,7 +25,10 @@ async function checkFullFrameGuide(device: GPUDevice, material: OpenPBRMaterial)
 }
 
 export async function run() {
+  const editing = await checkEditingGraphs();
+  const inline = await checkPipelines(checkInlineEdits, {mains: 1, graphs: 0, guides: 0, orders: 0});
   const surface = await checkPipelines(() => checkTransmission(false), {mains: 1, graphs: 0, guides: 1, orders: 0});
+  const viewport = await checkPipelines(checkLeanViewport, {mains: 2, graphs: 0, guides: 2, orders: 0});
   const volume = await checkPipelines(() => checkTransmission(true));
   const emission = await checkPipelines(checkFogEmission);
   const edits = await checkPipelines(checkScalarEdits);
@@ -41,11 +44,24 @@ export async function run() {
   const targetSwitch = await checkPipelines(checkTargetSwitch);
   const guides = await checkPipelines(() => checkQueuedGuides(false), {mains: 2, graphs: 2, guides: 2, orders: 0});
   const sortedGuides = await checkPipelines(() => checkQueuedGuides(true), {mains: 1, guides: 1, orders: 1});
-  return {surface, volume, emission, edits, outputs, region, replay, layers, framedLayers, coincident, tangents, coatNormal, normalEdit, targetSwitch, guides, sortedGuides};
+  return {editing, inline, surface, viewport, volume, emission, edits, outputs, region, replay, layers, framedLayers, coincident, tangents, coatNormal, normalEdit, targetSwitch, guides, sortedGuides};
 }
 
-function planeScene(material: OpenPBRMaterial) {
-  const engine = new Engine({backend: 'webgpu', canvas: document.createElement('canvas')});
+// A second program keeps queue-specific tests on the deferred path without
+// changing the visible material, its graph edits or the expected pipeline counts.
+function includeSecondGraph(engine: Engine) {
+  const graph = new MaterialGraph({
+    nodes: [{id: 'color', category: 'constant', type: 'color3', inputs: {value: {value: [.2, .3, .4]}}}],
+    terminal: {baseColor: {node: 'color'}}
+  });
+  const mesh = new Mesh(createPlaneGeometry(1, 1, 'vertical'), new OpenPBRMaterial({graph}));
+  mesh.position = [100, 0, 0];
+  engine.scene!.meshes.push(mesh);
+}
+
+function planeScene(material: OpenPBRMaterial, mode: 'queued' | 'inline' | 'editing' = 'queued') {
+  const engine = new Engine({backend: 'webgpu', canvas: document.createElement('canvas'),
+    shaderPrefetch: mode === 'editing' ? 'editing' : 'off'});
   const camera = new Camera({projection: 'orthographic', left: -.45, right: .45, bottom: -.45, top: .45});
   camera.position = [0, 0, 3];
   engine.camera = camera;
@@ -53,6 +69,7 @@ function planeScene(material: OpenPBRMaterial) {
     meshes: [new Mesh(createPlaneGeometry(1, 1, 'vertical'), material)],
     lights: [new DirectionalLight({intensity: 2})]
   };
+  if (mode === 'queued' && material.graph) includeSecondGraph(engine);
   return engine;
 }
 
@@ -119,6 +136,119 @@ async function checkTransmission(volume: boolean) {
       if (!restored.every((v, i) => v === reference[i])) throw Error('Transmission edit changed restored HDR');
     }
     return {pixels: render.width * render.height};
+  } finally {
+    render.dispose();
+    engine.dispose();
+  }
+}
+
+// Even without a material queue, the ordinary and viewport targets need
+// different main modules. Repeated switches should only bind cached pipelines.
+async function checkLeanViewport() {
+  const engine = planeScene(new OpenPBRMaterial({baseMetalness: 1, specularRoughness: .01}));
+  const render = new Render(engine, planeOptions);
+  try {
+    await engine.init();
+    const reference = await capturePlane(engine, render, 4);
+    await checkViewportSwitch(engine, render, reference);
+    return {pixels: reference.length / 4};
+  } finally {
+    render.dispose();
+    engine.dispose();
+  }
+}
+
+async function checkEditingGraphs() {
+  const graph = new MaterialGraph({
+    nodes: [{id: 'n0', category: 'noise3d', type: 'float'}],
+    terminal: {specularRoughness: {node: 'n0'}}
+  });
+  const engine = planeScene(new OpenPBRMaterial({graph}), 'editing');
+  const render = new Render(engine, {...planeOptions, maxSamples: 1});
+  const create = GPUDevice.prototype.createComputePipelineAsync;
+  const bind = GPUComputePassEncoder.prototype.setPipeline;
+  const queued = new Set<GPUComputePipeline>();
+  let mains = 0, pending = 0, dispatches = 0;
+  GPUDevice.prototype.createComputePipelineAsync = async function (descriptor) {
+    const entry = descriptor.compute.entryPoint;
+    if (descriptor.label === 'Ray Trace' && entry === 'main') mains++;
+    pending++;
+    try {
+      const pipeline = await create.call(this, descriptor);
+      if (entry === 'graphPass') queued.add(pipeline);
+      return pipeline;
+    } finally { pending--; }
+  };
+  GPUComputePassEncoder.prototype.setPipeline = function (pipeline) {
+    if (queued.has(pipeline)) dispatches++;
+    bind.call(this, pipeline);
+  };
+  const pause = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
+  try {
+    await engine.init();
+    const original = await capturePlane(engine, render);
+    if (dispatches) throw Error('First graph frame used the queue');
+    const start = performance.now();
+    let idle = start;
+    while (performance.now() - idle < 500) {
+      await pause(50);
+      if (!queued.size || pending) idle = performance.now();
+      if (idle - start > 60000) throw Error('Editing queue did not warm up');
+    }
+    const warmed = mains;
+    for (let i = 1; i <= 12; i++) {
+      graph.setNode({id: 'n' + i, category: 'add', type: 'float',
+        inputs: {in1: {connection: {node: 'n' + (i - 1)}}, in2: {value: .01}}});
+      graph.setTerminalInput('specularRoughness', {node: 'n' + i});
+      const prior = dispatches;
+      await capturePlane(engine, render);
+      if (dispatches === prior) throw Error('Structure edit skipped the queue');
+    }
+    // The warmed editing queue serves both targets without specializing
+    // a new main for the edited graph or the viewport.
+    await checkViewportSwitch(engine, render, await capturePlane(engine, render, 4));
+    await pause(2200);
+    await capturePlane(engine, render);
+    graph.setTerminalInput('specularRoughness', {node: 'n0'});
+    const prior = dispatches;
+    const restored = await capturePlane(engine, render);
+    if (mains !== warmed || dispatches !== prior || !original.every((v, i) => v === restored[i]))
+      throw Error(`Editing or undo missed the cached pipelines (${mains - warmed} new mains)`);
+    return {edits: 12, newMains: mains - warmed, graphs: queued.size};
+  } finally {
+    GPUDevice.prototype.createComputePipelineAsync = create;
+    GPUComputePassEncoder.prototype.setPipeline = bind;
+    render.dispose();
+    engine.dispose();
+  }
+}
+
+async function checkInlineEdits() {
+  const graph = new MaterialGraph({
+    nodes: [
+      {id: 'level', category: 'constant', type: 'float', inputs: {value: {value: .25}}},
+      {id: 'coverage', category: 'constant', type: 'float', inputs: {value: {value: 1}}},
+      {id: 'red', category: 'constant', type: 'color3', inputs: {value: {value: [1, 0, 0]}}}
+    ],
+    terminal: {emissionColor: {node: 'red'}, emissionLuminance: {node: 'level'}, opacity: {node: 'coverage'}}
+  });
+  const engine = planeScene(new OpenPBRMaterial({graph, unlit: true}), 'inline');
+  const render = new Render(engine, planeOptions);
+  try {
+    await engine.init();
+    const first = await capturePlane(engine, render, 4);
+    graph.setInput('level', 'value', {value: 1});
+    const bright = await capturePlane(engine, render, 4);
+    if (!bright.every((v, i) => i % 4 === 3 || v === (i % 4 === 0 ? 1 : 0)) ||
+        !first.some((v, i) => i % 4 === 0 && v < bright[i])) throw Error('Missing inline emission');
+    graph.setInput('coverage', 'value', {value: 0});
+    const hidden = await capturePlane(engine, render, 4);
+    if (hidden.some((v, i) => i % 4 === 0 && v !== 0)) throw Error('Missing inline opacity');
+    graph.setInput('coverage', 'value', {value: 1});
+    graph.setInput('level', 'value', {value: .25});
+    const restored = await capturePlane(engine, render, 4);
+    if (!first.every((v, i) => v === restored[i])) throw Error('Inline scalar undo changed HDR');
+    return {pixels: first.length / 4};
   } finally {
     render.dispose();
     engine.dispose();
@@ -278,28 +408,30 @@ async function checkTangents() {
     nodes: [{id: 'noise', category: 'noise3d', type: 'float'}],
     terminal: {specularRoughness: {node: 'noise'}}
   });
-  async function capture(material: OpenPBRMaterial, x: number, y: number) {
+  async function capture(material: OpenPBRMaterial, x: number, y: number, queued: boolean) {
     const plane = createPlaneGeometry(1, 1, 'vertical');
     const data = new Float32Array(plane.vertexCount * 3);
     for (let i = 0; i < data.length; i += 3) data.set([x, y, 0], i);
     plane.tangent = new GeometryAttribute(data, 3);
     engine.scene = {meshes: [new Mesh(plane, material)], lights: [light]};
+    if (queued) includeSecondGraph(engine);
     engine.update();
     await render.converge({samples: 4, timeoutMs: 10000});
     return (await render.readPixels('hdr')).data.slice();
   }
   try {
     await engine.init();
-    for (const surface of [undefined, graph]) {
+    for (const mode of ['plain', 'inline', 'queued']) {
+      const queued = mode === 'queued';
       const material = new OpenPBRMaterial({
-        baseMetalness: 1, specularRoughness: .4, specularAnisotropy: .64, graph: surface
+        baseMetalness: 1, specularRoughness: .4, specularAnisotropy: .64, graph: mode === 'plain' ? undefined : graph
       });
-      const reference = await capture(material, 1, 0);
-      const fallback = await capture(material, 0, 0);
-      const rotated = await capture(material, 0, 1);
+      const reference = await capture(material, 1, 0, queued);
+      const fallback = await capture(material, 0, 0, queued);
+      const rotated = await capture(material, 0, 1, queued);
       if (!reference.every((v, i) => Number.isFinite(v) && v === fallback[i]) ||
           !rotated.every(Number.isFinite) || !rotated.some((v, i) => Math.abs(v - reference[i]) > .1)) {
-        throw Error(`Anisotropic tangent mismatch (graph=${!!surface})`);
+        throw Error(`Anisotropic tangent mismatch (${mode})`);
       }
     }
     return {pixels: 48 * 48};
@@ -352,6 +484,7 @@ async function checkRegion() {
   const options = {width: 1251, height: 773, bounces: 4, samplingPattern: 'sobol'} as const;
   const region = {x: 545, y: 337, width: 706, height: 436};
   const full = new Render(engine, options), part = new Render(engine, {...options, region});
+  includeSecondGraph(engine);
   try {
     await engine.init();
     engine.update();
@@ -400,6 +533,7 @@ async function checkReplay() {
     volumes: [{bounds: {min: [-2, -2, -2], max: [2, 2, 2]}, density: 0.1}]
   };
   const render = new Render(engine, {width: 320, height: 180, bounces: 4, samplingPattern: 'sobol', maxSamples: 4});
+  includeSecondGraph(engine);
   try {
     await engine.init();
     async function frame(metalness: number) {
@@ -483,6 +617,7 @@ async function checkLayers(framed: boolean) {
     volumes: [{bounds: {min: [-2, -2, -2], max: [2, 2, 2]}, density: 0.1}]
   };
   const render = new Render(engine, {width: 160, height: 90, bounces: 4, samplingPattern: 'sobol', maxSamples: 4});
+  if (!framed) includeSecondGraph(engine);
   try {
     await engine.init();
     engine.update();
@@ -539,6 +674,7 @@ async function checkQueuedGuides(sorted: boolean) {
     }
   }
   const render = new Render(engine, {...planeOptions, width: 33, height: 31, batchSamples: true});
+  if (!sorted) includeSecondGraph(engine);
   try {
     await engine.init();
     if (!sorted) await checkFullFrameGuide(engine.device!, red.materials[0]);

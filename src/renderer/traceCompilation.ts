@@ -134,6 +134,9 @@ export interface TraceVariant {
   error?: unknown;
 }
 export interface TraceRequest {
+  inlineGraph?: boolean;
+  /** Editing pipelines serve both targets. Lean pipelines only capture for viewport renders. */
+  viewportCapture: boolean;
   world?: SceneEnvironmentCache['world']; worldKey?: string;
   /** An accepted editing family may add scene bevel after calibration changes. */
   editingFamily?: string;

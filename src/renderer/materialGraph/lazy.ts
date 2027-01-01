@@ -14,6 +14,7 @@ export function loadMaterialGraphRuntime() {
 }
 export const getMaterialGraphRuntime = () => runtime;
 export const graphShaderKey = (plan: GraphPlan) => plan.shaderKey ?? plan.key;
+export const canInlineGraphPlan = (plan: GraphPlan) => runtime?.canInlineGraphPlan(plan) ?? false;
 export const materialGraphShader: typeof Runtime.materialGraphShader = (...args) => runtime?.materialGraphShader(...args) ?? {};
 export const materialGraphConstants: typeof Runtime.materialGraphConstants = (...args) => runtime?.materialGraphConstants(...args) ?? {...args[0]};
 export const materialSurfaceAreas: typeof Runtime.materialSurfaceAreas = (...args) => runtime?.materialSurfaceAreas(...args) ?? new Map();

@@ -21,6 +21,8 @@ export interface DenoisingGuideFeatures {
   /** Pair eligible first-hit OIDN guides in browser kernels. Default false. */
   pairedTransmissionGuides?: boolean;
   splitGuide?: boolean;
+  /** Capture viewport material and motion records on the spatial walk. Defaults to enabled for compatible shaders. */
+  viewportCapture?: boolean;
   /** Share viewport capture with ordinary native accumulation. Default false. */
   nativeAccumulation?: boolean;
 }
