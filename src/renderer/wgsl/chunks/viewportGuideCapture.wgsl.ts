@@ -94,7 +94,7 @@ fn captureReceiver(si: ptr<function, SurfaceInteraction>, ma: ptr<function, Open
     }
     return;
   }
-  let i = guideRecordIndex(samplingPixel.x + samplingPixel.y * u32(rtUniform.outputSize.x));
+  let i = guideRecordIndex(rasterIndex);
   if ((slabThickness == 0.0 || dot(view, projectionNormal) > 0.0) && preferReceiver((*si).position, outNormal[i])) {
     // Store slab thickness in the existing record. A negative second lane
     // marks two packed barycentrics used for deforming receivers.

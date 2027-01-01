@@ -48,13 +48,17 @@ pub(crate) fn set_target(
             publication,
             current.publication.clone(),
             volume,
+            // Direct frame producers own their trace unless reflected
+            // radiance requires additional target bindings.
+            (!options.direct || capture_reflections).then(|| scene.target_compiler()),
         ))
     })?;
-    let (retained, hardware, loss, scene_publication, target_publication, volume) = snapshot;
+    let (retained, hardware, loss, scene_publication, target_publication, volume, compiler) =
+        snapshot;
     // Both the target packet and its packed sample sequence wait for the shared
     // AOT thread. Keep the registry free for other contexts' render/poll/cancel.
-    let packet = std::panic::catch_unwind(AssertUnwindSafe(|| {
-        volume
+    let prepared = std::panic::catch_unwind(AssertUnwindSafe(|| {
+        let mut packet = volume
             .packet(|mode| {
                 let mut packet = retained.target_with_reflections(
                     settings,
@@ -66,6 +70,8 @@ pub(crate) fn set_target(
                     &loss,
                     if options.viewport_guides {
                         scene::TargetInputs::Viewport
+                    } else if options.reflected_metal_guides {
+                        scene::TargetInputs::Spatial
                     } else {
                         scene::TargetInputs::Beauty
                     },
@@ -83,7 +89,16 @@ pub(crate) fn set_target(
                 }
                 Ok(packet)
             })
-            .map_err(rejected)
+            .map_err(rejected)?;
+        // Blocking callers must also release REGISTRY while the driver
+        // builds beauty or inline guide modules.
+        let compiled = match compiler {
+            Some(compiler) => {
+                compiler.compile(&mut packet, options.pixel_list, options.pending_pipeline)?
+            }
+            None => None,
+        };
+        Ok((packet, compiled))
     }));
     with_registry(|registry| {
         let (current, source) = target_contexts(registry, handle, owner)?;
@@ -97,7 +112,7 @@ pub(crate) fn set_target(
             ));
         }
         let scene = ready(source)?;
-        let mut packet = packet
+        let (packet, compiled) = prepared
             .unwrap_or_else(|_| {
                 current.failed = true;
                 Err(fail(
@@ -111,14 +126,6 @@ pub(crate) fn set_target(
                 }
                 error
             })?;
-        // Direct capture traces through FrameProducer, including any inline
-        // retry. Reuse the scene layouts for its ordinary target buffers.
-        // Reflected radiance adds a binding absent from the scene layout.
-        let compiled = if options.direct && !capture_reflections {
-            None
-        } else {
-            scene.target_pipeline(&mut packet, options.pixel_list, options.pending_pipeline)?
-        };
         current.publication = Arc::new(());
         let previous = current.target.take();
         current.job = None;
@@ -209,4 +216,42 @@ pub(crate) fn continuation_mode(handle: u64) -> Result<usize> {
             .as_ref()
             .map_or(0, continuation::Queue::mode))
     })
+}
+
+/// Before the scene of `owner` changes: drain the jobs of the targets linked to
+/// it and mark them stale until they are set again.
+pub(super) fn retire_linked(registry: &mut Registry, owner: u64) -> Result<()> {
+    registry.contexts.get_mut(&owner).unwrap().publication = Arc::new(());
+    // A completing material queue still belongs to the old publication.
+    // Keep that scene available for receipt verification until the job drains.
+    let linked: Vec<_> = registry
+        .contexts
+        .values()
+        .filter(|c| c.link.as_ref().is_some_and(|l| l.scene == owner))
+        .map(|c| c.id)
+        .collect();
+    for id in linked {
+        let [Some(context), Some(source)] = registry.contexts.get_disjoint_mut([&id, &owner])
+        else {
+            return Err(fail(Status::InvalidState, "Invalid linked render target"));
+        };
+        if let Some(job) = context.job.as_mut().filter(|j| j.active()) {
+            job.stop(Stop::Superseded);
+            while job_active(context) {
+                advance_job(context, source.scene.as_ref(), 0)?;
+                std::thread::yield_now();
+            }
+        }
+        context.link.as_mut().unwrap().current = false;
+        if let Some(history) = context
+            .target
+            .as_mut()
+            .and_then(|t| t.frame_inputs.as_mut())
+        {
+            // Until stable scene correspondence is produced, a scene publication
+            // must not reuse temporal history from the retired publication.
+            history.invalidate(denoiser_inputs::ResetReason::TargetRebuilt);
+        }
+    }
+    Ok(())
 }

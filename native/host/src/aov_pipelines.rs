@@ -10,6 +10,27 @@ const OUTPUT_BINDINGS: [(u32, wgpu::BufferBindingType); 5] = [
     (9, wgpu::BufferBindingType::Storage { read_only: true }),
 ];
 
+fn guide_module(
+    device: &wgpu::Device,
+    shader: std::borrow::Cow<'_, str>,
+) -> Result<wgpu::ShaderModule> {
+    crate::with_error_scopes(
+        device,
+        || {
+            let internal = device.push_error_scope(wgpu::ErrorFilter::Internal);
+            let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+                label: Some("Inline guide queries"),
+                source: wgpu::ShaderSource::Wgsl(shader),
+            });
+            if let Some(error) = pollster::block_on(internal.pop()) {
+                return Err(error.to_string().into());
+            }
+            Ok(module)
+        },
+        |error| format!("Inline guide module creation failed: {error}").into(),
+    )
+}
+
 pub(crate) fn create_pipelines(
     gpu: &GpuDevice,
     layouts: &[wgpu::BindGroupLayout],
@@ -59,16 +80,18 @@ pub(crate) fn create_pipelines(
     });
     let pipeline =
         |entry| crate::RayPipeline::new(gpu, &pipeline_layout, module, entry, constants, fragment);
-    let trace = pipeline(if checked && !fragment {
-        "mtAov"
-    } else {
-        "aovTrace"
-    });
-    let center = pipeline(if checked && !fragment {
-        "mtAovCenter"
-    } else {
-        "aovTraceCenter"
-    });
+    let probe = checked && !fragment;
+    let pair = crate::compilation::pair(
+        device,
+        || Ok(pipeline(if probe { "mtAov" } else { "aovTrace" })),
+        || {
+            Ok(pipeline(if probe {
+                "mtAovCenter"
+            } else {
+                "aovTraceCenter"
+            }))
+        },
+    );
     let internal_error = pollster::block_on(internal.pop());
     let validation_error = pollster::block_on(validation.pop());
     if let Some(error) = internal_error {
@@ -77,11 +100,67 @@ pub(crate) fn create_pipelines(
     if let Some(error) = validation_error {
         return Err(error.to_string().into());
     }
+    let (trace, center) = pair?;
     Ok(Pipelines {
         layout,
         trace,
         center,
     })
+}
+
+/// A viewport may restart many times on the same scene. Retain only the
+/// last inline query variant and compile outside the cache lock.
+pub(crate) fn viewport_guides(
+    gpu: &GpuDevice,
+    trace: &crate::CachedPipeline,
+    inline: Option<String>,
+    checked: bool,
+) -> Result<std::sync::Arc<Pipelines>> {
+    let fragment = trace.pipeline.fragment();
+    let original = {
+        let state = trace.aov_pipelines.lock().unwrap();
+        if let Some((source, pipelines)) = &state.viewport
+            && *source == inline
+        {
+            return Ok(pipelines.clone());
+        }
+        state.source.clone()
+    };
+    // Checked raster entries reference the beauty canary. The guide pass
+    // has its own output layout and uses the unchecked AOV entries.
+    let source = inline
+        .as_deref()
+        .or_else(|| (checked && fragment).then_some(original.as_ref()));
+    let query = source
+        .map(|source| {
+            let shader = if fragment {
+                crate::fragment_hwrt::augment_wgsl(
+                    source,
+                    &["aovTrace", "aovTraceCenter"],
+                    crate::fragment_hwrt::Launch::Raster { checked: false },
+                )
+                .0
+                .into()
+            } else {
+                source.into()
+            };
+            guide_module(&gpu.device, shader)
+        })
+        .transpose()?;
+    let pipelines = std::sync::Arc::new(create_pipelines(
+        gpu,
+        &trace.layouts,
+        query.as_ref().unwrap_or(&trace._shader),
+        false,
+        fragment,
+        &[
+            ("DEPTH_QUERY_MODE", 1.),
+            ("AOV_PRIMARY", 1.),
+            ("AOV_TILE_OFFSET", 1.),
+        ],
+    )?);
+    trace.aov_pipelines.lock().unwrap().viewport = Some((inline, pipelines.clone()));
+    Ok(pipelines)
 }
 
 /// The path tracer source with its AOV entry points replaced by the shared
@@ -152,4 +231,15 @@ impl super::Output {
                 entries: &entries,
             })
     }
+}
+
+#[test]
+#[ignore = "requires a GPU"]
+fn invalid_inline_guide_module_returns_a_scoped_error() {
+    let gpu = GpuDevice::with_fragment_request(1, false).unwrap();
+    let outer = gpu.device.push_error_scope(wgpu::ErrorFilter::Validation);
+    let result = guide_module(&gpu.device, "fn broken(".into());
+    let escaped = pollster::block_on(outer.pop());
+    assert!(result.is_err());
+    assert!(escaped.is_none(), "{escaped:?}");
 }

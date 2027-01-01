@@ -1,10 +1,12 @@
+import {LIGHT_SHADER_CAPABILITIES, MATERIAL_SHADER_CAPABILITIES, QUEUED_VIEWPORT_GUIDES} from './shaderCapabilities.js';
+import {samplingPatternCode} from './sampling.js';
 import type {DenoisingGuideFeatures} from './denoisingGuidePolicy.js';
 import {researchTransport} from './researchTransport.js';
 import rayTraceCompute, {type RayTraceInputHooks} from './wgsl/rayTrace.compute.js';
-import { WGPU_SCENE_FEATURE_BITS } from './WGPUSceneFeatures.js';
+import { WGPU_SCENE_FEATURE_BITS, wgpuSceneFeatureFlags } from './WGPUSceneFeatures.js';
 import { MATERIAL_TEXTURE_DEFINES } from './materialTextureSlots.js';
 
-import type {MaterialShaderHooks} from './wgsl/materialShaderHooks.js';
+import type {MaterialQueueOptions, MaterialShaderHooks} from './wgsl/materialShaderHooks.js';
 import {WGPU_RUNTIME_VERTEX_CONSTANTS, runtimeVertexLayoutSource} from './wgpuVertexLayout.js';
 
 export interface WGPUShaderFeatures extends DenoisingGuideFeatures {
@@ -92,6 +94,45 @@ export function wgpuShaderPreamble(constants: Record<string, boolean | number>, 
 export function volumeShaderMode(constants: Record<string, boolean | number>) {
   if (constants.HAS_VOLUME_NOISE) return 'tracking';
   return constants.SINGLE_VOLUME_BOX ? 'singleBox' : 'analytic';
+}
+// Volumes already trace medium boundaries. Plain surfaces can keep glass in
+// main when the second guide walk runs separately. Queued surfaces would
+// instead grow the per-hit record and the first compile for every graph.
+// Keep area lighting and layered surfaces specialized: paired sampling
+// changes opaque path rounding in those variants.
+export function allowTransmissionEdits(constants: Record<string, boolean | number>, plainSurface: boolean) {
+  if (constants.HAS_VOLUMES || (plainSurface && !constants.HAS_ALPHA && !constants.HAS_MEDIUM &&
+      !constants.HAS_BEVEL && !(wgpuSceneFeatureFlags(constants) & ~WGPU_SCENE_FEATURE_BITS.USE_ENVMAP) &&
+      !(Number(constants.LIGHT_CAPABILITIES) & ~LIGHT_SHADER_CAPABILITIES.DirectionalLight))) {
+    constants.MATERIAL_CAPABILITIES = Number(constants.MATERIAL_CAPABILITIES) | MATERIAL_SHADER_CAPABILITIES.transmission;
+  }
+}
+
+// Include the viewport requirement even when transmission is temporarily
+// inactive. A retained pipeline can still support paired transmission.
+export function requireViewportGuides(constants: Record<string, boolean | number>, hasAlpha: boolean) {
+  if (constants.USE_COAT_NORMAL_FRAMES && materialQueueOptions(constants, constants.SAMPLING_PATTERN, hasAlpha)?.volume === false) {
+    constants.MATERIAL_CAPABILITIES = Number(constants.MATERIAL_CAPABILITIES) | QUEUED_VIEWPORT_GUIDES;
+  }
+}
+
+// Both RGB integrators can stop between intersection and material evaluation.
+export function materialQueueOptions(constants: Record<string, boolean | number>, sampling: number | boolean, hasAlpha: boolean, options: {independent?: boolean; opaque?: boolean; runtimeVertexLayout?: boolean} = {}): MaterialQueueOptions | undefined {
+  const volume = !!constants.HAS_VOLUMES;
+  if (hasAlpha || constants.SPECTRAL || sampling !== samplingPatternCode('sobol')) return;
+  const {independent = false, opaque = false, runtimeVertexLayout = false} = options;
+  const count = Number(constants.NUM_MAPS);
+  const maps = count > 0 ? {count, udim: !!constants.USE_UDIM_MAPS, independent} : undefined;
+  const paired = !opaque && !!(Number(constants.MATERIAL_CAPABILITIES) & MATERIAL_SHADER_CAPABILITIES.transmission);
+  // A cached pipeline can reactivate any map covered by its capabilities.
+  const scene = Number(constants.SCENE_CAPABILITIES ?? wgpuSceneFeatureFlags(constants));
+  return {volume, coatFrames: !!constants.USE_COAT_NORMAL_FRAMES, maps, medium: !!constants.HAS_MEDIUM,
+    shading: !!(scene & WGPU_SCENE_FEATURE_BITS.USE_NORMAL_MAPS),
+    coatNormal: !!(scene & WGPU_SCENE_FEATURE_BITS.USE_COAT_NORMAL_MAPS),
+    // Editing kernels can switch vertex layouts without a new main.
+    tangent: runtimeVertexLayout || !!constants.USE_TANGENT,
+    vertexColor: runtimeVertexLayout || !!constants.USE_VERTEX_COLOR,
+    guides: volume ? 'volume' : paired ? 'pair' : 'blend'};
 }
 export function wgpuShaderSource(constants: Record<string, boolean | number>, features: WGPUShaderFeatures, bake = false, sceneIntersections?: (transparentShadows: boolean) => string, pathDiagnostic = false, inputHooks?: RayTraceInputHooks): string {
   if (!constants.HAS_VOLUMES) constants = researchTransport()?.constants(constants, features) ?? constants;

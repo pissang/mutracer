@@ -1,3 +1,5 @@
+import {MAX_GUIDE_LAYERS} from '../../denoisingGuidePolicy.js';
+import {guideIntersection} from './queuedGuides.wgsl.js';
 import {nullBoundaryCosine, nullBoundaryTest} from './openPbrLobes.wgsl.js';
 import {guideSurfaceWgsl} from './sampleMaterial.wgsl.js';
 import {materialCall, type MaterialShaderHooks} from '../materialShaderHooks.js';
@@ -66,8 +68,8 @@ const GUIDE_EXHAUSTED = 2u;
 fn traceGuideSurface(incoming: Ray, si: ptr<function, SurfaceInteraction>, ma: ptr<function, OpenPbrResolvedMaterial>,
     depth: i32, trans: bool) -> u32 {
   var ray = incoming;
-  for (var layer = 0; layer < 16; layer++) {
-    intersectScene(ray, si, depth - 1, true, trans, false);
+  for (var layer = 0; layer < ${MAX_GUIDE_LAYERS}; layer++) {
+${hooks.queuedPair ? guideIntersection : '    intersectScene(ray, si, depth - 1, true, trans, false);'}
     if (!(*si).hit) { return GUIDE_MISS; }
     ${materialCall('ma', '(*si)', hooks)}
     samplingBounce = u32(depth);

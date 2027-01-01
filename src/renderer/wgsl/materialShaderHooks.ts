@@ -1,7 +1,25 @@
+import type {GraphStateLayout} from '../materialGraph/guideState.js';
+
 /** Internal shader-generation inputs shared by browser and native AOT.
  * Templates own the flag word and all material/shadow function boundaries. */
+export interface MaterialQueueOptions extends GraphStateLayout {
+  splitPair?: boolean;
+  editable?: boolean;
+  volume: boolean;
+  coatFrames: boolean;
+  maps?: {count: number; udim: boolean; independent: boolean};
+}
+
 export interface MaterialShaderHooks {
+  /** RGBA stores each energy sample and its three clamped neighbors. */
+  packedEnergyLut?: boolean;
   deferred?: string;
+  graphStride?: number;
+  queuedPair?: 'inline' | 'split';
+  /** Evaluate tickets in arrival order without the histogram and sort passes. */
+  directGraph?: boolean;
+  /** Use a single traversal site for the camera and volume continuation. */
+  sharedVolumeQuery?: boolean;
   environment?: string;
   graph?: {declarations: string; evaluate: string; opacity: boolean; coatNormal?: boolean; emission?: boolean; interpreter?: boolean;
     /** `getMaterialPrecomputed` body: graph results come from `mx_vertex`, the integrator's

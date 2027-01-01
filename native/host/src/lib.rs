@@ -415,7 +415,7 @@ struct GpuDevice {
     hardware_ray_query: bool,
     fragment_target: Option<fragment_hwrt::DummyTarget>,
     adapter: wgpu::Adapter,
-    pipelines: Arc<Mutex<HashMap<PipelineKey, CachedPipeline>>>,
+    pipelines: Arc<Mutex<HashMap<PipelineKey, (Instant, CachedPipeline)>>>,
     pipeline_cache: Option<wgpu::PipelineCache>,
     caustic_pipelines: pipeline_cache::CausticCache,
     compilation: Arc<compilation::Compilation>,
@@ -1164,7 +1164,7 @@ impl GpuScene {
         previous: Option<Target>,
     ) -> Result<Target> {
         let mut packet = packet;
-        let compiled = self.target_pipeline(&mut packet, false, None)?;
+        let compiled = self.target_compiler().compile(&mut packet, false, None)?;
         self.target_with_list(packet, size, previous, false, compiled)
     }
     /// With `pixel_list`, threads trace the entries of a compact list that
@@ -1373,8 +1373,8 @@ impl GpuScene {
         let offset = layout::ray_uniform::SAMPLE_SEQUENCE_OFFSET;
         let caustic_sequence_offset =
             u32::from_le_bytes(packet.trace[offset..offset + 4].try_into().unwrap());
-        let raster = Raster::new(size, workgroup_size)
-            .with_fragment(pipeline.as_ref().unwrap_or(&self.pipeline).fragment());
+        let launch = pipeline.as_ref().unwrap_or(&self.pipeline);
+        let raster = Raster::new(size, workgroup_size).with_trace(launch, continuation.as_ref());
         Ok(Target {
             probe,
             continuation,

@@ -1,3 +1,5 @@
+import {ACTIVE_TRANSMISSION_BIT} from '../../WGPUSceneFeatures.js';
+
 // RGB wavelengths in nanometers for the substrate and straight-sheet Airy solves.
 export const filmWavelengthsWgsl = 'vec3f(620.0, 540.0, 450.0)';
 
@@ -6,12 +8,17 @@ export const LOBE_INDICES = [0, 1, 2, 3, 4, 5, 6] as const;
 // Both variants sum the same values in index order. With two BSDF
 // evaluations, constant indices avoid an extra dynamically indexed read
 // per lobe while keeping the scaling loop compact.
-export function normalizeProbabilitiesWgsl(paired: boolean) {
-  const sum = paired
-    ? LOBE_INDICES.slice(1).map(i => `total += (*prepared).probabilities[${i}];`).join('\n    ')
-    : /* wgsl */ `for (var lobe = 1; lobe < lobeCount; lobe++) {
+export function normalizeProbabilitiesWgsl(paired: boolean, split: boolean) {
+  const unrolled = LOBE_INDICES.slice(1).map(i => `total += (*prepared).probabilities[${i}];`).join('\n    ');
+  const loop = /* wgsl */ `for (var lobe = 1; lobe < lobeCount; lobe++) {
         total += (*prepared).probabilities[lobe];
     }`;
+  // Keep opaque rounding stable when the same pipeline also supports glass.
+  const sum = split ? /* wgsl */ `if ((rtUniform.sceneFeatureFlags & ${ACTIVE_TRANSMISSION_BIT}u) != 0u) {
+        ${unrolled}
+    } else {
+        ${loop}
+    }` : paired ? unrolled : loop;
   return /* wgsl */ `fn openpbr_normalize_probabilities(prepared: ptr<function, OpenPbrPreparedBsdf>) {
     ${paired ? `// Only unroll the sum. Keep scaling dynamic so Metal need not
     // carry every normalized probability across the paired walk.` : `// Keep the loops dynamically bounded: explicit unrolling regresses Metal

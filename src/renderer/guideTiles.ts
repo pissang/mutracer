@@ -1,3 +1,4 @@
+import {CONTINUATION_BINDING} from './continuationLayout.js';
 import {GUIDE_OFFSET_BINDING, guideTaskVectors, viewportRecordVectors} from './guideLayout.js';
 
 export const taskBytes = guideTaskVectors * 16;
@@ -22,7 +23,9 @@ export function guideRecordBinding(buffer: GPUBuffer, pixels: number): GPUBuffer
 }
 
 export class GuideTiles {
+  // The untiled main still needs a valid binding but never accesses a task.
   readonly buffer?: GPUBuffer;
+  private tasks?: GPUBuffer;
   private readonly capacity: number;
   private readonly tiles = new Map<string, {offset: GPUBuffer; group?: GPUBindGroup}>();
   private layout?: GPUBindGroupLayout;
@@ -31,10 +34,15 @@ export class GuideTiles {
   constructor(private device: GPUDevice, width: number, height: number, private edge: number, shared: boolean) {
     const size = guideBytes(width, height, edge);
     this.capacity = size / (taskBytes * edge * edge);
-    if (!shared) this.buffer = device.createBuffer({label: 'Pending glass guides', usage: GPUBufferUsage.STORAGE, size});
+    if (!shared) this.buffer = device.createBuffer({label: 'Inactive glass guides', usage: GPUBufferUsage.STORAGE, size: taskBytes});
   }
 
-  get buffers() { return [...(this.buffer ? [this.buffer] : []), ...Array.from(this.tiles.values(), tile => tile.offset)]; }
+  get buffers() {
+    const buffers = Array.from(this.tiles.values(), tile => tile.offset);
+    if (this.buffer) buffers.push(this.buffer);
+    if (this.tasks) buffers.push(this.tasks);
+    return buffers;
+  }
 
   bind(descriptor: GPUBindGroupDescriptor) {
     this.layout = descriptor.layout;
@@ -52,14 +60,25 @@ export class GuideTiles {
       offset.unmap();
       this.tiles.set(key, tile = {offset});
     }
-    return tile.group ??= this.device.createBindGroup({layout: this.layout!, entries: [
-      ...this.entries, {binding: GUIDE_OFFSET_BINDING, resource: {buffer: tile.offset}}
-    ]});
+    if (!tile.group) {
+      const entries = this.entries.map(entry => entry.binding === CONTINUATION_BINDING && this.tasks
+        ? {binding: entry.binding, resource: {buffer: this.tasks}} : entry);
+      entries.push({binding: GUIDE_OFFSET_BINDING, resource: {buffer: tile.offset}});
+      tile.group = this.device.createBindGroup({layout: this.layout!, entries});
+    }
+    return tile.group;
   }
 
   dispatch(pass: GPUComputePassEncoder, main: GPUComputePipeline, guide: GPUComputePipeline,
     groups: GPUBindGroup[], width: number, height: number) {
     if (!width || !height) return;
+    // Allocate the bounded scratch only on the first actual paired walk.
+    // Reflection capture already has its own shared storage.
+    if (this.buffer && !this.tasks) {
+      this.tasks = this.device.createBuffer({label: 'Pending glass guides', usage: GPUBufferUsage.STORAGE,
+        size: this.capacity * this.edge * this.edge * taskBytes});
+      for (const tile of this.tiles.values()) tile.group = undefined;
+    }
     const across = Math.ceil(width / this.edge), down = Math.ceil(height / this.edge);
     const capacity = this.capacity;
     const columns = Math.min(across, capacity), rows = Math.floor(capacity / columns);

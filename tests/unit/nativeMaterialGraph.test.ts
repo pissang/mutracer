@@ -1,3 +1,6 @@
+import {materialDispatchState} from '../../src/renderer/shaderCapabilities.js';
+import {ACTIVE_TRANSMISSION_BIT} from '../../src/renderer/WGPUSceneFeatures.js';
+import {createPlaneGeometry} from '../../src/util/commonGeometry.js';
 import {largeSurfaceGraph} from '../fixtures/largeSurfaceGraph.js';
 import {describe,it,expect} from 'vitest';
 import {graphTerminalMask} from '../../src/renderer/materialGraph/interpreter.js';
@@ -8,7 +11,8 @@ import {normalizeGraph} from '../../src/renderer/materialGraph/normalize.js';
 import {flattenGraph} from '../../src/renderer/materialGraph/flatten.js';
 import {MaterialGraphState} from '../../src/renderer/materialGraph/state.js';
 import {materialGraphFixtures} from '../../native/validation/material-graph-fixtures.js';
-import {deferredCandidate,NativeMaterial,refreshNativeGraph,packNativeGraphs,nativeGraphPlan,nativeGraphAffectsCausticCaster,inheritNativeGraph,seedGraphFallbacks,attachGraphFallbacks} from '../../native/src/material-graph.js';
+import {materialGraphShaderIR} from '../../src/renderer/materialGraph/specialize.js';
+import {NativeMaterial,nativeMaterialConstants,refreshNativeGraph,packNativeGraphs,nativeGraphPlan,nativeGraphAffectsCausticCaster,inheritNativeGraph,seedGraphFallbacks,releaseGraphFallbacks,attachGraphFallbacks} from '../../native/src/material-graph.js';
 import {MATERIAL_FLOAT_COUNT,materialLayoutFields} from '../../src/renderer/materialLayoutSchema.js';
 
 function raw(graph:ReturnType<typeof normalizeGraph>,unlit=true) {
@@ -17,15 +21,58 @@ function raw(graph:ReturnType<typeof normalizeGraph>,unlit=true) {
     refreshNativeGraph(material);return material;
 }
 function author() {return new MaterialGraph({nodes:[{id:'uv',category:'texcoord',type:'vector2'},{id:'c',category:'convert',type:'color3',inputs:{in:{type:'vector2',connection:{node:'uv'}}}}],terminal:{baseColor:{node:'c'}}});}
+function queued(plan: ReturnType<typeof nativeGraphPlan>, volume = false) {
+    return materialGraphShaderIR(plan.specialized,true,plan.interpreter,true,true,[],{volume,coatFrames:true});
+}
 describe('native material graph preparation',()=>{
+    it('retains graph frame and layer support only when the material can use it',()=>{
+        const flags=(m:NativeMaterial)=>nativeMaterialConstants([m],new MaterialData([m],[],()=>1),createPlaneGeometry(),1);
+        const painted=raw(normalizeGraph(author()),false);
+        expect(flags(painted)).toMatchObject({USE_ANISOTROPY_DIRECTIONS:false,HAS_COAT:false,HAS_FUZZ:false,USE_UV1:true});
+        painted.coatAnisotropy=.4;
+        expect(flags(painted).USE_ANISOTROPY_DIRECTIONS).toBe(true);
+        const tangent=raw(normalizeGraph(new MaterialGraph({nodes:[
+            {id:'t',category:'tangent',type:'vector3'},
+            {id:'c',category:'convert',type:'color3',inputs:{in:{type:'vector3',connection:{node:'t'}}}}
+        ],terminal:{baseColor:{node:'c'}}})),false);
+        expect(flags(tangent).USE_ANISOTROPY_DIRECTIONS).toBe(true);
+        const layers=raw(normalizeGraph(new MaterialGraph({nodes:[
+            {id:'w',category:'constant',type:'float',inputs:{value:{value:0}}}
+        ],terminal:{coatWeight:{node:'w'},fuzzWeight:{node:'w'}}})),false);
+        expect(flags(layers)).toMatchObject({HAS_COAT:true,HAS_FUZZ:true});
+    });
+    it('sets active transmission only for glass or a live transmission graph', () => {
+        const active = (m: NativeMaterial) => materialDispatchState(nativeMaterialConstants(
+            [m], new MaterialData([m], [], () => 1), createPlaneGeometry(), 1
+        )).flags & ACTIVE_TRANSMISSION_BIT;
+        const glass = new NativeMaterial({});
+        expect(active(glass)).toBe(0);
+        glass.transmissionWeight = .5;
+        expect(active(glass)).toBe(ACTIVE_TRANSMISSION_BIT);
+        glass.transmissionWeight = 0;
+        expect(active(glass)).toBe(0);
+        const graph = new MaterialGraph({nodes: [{id: 't', category: 'noise3d', type: 'float'}],
+            terminal: {transmissionWeight: {node: 't'}}});
+        expect(active(raw(normalizeGraph(graph), false))).toBe(ACTIVE_TRANSMISSION_BIT);
+    });
+    it('updates the path bound when a receiver becomes transmissive without a graph edit',()=>{
+        const painted=raw(normalizeGraph(author()),false), glass=new NativeMaterial({});
+        const initial=nativeGraphPlan([painted,glass]);
+        expect(initial.opaque).toBe(true);
+        glass.transmissionWeight=1;
+        const edited=nativeGraphPlan([painted,glass]);
+        expect(edited.key).toBe(initial.key);
+        expect(edited.opaque).toBe(false);
+    });
     it('packs the browser parameter and topology contract for every supported node/type',()=>{
-        for(const {label,graph} of materialGraphFixtures()) {
-            const native=raw(graph),web=new OpenPBRMaterial({unlit:true});
+        for(const {label,graph,authored} of materialGraphFixtures()) {
+            const native=raw(graph),web=new OpenPBRMaterial({unlit:true,graph:authored});
             const state=new MaterialGraphState();
-            const plan={key:graph.key,materials:[web],graphs:[graph],structures:[graph]};
-            state.requested=plan;state.active=plan;
-            // request initializes packing's material list; install the normalized fixture afterwards.
-            state.request([web]);state.active=plan;
+            // Compare the same encoding. Web may initially interpret a query
+            // that the native compile budget specializes immediately.
+            state.interpreterAvailable=nativeGraphPlan([native]).programs.size>0;
+            state.request([web]);
+            expect(state.installShader(state.requested.shaderKey!),label).toBe(true);
             const a=new MaterialData([native],[],()=>1).getBufferArray(),b=new MaterialData([web],[],()=>1).getBufferArray();
             expect(native.graphDiagnostics,label).toEqual([]);
             expect(packNativeGraphs(a,[native],[]),label).toEqual(state.pack(b,[]));
@@ -35,7 +82,7 @@ describe('native material graph preparation',()=>{
         const graph=largeSurfaceGraph(19),native=raw(normalizeGraph(graph),false);
         const plan=nativeGraphPlan([native]);
         expect(plan.specialized).toHaveLength(0);
-        expect(deferredCandidate(plan)).toBe(true);
+        expect(queued(plan,true).deferred).toBeDefined();
         const web=new OpenPBRMaterial({graph}),state=new MaterialGraphState();
         state.interpreterAvailable=true;
         state.request([web]);
@@ -44,20 +91,34 @@ describe('native material graph preparation',()=>{
         expect(packNativeGraphs(base.slice(),[native],[],false,plan)).toEqual(state.pack(base.slice(),[]));
         expect(nativeGraphPlan([raw(normalizeGraph(largeSurfaceGraph(34)),false)]).specialized).toHaveLength(1);
     });
-    it('only hints at deferred compilation for a mixed plan with a large eligible surface',()=>{
-        const nodes = Array.from({length:600}, (_,i) => ({
-            id:'n'+i, category:'noise3d', type:'float' as const,
-            inputs:i ? {amplitude:{connection:{node:'n'+(i-1)}}} : undefined
-        }));
-        const graph = (count:number) => normalizeGraph(new MaterialGraph({
-            nodes:nodes.slice(0,count), terminal:{specularRoughness:{node:'n'+(count-1)}}
-        }));
-        const interpreted = nativeGraphPlan([raw(graph(64))]);
-        const large = flattenGraph(graph(600));
-        expect(deferredCandidate(interpreted)).toBe(false);
-        expect(deferredCandidate({...interpreted,specialized:[flattenGraph(graph(2))]})).toBe(false);
-        expect(deferredCandidate({...interpreted,specialized:[large]})).toBe(true);
-        expect(deferredCandidate({...interpreted,specialized:[large],interpreter:undefined})).toBe(false);
+    it.each([3,19])('shares a cheap neighbour with a queued surface of width %i',width=>{
+        const graphs=[author(),largeSurfaceGraph(width)];
+        const native=graphs.map(g=>raw(normalizeGraph(g),false)),plan=nativeGraphPlan(native);
+        expect(queued(plan).deferred).toBeDefined();
+        expect(plan.specialized).toHaveLength(0);
+        expect(plan.programs.size).toBe(2);
+        const state=new MaterialGraphState();
+        state.interpreterAvailable=true;
+        state.request(graphs.map(graph=>new OpenPBRMaterial({graph})));
+        expect(state.installShader(state.requested.shaderKey!)).toBe(true);
+        const base=new Float32Array(graphs.length*MATERIAL_FLOAT_COUNT);
+        expect(packNativeGraphs(base.slice(),native,[],false,plan)).toEqual(state.pack(base.slice(),[]));
+    });
+    it.each([false,true])('orders four distinct queued graphs but skips sorting three (volume=%s)',volume=>{
+        const materials=[3,5,19,7].map(width=>raw(normalizeGraph(largeSurfaceGraph(width)),false));
+        expect(queued(nativeGraphPlan(materials.slice(0,3)),volume).directGraph).toBe(true);
+        const sorted=queued(nativeGraphPlan(materials),volume);
+        expect(sorted.deferred).toBeDefined();
+        expect(sorted.directGraph).toBeFalsy();
+    });
+    it.each([2,64,600])('compiles %i nodes in the shared surface pass',count=>{
+        const graph=new MaterialGraph({nodes:Array.from({length:count},(_,i)=>({
+            id:'n'+i,category:'noise3d',type:'float',
+            inputs:i?{amplitude:{connection:{node:'n'+(i-1)}}}:undefined
+        })),terminal:{specularRoughness:{node:'n'+(count-1)}}});
+        const plan=nativeGraphPlan([raw(normalizeGraph(graph))]);
+        expect(queued(plan).directGraph).toBe(true);
+        expect(queued(plan,true).directGraph).toBe(true);
     });
     it('selects shared bytecode for costly graphs and preserves both coverage terminals',()=>{
         const graph=new MaterialGraph({nodes:Array.from({length:64},(_,i)=>({
@@ -66,8 +127,9 @@ describe('native material graph preparation',()=>{
         })),terminal:{specularRoughness:{node:'n63'},opacity:{node:'n2'},shadowOpacity:{node:'n4'}}});
         const first=raw(normalizeGraph(graph)),second=raw(normalizeGraph(graph));
         const small=nativeGraphPlan([raw(normalizeGraph(author()))]);
-        expect(small.specialized).toHaveLength(1);
-        expect(small.interpreter).toBeUndefined();
+        expect(small.specialized).toHaveLength(0);
+        expect(small.interpreter).toBeDefined();
+        expect(queued(small).directGraph).toBe(true);
         const materials=[first,second],plan=nativeGraphPlan(materials);
         expect(first.graphDiagnostics).toEqual([]);
         expect(plan.programs.size).toBe(1);
@@ -81,6 +143,29 @@ describe('native material graph preparation',()=>{
         const [,high]=graphTerminalMask(['opacity','shadowOpacity']);
         expect(packed[header+offset('roughness')]).toBe(high);
         expect(packed[header+offset('color')+1]).toBeGreaterThan(0);
+    });
+    it('uses the same trace shader from first load through rewiring and scene rebuilds',()=>{
+        const build=(value:number)=>raw(normalizeGraph(new MaterialGraph({
+            nodes:[{id:'n',category:'constant',type:'float',inputs:{value:{value}}}],
+            terminal:{specularRoughness:{node:'n'}}
+        })));
+        const first=build(.25),changed=build(.75),rewired=raw(normalizeGraph(author())),rebuilt=build(.9);
+        inheritNativeGraph(changed,first);
+        inheritNativeGraph(rewired,changed);
+        seedGraphFallbacks(91,[rewired]);
+        try {attachGraphFallbacks(91,[rebuilt]);} finally {releaseGraphFallbacks(91);}
+        const initial=nativeGraphPlan([first]);
+        expect(initial.interpreter).toBeDefined();
+        const buffers=new Set<string>();
+        for(const material of [first,changed,rewired,rebuilt]) {
+            const plan=nativeGraphPlan([material]);
+            expect(plan.specialized).toHaveLength(0);
+            expect(queued(plan).graph).toEqual(queued(initial).graph);
+            expect(queued(plan).deferred).toBeDefined();
+            const packed=packNativeGraphs(new Float32Array(MATERIAL_FLOAT_COUNT),[material],[],false,plan);
+            buffers.add(packed.join(','));
+        }
+        expect(buffers.size).toBe(4);
     });
     it('keeps the exact no-graph buffer allocation',()=>{
         const material=new NativeMaterial(),buffer=new MaterialData([material],[],()=>1).getBufferArray();

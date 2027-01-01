@@ -6,7 +6,7 @@ import {graphCategories, graphTypes} from '../../src/renderer/materialGraph/ir.j
 
 /** All supported category/type combinations, both literal and varying operands. */
 export function materialGraphFixtures() {
-    const fixtures: {label: string; graph: ReturnType<typeof normalizeGraph>}[] = [];
+    const fixtures: {label: string; authored: MaterialGraph; graph: ReturnType<typeof normalizeGraph>}[] = [];
     for (const category of graphCategories) for (const type of graphTypes.slice(0,8)) for(const varying of [false,true]) {
         const node: MaterialGraphNode = {id:'test',category,type};
         if (!validNodeType(node)) continue;
@@ -24,15 +24,17 @@ export function materialGraphFixtures() {
         const output=category.startsWith('separate') ? type.startsWith('color')?'outr':'outx' : category==='gltf_colorimage'?'outcolor':'out';
         const outputType=output==='out'?type:output==='outcolor'?'color3':'float';
         nodes.push({id:'result',category:'convert',type:'color3',inputs:{in:{type:outputType,connection:{node:'test',output}}}});
-        const graph=normalizeGraph(new MaterialGraph({nodes,terminal:{baseColor:{node:'result'}}}));
+        const authored=new MaterialGraph({nodes,terminal:{baseColor:{node:'result'}}});
+        const graph=normalizeGraph(authored);
         if(graph.diagnostics.length) throw new Error(`${category}/${type}: ${JSON.stringify(graph.diagnostics)}`);
-        fixtures.push({label:`${category}-${type}-${varying?'varying':'literal'}`,graph});
+        fixtures.push({label:`${category}-${type}-${varying?'varying':'literal'}`,graph,authored});
     }
-    fixtures.push({label:'opacity-normal',graph:normalizeGraph(new MaterialGraph({nodes:[
+    const authored=new MaterialGraph({nodes:[
         {id:'uv',category:'texcoord',type:'vector2'},
         {id:'x',category:'extract',type:'float',inputs:{in:{type:'vector2',connection:{node:'uv'}}}},
         {id:'n',category:'normalmap',type:'vector3'}
-    ],terminal:{normal:{node:'n'},opacity:{node:'x'}}}))});
+    ],terminal:{normal:{node:'n'},opacity:{node:'x'}}});
+    fixtures.push({label:'opacity-normal',authored,graph:normalizeGraph(authored)});
     return fixtures;
 }
 export function materialGraphRequests() {

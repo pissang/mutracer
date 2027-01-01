@@ -142,6 +142,7 @@ export default class RenderLoop {
     for (const sync of this._syncs) sync.update();
     const aov = aovChannel(this.display.channel);
     const refine = (render: Render) => render.refine(aov, {
+      deferPrefetch: this.changing || render === this.preview,
       batchSamples: render.batchSamples && !this.changing && render !== this.preview,
       targetBatchTimeMs: 4,
     });

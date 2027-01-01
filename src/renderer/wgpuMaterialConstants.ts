@@ -7,6 +7,10 @@ import { materialUsesMedium } from './materialParams.js';
 import { materialTextureFeatures } from './materialTextureSlots.js';
 import {MATERIAL_SHADER_CAPABILITIES} from './shaderCapabilities.js';
 
+export function materialUsesTransmission(m: MaterialState) {
+  return m.transmissionWeight !== 0 || !!m.map && m.mapAlphaUsage === 'transmission';
+}
+
 // Same feature decisions for browser pipeline updates and native scene commits.
 export function wgpuMaterialConstants(materials: MaterialState[], materialData: Pick<MaterialData, 'defines' | 'bufferData'>, mergedGeometry: Geometry,
   bevelSamples: number, previousNumMaps = 0): Record<string, boolean | number> {
@@ -29,7 +33,8 @@ export function wgpuMaterialConstants(materials: MaterialState[], materialData: 
   const materialXNormals=materials.some(m=>m.normalMap?.normalMapFrame==='materialx');
   const result:Record<string,boolean|number> = {
     MATERIAL_CAPABILITIES:
-      (materials.some(m => m.transmissionWeight !== 0 || !!m.map && m.mapAlphaUsage === 'transmission')
+      (materials.some(m => m.thinWalled) ? MATERIAL_SHADER_CAPABILITIES.thinWalled : 0) |
+      (materials.some(materialUsesTransmission)
         ? MATERIAL_SHADER_CAPABILITIES.transmission : 0) |
       (materials.some(m => m.baseMetalness !== 0) ? MATERIAL_SHADER_CAPABILITIES.metal : 0),
     // Match the atlas UV selector. Keep the second set when any texture

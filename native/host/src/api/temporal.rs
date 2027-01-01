@@ -493,6 +493,8 @@ impl Oidn3 {
                     } else {
                         None
                     };
+                    #[cfg(test)]
+                    scene.gpu.compilation.preview.wait();
                     filter.prepare_preview(&scene.gpu, key.0, key.1, key.2)?;
                     Ok(Prepared { key, producer })
                 };

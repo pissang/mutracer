@@ -1,3 +1,4 @@
+import {graphHeader, graphBlock} from '../../src/renderer/continuationLayout';
 import {compactRayTrace, gpu, rayTrace, tokens} from './shaderSourceFormattingFixture';
 import {afterEach, beforeEach, expect, it, vi} from 'vitest';
 import {makeShaderDataDefinitions} from 'webgpu-utils';
@@ -154,4 +155,22 @@ it('binds a survey or a path queue only for the matching integrator', () => {
     expect(storages[queue ? 'survey' : 'queue']).toBeUndefined();
     expect(rayTrace({...wrong, continuation})).toBe(rayTrace(wrong));
   }
+});
+
+it('resizes material scratch by complete workgroups and the active record layout', () => {
+  const {device, createBuffer} = mockDevice();
+  const gpu = Object.assign(device, {limits});
+  const resources = new ContinuationResources();
+  const plan = {stages: [], stride: 384, opaque: true, paired: false, alpha: false};
+  const use = (width: number, stride = plan.stride) => {
+    resources.use(gpu, WORKGROUP_SIZE, {...plan, stride}, width, 15);
+    return resources.current!.buffer;
+  };
+  const first = use(9);
+  expect(first.size).toBe(graphHeader + 4 * graphBlock * plan.stride);
+  expect(use(16)).toBe(first);
+  expect(use(17).size).toBe(graphHeader + 6 * graphBlock * plan.stride);
+  expect(first.destroy).toHaveBeenCalledOnce();
+  expect(use(17, 576).size).toBe(graphHeader + 6 * graphBlock * 576);
+  expect(createBuffer).toHaveBeenCalledTimes(6);
 });

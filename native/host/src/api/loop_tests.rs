@@ -1708,7 +1708,9 @@ fn sdk_oidn3_warmup_keeps_cached_previews_moving() {
         .unwrap();
     engine.update().unwrap();
     final_render.converge(ConvergeOptions::new(1)).unwrap();
-    let (entered, resume) = engine.inner.gpu.compilation.pause_next();
+    // Warmup must still be asynchronous after a beauty cache hit.
+    let started = engine.diagnostics().compilations_started;
+    let (entered, resume) = engine.inner.gpu.compilation.preview.arm();
     tick_until(&mut render_loop, |l, _| {
         l.presented() == Some(final_render.id())
     });
@@ -1725,10 +1727,10 @@ fn sdk_oidn3_warmup_keeps_cached_previews_moving() {
         camera.world_matrix[12] += 0.001;
         engine.set_camera(Some(camera)).unwrap();
         assert_ne!(render_loop.tick().unwrap(), RenderLoopStatus::Error);
-        assert!(Instant::now() < deadline, "preview blocked by compilation");
+        assert!(Instant::now() < deadline, "preview blocked by filter warmup");
         std::thread::sleep(Duration::from_millis(1));
     }
-    assert!(engine.diagnostics().compiling);
+    assert_eq!(engine.diagnostics().compilations_started, started);
     assert!(engine.diagnostics().pipeline_cache_hits > hits);
     assert_eq!(render_loop.presented(), Some(preview.id()));
     assert!(preview.denoise_report().is_none());
@@ -1843,9 +1845,12 @@ fn caustic_preview_warms_without_sampling_or_replacing_the_beauty() {
     engine.update().unwrap();
     control.converge(ConvergeOptions::new(1)).unwrap();
     engine.update().unwrap();
-    let (entered, resume) = engine.inner.gpu.compilation.pause_next();
+    // Warmup must still be asynchronous after a beauty cache hit.
+    let started = engine.diagnostics().compilations_started;
+    let (entered, resume) = engine.inner.gpu.compilation.preview.arm();
     preview.warm_preview();
     entered.recv_timeout(Duration::from_secs(5)).unwrap();
+    assert_eq!(engine.diagnostics().compilations_started, started);
     assert_eq!(preview.samples(), 0);
     assert!(preview.denoise_report().is_none());
     assert_eq!(preview.refine_preview().unwrap(), RenderStatus::Preparing);

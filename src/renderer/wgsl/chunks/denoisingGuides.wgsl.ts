@@ -3,7 +3,9 @@ import {
   MIN_METALNESS_FOR_GUIDES, OPAQUE_GUIDE_DIFFUSE_ALPHA, OPAQUE_GUIDE_DIFFUSE_FRACTION, SPECULAR_GUIDE_ROUGHNESS_RANGE
 } from '../../denoisingGuidePolicy.js';
 
-export function denoisingGuidesWgsl(transmissionGuides: boolean, radianceInstrumentation = false, pairGuides = false, opaqueGuides = false, viewport = false) {
+import {viewportGuideRule} from '../../guideLayout.js';
+
+export function denoisingGuidesWgsl(transmissionGuides: boolean, radianceInstrumentation = false, pairGuides = false, opaqueGuides = false, viewport = false, nativeAccumulation = false) {
   const [fullRoughness, zeroRoughness] = SPECULAR_GUIDE_ROUGHNESS_RANGE;
   const metalTint = '(*ma).specularWeight * (*ma).baseWeight * (*ma).baseColor';
   const finishBlend = (normal: string) => /* wgsl */ `    (*aux).albedo = (*aux).guideBlendAlbedo + (*aux).guideRemain * (*aux).guideTint;
@@ -91,7 +93,7 @@ ${transmissionGuides ? /* wgsl */ `    if (glass) {
       // any roughness; the sampled direction already spreads the guide.
       w = select(0.0, 1.0, isClearGuideDielectric(ma));
     }
-` : ''}${opaqueGuides ? /* wgsl */ `    if (rtUniform.reflectedMetalGuides != 0u && (*ma).materialType == STANDARD &&
+` : ''}${opaqueGuides ? /* wgsl */ `    if (rtUniform.reflectedMetalGuides ${nativeAccumulation ? '== ' + viewportGuideRule + 'u' : '!= 0u'} && (*ma).materialType == STANDARD &&
         (*ma).baseMetalness <= ${MIN_METALNESS_FOR_GUIDES} && (*ma).transmissionWeight == 0.0) {
       let reflection = opaqueGuideReflection(ma, abs(dot(ownNormal, view)));
       w = reflection.w;

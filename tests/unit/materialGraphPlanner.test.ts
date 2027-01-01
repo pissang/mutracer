@@ -207,10 +207,10 @@ describe('material graph tier plans', () => {
         expect(installs.map(e => e.role)).toEqual(['serving', 'upgrade']);
     });
 
-    /** Loads `n` chain structures on the default policy and renders a long target; returns the upgrade events. */
+    /** Loads `n` chain structures under an explicit specialization budget and renders a long target; returns the upgrade events. */
     function longRender(n: number, options: Parameters<typeof setMaterialGraphPlanner>[0], maxSamples = 16384) {
         const events: GraphUpgradeEvent[] = [];
-        setMaterialGraphPlanner({...options, onUpgrade: e => events.push(e)});
+        setMaterialGraphPlanner({budget, ...options, onUpgrade: e => events.push(e)});
         const state = newState();
         state.request(Array.from({length: n}, (_, i) => new OpenPBRMaterial({graph: chainGraph(i + 1)})));
         state.installShader(graphShaderKey(state.requested));
@@ -232,10 +232,11 @@ describe('material graph tier plans', () => {
         // One structure is cheap enough to specialize even there.
         const one = longRender(1, d3d12);
         expect(one.state.requested.programs!.size).toBe(0);
-        // The same structures on Metal compile a fully specialized upgrade.
+        // The explicit budget covers 30 of these structures on Metal.
         const metal = longRender(40, {compileBackend: 'metal', compileSpeed: 1});
         expect(metal.events.map(e => e.type)).toEqual(['start']);
-        expect(metal.state.requested.programs!.size).toBe(0);
+        expect(metal.state.requested.specialized).toHaveLength(30);
+        expect(metal.state.requested.programs!.size).toBe(10);
         expect(metal.state.compileRole(metal.state.requested)).toBe('upgrade');
     });
 
@@ -473,7 +474,7 @@ describe('material graph tier plans', () => {
 
     it('offers the universal editing interpreter only within the background compile ceiling', () => {
         const universal = (compileBackend: 'metal' | 'd3d12') => {
-            setMaterialGraphPlanner({compileBackend});
+            setMaterialGraphPlanner({compileBackend, budget});
             const state = newState();
             state.request([new OpenPBRMaterial({graph: chainGraph(1)})]);
             return state.editingPlan();
@@ -502,7 +503,7 @@ describe('material graph tier plans', () => {
         expect(state.calibration.factor).toBeCloseTo(1);
     });
 
-    it('waits for a graph installation before registering the ordinary editing interpreter', () => {
+    it('uses the first graph installation without scheduling a second interpreter', () => {
         setMaterialGraphPlanner({compileBackend: 'metal'});
         const state = newState(), material = new OpenPBRMaterial();
         state.request([material]);
@@ -512,7 +513,9 @@ describe('material graph tier plans', () => {
         material.graph = chainGraph(1);
         state.request([material]);
         state.installShader(graphShaderKey(state.requested));
-        expect(state.prefetch(0)?.interpreterFamilies?.has(GraphOp.Noise)).toBe(true);
+        expect(materialGraphShader(state.active, true, true, [], {volume: false, coatFrames: true}).directGraph).toBe(true);
+        expect(state.editingPlan()).toBeUndefined();
+        expect(state.prefetch(0)).toBeUndefined();
     });
 
     it('limits the editing interpreter to the set families when all families are predicted too slow', () => {

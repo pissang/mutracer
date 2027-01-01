@@ -1,7 +1,7 @@
 import {WGPU_SCENE_FEATURE_BITS} from './WGPUSceneFeatures.js';
 import {MATERIAL_TEXTURE_FEATURE_BITS} from './materialTextureSlots.js';
 import {ALL_MATERIAL_SHADER_CAPABILITIES, LIGHT_SHADER_CAPABILITIES} from './shaderCapabilities.js';
-import type {TraceContinuation} from './volumeContinuation.js';
+import type {TraceContinuation, MaterialStages} from './volumeContinuation.js';
 import type {GraphPlan} from './materialGraph/state.js';
 import type {SceneEnvironmentCache} from './sceneLightChanges.js';
 import type {ShaderCapabilities} from './shaderCapabilities.js';
@@ -102,14 +102,26 @@ export function traceQueryStage(cache: Pick<WGPUShaderCache, 'createShaderModule
   }};
 }
 
+// A graph key can contain the complete graph. Keep the original strings
+// separate so each poll can compare them without escaping them as JSON.
+export interface TraceInputs {
+  graph: string;
+  shader: string;
+  settings: string;
+}
+export function sameTraceInputs(previous: TraceInputs | undefined, next: TraceInputs) {
+  return previous?.graph === next.graph && previous.shader === next.shader && previous.settings === next.settings;
+}
+
 /** One compiled shader configuration. Its compilation task owns all of these fields. */
 export interface TraceVariant {
-  material?: GPUComputePipeline[];
+  idlePrefetch?: 'unused' | 'adopted';
+  material?: MaterialStages;
   guidePipeline?: GPUComputePipeline;
   continuation?: TraceContinuation;
   graphKey: string;
   graphRevision: number;
-  baseSignature: string;
+  fallbackSignature: string;
   status: 'pending' | 'ready' | 'failed';
   settled: Promise<void>;
   capabilities: ShaderCapabilities;
@@ -150,3 +162,41 @@ export const editingShaderCapabilities = (required: ShaderCapabilities, universa
   // Graph emission adds emissive triangles to light sampling.
   LIGHT_CAPABILITIES: required.LIGHT_CAPABILITIES | (universal ? LIGHT_SHADER_CAPABILITIES.emissive : 0)
 });
+
+// Ordering only depends on the queue layout and lane mapping. Graph edits
+// with the same mapping can reuse both ordering pipelines and the trace.
+export function requestMaterialPipelines(
+  cache: Pick<WGPUShaderCache, 'createShaderModule' | 'createComputePipelineAsync'>,
+  layout: GPUPipelineLayout, trace: GPUShaderModule, source: string, direct = false
+) {
+  const label = 'Deferred graphs';
+  const graph = cache.createShaderModule({label, code: source});
+  const stages = direct ? ['graphPass'] : ['countHits', 'orderHits', 'graphPass'];
+  return Promise.all(stages.map(entryPoint =>
+    cache.createComputePipelineAsync({label, layout, compute: {entryPoint, module: entryPoint === 'graphPass' ? graph : trace}})));
+}
+
+type CompileRole = import('./shaderCompilePolicy.js').GraphCompileRole;
+export type TraceJob = {variant: TraceVariant; signature: string; role: CompileRole; run: () => Promise<void>; release: () => void};
+const MAX_QUEUED_COMPILES = 4;
+
+export function boundTraceJobs(jobs: TraceJob[], variants: Map<string, TraceVariant>) {
+  if (jobs.length > MAX_QUEUED_COMPILES) {
+    // A dropped variant stays pending, because a render that still wants it
+    // replaces it with a new request on its next frame. Background work goes first.
+    const background = jobs.findIndex((job) => job.role !== 'edit');
+    const obsolete = jobs.splice(background >= 0 ? background : 0, 1)[0];
+    if (variants.get(obsolete.signature) === obsolete.variant) variants.delete(obsolete.signature);
+    obsolete.release();
+  }
+}
+
+/** Moves a queued variant to the front of its class; a background variant an edit now needs becomes an edit. */
+export function prioritizeTraceJob(jobs: TraceJob[], variant: TraceVariant, role: CompileRole) {
+  const index = jobs.findIndex((job) => job.variant === variant);
+  if (index < 0) return false;
+  const [job] = jobs.splice(index, 1);
+  if (role === 'edit') job.role = 'edit';
+  jobs.push(job);
+  return true;
+}

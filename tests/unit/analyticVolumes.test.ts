@@ -85,6 +85,8 @@ it('preserves the shared uniform prefix and separates module keys across repeate
   expect(Array.from(full.slice(VOLUME_FLOATS + BOX_RECORD_FLOATS, 2 * VOLUME_FLOATS)))
     .toEqual([2,3,4,4,0,0,0,.5,Math.fround(.3),.5,1,.25]);
   expect(commit({...box, edgeFade:.2})).toEqual(tracking);
+  expect(commit(modulated)).toEqual(tracking);
+  expect(commit(modulated, box)).toEqual(tracking);
   expect(commit(scaled)).toEqual(single);
   expect(commit()).toEqual(empty);
   expect(uniform.vertexLayout).toHaveLength(8);

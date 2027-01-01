@@ -1,12 +1,11 @@
 import {DEFAULT_REGISTERS, EXTENDED_REGISTERS} from './bytecode.js';
-import {deferGraph} from './deferred.js';
 import {buildGraphProgram, type GraphProgram} from './interpreter.js';
 import type {GraphIR} from './ir.js';
 
-// Only graphs eligible for queued shading justify extending the packed
-// destination field. Keep the normal specialization cutoff elsewhere.
 export function sceneGraphProgram(graph: GraphIR) {
-    return buildGraphProgram(graph, deferGraph(graph) ? EXTENDED_REGISTERS : DEFAULT_REGISTERS);
+    const result = buildGraphProgram(graph, EXTENDED_REGISTERS);
+    if (result.program) result.program.queuedSurface = graph;
+    return result;
 }
 
 export function extendedProgram(program: GraphProgram | undefined) {

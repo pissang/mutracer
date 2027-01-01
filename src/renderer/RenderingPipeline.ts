@@ -282,6 +282,8 @@ export interface RenderPasses {
   aovReady?(kind: import('./aov.js').AovKind): boolean;
   /** Updates optional surface outputs without tracing beauty; false while compiling. */
   refineAovs?(camera: Camera, samples?: number): boolean;
+  /** A completed render may yield the device to speculative work until the next frame. */
+  setRenderFinished?(finished: boolean | 'offline'): void;
   restartAovs?(): void;
   getAovSamples?(): number;
   readAov?(kind: import('./aov.js').AovKind): Promise<{width: number; height: number; data: Float32Array | Uint32Array}>;

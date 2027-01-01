@@ -2,6 +2,21 @@ import {localMaterialIndex} from './materialIndices.js';
 import type Geometry from '../scene/Geometry.js';
 import {hasGeneratedVertexTangents} from '../util/geometry.js';
 
+// The optional packed tangent is the last per-vertex word. Predict the
+// layout after tangent generation without generating or uploading geometry.
+function vertexStride(tangentOffset: number, tangent: boolean) {
+  return tangentOffset + Number(tangent);
+}
+
+export function generatedTangentLayout(layout: Record<string, boolean | number>): Record<string, boolean | number> {
+  if (!layout.HAS_VERTEX_UV || layout.HAS_VERTEX_TANGENT) return {};
+  const sourceStride = Number(layout.ATTR_STRIDE);
+  const vertices = Number(layout.MATERIALINDEX_OFF) / sourceStride;
+  const stride = vertexStride(Number(layout.TANGENT_OFF), true);
+  if (!(sourceStride > 0) || !Number.isInteger(vertices) || !Number.isInteger(stride)) return {};
+  return {HAS_VERTEX_TANGENT: true, ATTR_STRIDE: stride, MATERIALINDEX_OFF: vertices * stride};
+}
+
 // Word offsets, not vec4 slots. Positions and both UV sets remain f32.
 // An absent secondary UV aliases the primary UV without duplicating its storage.
 export function compactVertexLayout(geometries: readonly Geometry[], normalFloat = false) {
@@ -18,7 +33,7 @@ export function compactVertexLayout(geometries: readonly Geometry[], normalFloat
   offsets[4] = stride;
   if (has('color')) stride += colorFloat ? 3 : 1;
   offsets[5] = stride;
-  if (has('tangent')) stride++;
+  stride = vertexStride(offsets[5], has('tangent'));
   const names = ['POSITION', 'NORMAL', 'UV', 'UV1', 'COLOR', 'TANGENT'];
   const constants: Record<string, boolean | number> = {ATTR_STRIDE: stride, USE_UV: has('uv') || has('uv1'),
     USE_VERTEX_COLOR: has('color'), COLOR_FLOAT: colorFloat, NORMAL_FLOAT: normalFloat, HAS_VERTEX_UV: has('uv') || has('uv1'),

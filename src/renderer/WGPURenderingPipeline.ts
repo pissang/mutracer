@@ -1,3 +1,4 @@
+import {encodeTraceTiles} from './traceTiles.js';
 import type {PreviewJitter} from './previewJitter.js';
 import {WEBGPU_RASTER_ALIGNMENT, type RasterWindow} from './rasterWindow.js';
 import {oidnHighlightWGSL} from './wgsl/oidnHighlight.wgsl.js';
@@ -15,7 +16,8 @@ import { WGPUCanvasSurface } from './WGPUCanvasSurface.js';
 import { WGPUScratchBuffer } from './WGPUScratchBuffer.js';
 import { WGPUScratchTexture } from './WGPUScratchTexture.js';
 import { ScratchPool } from './ScratchPool.js';
-import {captureMaterialQueue, type MaterialReceipt} from './materialReceipt.js';
+import {GPUReadbackPool} from './GPUReadbackPool.js';
+import {materialReadbackBytes, MaterialReadbacks, pendingMaterialChecks} from './materialReceipt.js';
 import { createTimeQuery, GPUTraceQueue } from './GPUTraceQueue.js';
 import { makeRenderPipeline, type TraceSettings, type RenderPipeline } from './renderPipeline.js';
 import { textureBytes } from './gpuMemory.js';
@@ -53,7 +55,7 @@ export interface WGPURenderingPipelineOptions {
   presentationFormat?: GPUTextureFormat;
   materialTextures?: MaterialTextureSelection;
   pathCompaction?: boolean; lightSampling?: import('./lightConstants.js').LightSamplingMode;
-  shaderPrefetch?: 'off' | 'editing';
+  shaderPrefetch?: WGPURayTracePass['shaderPrefetch'];
 }
 
 function makeWGPUAccumulationTarget(
@@ -186,15 +188,7 @@ query, getMemoryBytes: () => query ? query.resolveBuffer.size + query.resultBuff
   // Upgrade verification compares graph variants by GPU time per sample. Its own small
   // pool of readback buffers keeps several readbacks in flight behind a deep queue
   // without changing the shared timing readback used for scheduling.
-  const graphTimestamps = timeQuery ? scratch.get('graph verification timing', () => {
-    const free: GPUBuffer[] = [], all: GPUBuffer[] = [];
-    return {
-      acquire() { if (!free.length && all.length < 8) { const b = device.createBuffer({size: 16, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ}); all.push(b); free.push(b); } return free.pop(); },
-      release(buffer: GPUBuffer) { free.push(buffer); },
-      getMemoryBytes: () => all.length * 16,
-      dispose() { for (const b of all) b.destroy(); }
-    };
-  }) : undefined;
+  const graphTimestamps = timeQuery ? scratch.get('graph verification timing', () => new GPUReadbackPool(device, 16)) : undefined;
   const tileRender = makeTileRender();
   const tileRenderWithPredict = timeQuery ? makeTileRenderWithPredict(WORKGROUP_SIZE) : undefined;
   tileRender.setDesiredMsPerTile(maxTimePerTile);
@@ -317,24 +311,28 @@ output.color = color;
     rayTracePass.setJitter(jitterX / width, jitterY / height, previewJitter && execution ? execution.maxSamples : 0);
   }
 
-  const receipts: MaterialReceipt[] = [];
-  function sample(clear: boolean, tiles: [number, number], last = true) {
-    const encoder = device.createCommandEncoder();
+  const readbacks = new MaterialReadbacks(scratch.get('material receipts', () => new GPUReadbackPool(device, materialReadbackBytes)));
+  const {receipts} = readbacks;
+  function sample(clear: boolean, columns: number, rows: number, x = 0, y = 0, last = true) {
+    const parts = rayTracePass.materialQueue ? readbacks.tileParts(renderWidth, renderHeight, columns, rows, rayTracePass.materialStages?.stride, rayTracePass.materialQueue.size) : 1;
     rayTracePass.setSampleCount(sampleCount + sampleSequenceOffset);
-    rayTracePass.setSampleSequenceOffset(sampleSequenceOffset, sqrtRoulette, execution?.volumeLightSamples);
+    rayTracePass.setSampleSequenceOffset(sampleSequenceOffset, sqrtRoulette, execution?.volumeLightSamples, rows === 1 && parts > 1);
     _updateSeed(rasterWindow?.fullWidth ?? renderWidth, rasterWindow?.fullHeight ?? renderHeight);
+    for (let i = 0; i < parts;) {
+      const count = rayTracePass.graphs?.verifying ? 1 : readbacks.groupSize(parts - i);
+      submitTile(clear && i === 0, [columns, rows * parts], last && i + count === parts, x, y + rows * i, rows, count);
+      i += count;
+    }
+  }
+  function submitTile(clear: boolean, tiles: [number, number], last: boolean, x: number, y: number, step: number, count: number) {
+    const encoder = device.createCommandEncoder();
     const activeTimeQuery = timeQuery;
     const isUnmapped = activeTimeQuery?.resultBuffer.mapState === 'unmapped';
     // Timestamps are attributed to the graph variant that traced them (upgrade verification).
     const graphVariant = rayTracePass.graphs?.verifying ? rayTracePass.graphs.activeShaderKey : '';
-    const graphTimestamp = graphVariant && activeTimeQuery ? graphTimestamps?.acquire() : undefined;
-    const measuredCausticBatch=rayTracePass.createPass(
-      encoder,
-      clear,
-      tiles,
-      activeTimeQuery ? { querySet: activeTimeQuery.querySet } : undefined,
-      sampleCount
-    );
+    const graphTimestamp = graphVariant && activeTimeQuery ? graphTimestamps?.acquire(8) : undefined;
+    const measuredCausticBatch = encodeTraceTiles(device, scratch, encoder, rayTracePass, readbacks,
+      tiles, x, y, step, count, clear, last, sampleCount, activeTimeQuery?.querySet);
     sampledOutput = rayTracePass.getOutputBuffer();
     if (activeTimeQuery) {
       encoder.resolveQuerySet(
@@ -356,19 +354,15 @@ output.color = color;
       if (graphTimestamp) encoder.copyBufferToBuffer(activeTimeQuery.resolveBuffer, 0, graphTimestamp, 0, 16);
     }
 
-    const queue = rayTracePass.materialQueue;
-    const check = queue && captureMaterialQueue(device, encoder, queue, last);
     device.queue.submit([encoder.finish()]);
-    if (check) receipts.push(check());
 
     if (graphTimestamp) {
       const view = tileTimingGeneration, tileCount = tiles[0] * tiles[1];
       graphTimestamp.mapAsync(GPUMapMode.READ).then(() => {
         const times = new BigInt64Array(graphTimestamp.getMappedRange(), 0, 2);
         const ms = Number(times[1] - times[0]) / 1_000_000;
-        graphTimestamp.unmap();
         if (!disposed && ms > 0) rayTracePass.graphs?.recordGpuSample(graphVariant, view, ms * tileCount);
-      }).catch(() => { if (graphTimestamp.mapState === 'mapped') graphTimestamp.unmap(); }).finally(() => graphTimestamps!.release(graphTimestamp));
+      }).then(() => graphTimestamps!.release(graphTimestamp), () => graphTimestamps!.discard(graphTimestamp));
     }
 
     const submittedTileRenderWithPredict = tileRenderWithPredict;
@@ -754,7 +748,7 @@ label: 'Render complete image', size: { width, height }, format: displayTexture.
   // Starts or polls installation of the sampling shaders for this camera; true while any is pending.
   function compiling(camera: Camera, offline: boolean) {
     rayTracePass.setCamera(camera); aovCamera = camera;
-    rayTracePass.updatePipeline();
+    rayTracePass.updatePipeline(offline);
     if(graphGeneration !== (rayTracePass.graphs?.generation ?? 0)) { graphGeneration = rayTracePass.graphs?.generation ?? 0; isFirstFrame = true; }
     const pipelineError = rayTracePass.getPipelineError(); if (pipelineError) throw pipelineError;
     // Keep polling installation, but submit no offline samples with the
@@ -784,11 +778,10 @@ label: 'Render complete image', size: { width, height }, format: displayTexture.
 
     // Never expose a partly traced sample. Ignore receipts invalidated by a restart.
     if (receipts.length && !isFirstFrame) {
-      if (receipts.some(r => r.valid === undefined)) return true;
-      const valid = receipts.every(r => r.valid), completed = receipts.filter(r => r.last).length;
-      receipts.length = 0;
-      if (!valid) {
-        rayTracePass.rejectMaterialQueue();
+      const completed = readbacks.consume();
+      if (completed === 'pending') return true;
+      if (typeof completed !== 'number') {
+        if (completed === 'invalid') rayTracePass.rejectMaterialQueue(offlineSamplesPerBatch > 0);
         isFirstFrame = true;
         return true;
       }
@@ -799,7 +792,7 @@ label: 'Render complete image', size: { width, height }, format: displayTexture.
     }
     const resetAccumulation = isFirstFrame;
     if (resetAccumulation) {
-      receipts.length = 0; aov.reset();
+      readbacks.reset(); aov.reset();
       postProcessPending = false;
       bloomSamples = 0;
       denoiseValid = false;
@@ -807,7 +800,6 @@ label: 'Render complete image', size: { width, height }, format: displayTexture.
       elapsedTileTime = undefined;
       (tileRenderWithPredict || tileRender).reset();
 
-      // Reset
       isFirstFrame = false;
       sampleCount = 0;
     }
@@ -841,6 +833,7 @@ label: 'Render complete image', size: { width, height }, format: displayTexture.
     }
 
     const frameSampleCount = sampleCount;
+    readbacks.beginBatch(frameSampleCount, rayTracePass.materialStages?.paired && (!!previewJitter || (offlineSamplesPerBatch > 1 && maxSamples > 1)), rayTracePass.materialTransmission);
     const sampleTimeMs = lastGpuTraceTiming?.estimatedFullFrameTimeMs;
     const realtime = offlineSamplesPerBatch === 0 && batchSamples;
     const realtimeBudget = Math.min(maxTimePerTile, realtimeBatchBudgetMs);
@@ -881,14 +874,13 @@ label: 'Render complete image', size: { width, height }, format: displayTexture.
       }
 
       if (columns * rows === 1) {
-        rayTracePass.setSampleTiles(1, 1, 0, 0);
         let samplesSubmitted = 0;
         while (
           samplesSubmitted < samplesPerFrame &&
           sampleCount < renderSampleTarget &&
           sampleCount < batchTarget
         ) {
-          sample(sampleCount === 0, [1, 1]);
+          sample(sampleCount === 0, 1, 1);
           sampleCount++;
           samplesSubmitted++;
           if (realtime && !isPredictingFrame && sampleTimeMs !== undefined) traceQueue.track(sampleTimeMs);
@@ -899,8 +891,7 @@ label: 'Render complete image', size: { width, height }, format: displayTexture.
           }
         }
       } else {
-        rayTracePass.setSampleTiles(columns, rows, xIndex, yIndex);
-        sample(sampleCount === 0 && isFirstTile, [columns, rows], isLastTile);
+        sample(sampleCount === 0 && isFirstTile, columns, rows, xIndex, yIndex, isLastTile);
         if (realtime && !isPredictingFrame && sampleTimeMs !== undefined) traceQueue.track(sampleTimeMs / (columns * rows));
         if (isLastTile) sampleCount++;
       }
@@ -910,6 +901,7 @@ label: 'Render complete image', size: { width, height }, format: displayTexture.
       sampleCount < renderSampleTarget
     );
 
+    readbacks.submitted();
     // Preserve the tile schedule. Publish the batch only after every header is verified.
     if (receipts.length) { sampleCount = frameSampleCount; return true; }
     return finishTrace(camera, frameSampleCount, maxSamples, realtime);
@@ -1635,6 +1627,7 @@ label: 'Render complete image', size: { width, height }, format: displayTexture.
     setRealtimeDeferPostProcess(defer) { realtimeDeferPostProcess = defer; },
     getRealtimeSampleTime() { return lastGpuTraceTiming?.estimatedFullFrameTimeMs; },
     getRealtimeTileTime() { return lastGpuTraceTiming?.tileTimePerSampleMs; },
+    pendingTraceChecks() { return isFirstFrame ? undefined : pendingMaterialChecks(receipts); },
     whenTraceAvailable() { return traceQueue.whenAvailable(); },
     get presentationComplete() { return !!presentationTexture || (!!execution?.viewportGuides && resolvedSamples > 0); },
     get presentationDenoised() { return presentationDenoised; },
@@ -1651,11 +1644,11 @@ label: 'Render complete image', size: { width, height }, format: displayTexture.
         bytes: aov.bytes + rayTracePass.getTargetMemoryBytes(targetKey) + rayTraceOutputPass.getMemoryBytes() + textureBytes(presentationTexture) + displayPostProcess.getMemoryBytes() + (denoisedBuffer?.size ?? 0)
 };
     },
-    isFirstFrame() {
-      return isFirstFrame;
-    },
+    isFirstFrame() { return isFirstFrame; },
+    setRenderFinished(finished) { rayTracePass.renderFinished(targetKey, finished); },
 
     restartSamples() {
+      rayTracePass.renderFinished(targetKey, false);
       aov.reset();
       // Input edits reset accumulation, not learned throughput. Re-arming a
       // hidden probe here starves continuously changing scenes of visible samples.

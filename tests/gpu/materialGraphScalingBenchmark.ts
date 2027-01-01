@@ -111,7 +111,7 @@ interface RunOptions {
   /** `parameter` edits change only parameter values of the same structure; `lobe` edits switch the first
    * material to another lobe each time (coat, fuzz, thin film, transmission, subsurface, anisotropy), as
    * switching material presets does. Default structure. */ editKind?: 'structure' | 'parameter' | 'lobe';
-  /** Engine `shaderPrefetch`. Default off. */ shaderPrefetch?: 'off' | 'editing';
+  /** Engine `shaderPrefetch`. Default off. */ shaderPrefetch?: 'off' | 'idle' | 'editing';
   /** Lobe sequence of `lobe` edits. Default coat, fuzz, thinfilm, transmission, subsurface, anisotropy. */ lobeOrder?: string[];
   /** Debug compile speed factor (slow device simulation). */ compileSpeed?: number;
   /** Debug compile-cost shape, e.g. 'd3d12' on a Mac. */ compileBackend?: GraphCompilerBackend;

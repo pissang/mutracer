@@ -31,3 +31,11 @@ it('requests only supported optional features and preserves the existing adapter
 it('rejects the removed backend selection', () => {
   expect(() => new Engine({canvas, backend: 'webgl' as never})).toThrow('requires WebGPU');
 });
+
+it.each([undefined, 'off', 'idle', 'editing'] as const)('opts in to WebGPU material prefetch only when requested (%s)', async shaderPrefetch => {
+  const engine = new Engine({canvas, device: device(), shaderPrefetch});
+  try {
+    await engine.init();
+    expect(vi.mocked(makeWGPURenderTargets).mock.calls.at(-1)?.[2]?.shaderPrefetch).toBe(shaderPrefetch ?? 'off');
+  } finally { engine.dispose(); }
+});

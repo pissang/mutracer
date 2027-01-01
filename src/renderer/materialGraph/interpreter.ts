@@ -97,6 +97,8 @@ const geometryWidth = (name: string) => name === 'texcoord' ? 2 : 3;
 /** One entry point: instructions plus the terminals it writes. */
 export interface GraphProgramEntry { instructions: number[]; terminals: string[] }
 export interface GraphProgram {
+    /** Original structure for the compiled surface pass. */
+    queuedSurface?: GraphIR;
     surface: GraphProgramEntry;
     opacity: GraphProgramEntry;
     emission: GraphProgramEntry;
@@ -332,11 +334,20 @@ export function graphInterpreterShader(fields: readonly string[], salt = 0, fami
         // dominates. Otherwise share four loads and read later operands on demand.
         const a = (k: number) => decodePrefix ? `(*args)[${k}]` : k < 4 ? `x${k}` : `mx_arg(rec,${k},base,ctx,regs)`;
         const kase = (family: GraphOp, code: string) => !families || families.has(family) ? code : '';
-        const uses = (op: GraphOp, ...subs: number[]) => !ops || subs.some(sub => ops.get(op)?.has(sub));
+        // Keep the common arithmetic cases together. Changing an operator
+        // in a shadow or light query should not evict the tracing pipeline.
+        const scalar = ['x + y', 'x - y', 'x * y', 'x / y'];
+        const uses = (op: GraphOp, ...subs: number[]) => !ops ||
+            subs.some(sub => op === GraphOp.Binary && sub < scalar.length || ops.get(op)?.has(sub));
         const cases = (op: GraphOp, values: string[]) => values.map((value, i) =>
             uses(op, i) ? `        case ${i}: { return ${value}; }` : '').join('\n');
         const unary = cases(GraphOp.Unary, graphUnary.map(name => name === 'normalize' ? 'select(normalize(x),sign(x),w==1)' : `${name === 'ln' ? 'log' : name}(x)`));
         const store = storeFor(fields);
+        // The editable decoder accepts arbitrary selectors and geometry. Folded
+        // stores and scalar arithmetic need neither the general operand decoder
+        // nor the full opcode switch. Keep the instruction stream unchanged.
+        const editable = !s && !directOperands && !sharedOpacity && !ops && !!families?.has(GraphOp.Binary);
+        const operandMask = operandCode(OperandKind.Parameter, 1, 0, 0) - 1;
         return /* wgsl */`fn mx_exec${s}(rec: i32, op: i32, sub: i32, w: i32, color: bool, ${decodePrefix ? `args: ptr<function, array<vec4f, ${GRAPH_INTERPRETER_OPERANDS}>>, ctx: MXContext` : `x0: vec4f, x1: vec4f, x2: vec4f, x3: vec4f, base: i32, ctx: MXContext, regs: ptr<function, array<vec4f, ${R}>>`}) -> vec4f {
   switch op {
 ${kase(GraphOp.Unary, `    case ${GraphOp.Unary}: {
@@ -349,7 +360,7 @@ ${unary}
 ${kase(GraphOp.Binary, `    case ${GraphOp.Binary}: {
       let x = ${a(0)}; let y = ${a(1)};
       switch sub {
-${cases(GraphOp.Binary, ['x + y', 'x - y', 'x * y', 'x / y', 'x - y * floor(x / y)', 'pow(x, y)', 'min(x, y)', 'max(x, y)', 'vec4f(dot(x, y))', 'vec4f(cross(x.xyz, y.xyz), 0.0)', 'atan2(x, y)'])}
+${cases(GraphOp.Binary, [...scalar, 'x - y * floor(x / y)', 'pow(x, y)', 'min(x, y)', 'max(x, y)', 'vec4f(dot(x, y))', 'vec4f(cross(x.xyz, y.xyz), 0.0)', 'atan2(x, y)'])}
         case ${SCALE_CHAIN}: { let scaled = x * y; return scaled * ${a(2)}; }
         case ${SLOPE}: { let delta = y.x - ${a(2)}.x; return x * delta; }
         default: { return x; }
@@ -503,7 +514,14 @@ ${store}
 /** Runs \`count\` instruction records starting at record \`program\`. */
 fn mx_run${s}(program: i32, count: i32, base: i32, ${sharedOpacity && !s ? 'initialContext: MXContext, opacityStart: i32' : 'ctx: MXContext'}, result: ptr<function, MXResult>) {
 ${sharedOpacity && !s ? `  var ctx = initialContext;` : ''}
-  var regs: array<vec4f, ${R}>;${geometryRegisters ? `
+${editable ? `  if (count == 1) {
+    let store = vec4i(mx_codes(program));
+    if ((store.x & ${(1<<OP_BITS)-1}) == ${GraphOp.Store} && store.y >= 0 && (store.y & ${operandMask & ~7}) == 0) {
+      mx_store((store.x >> ${OP_BITS}u) & ${(1<<SUB_BITS)-1}, mx_canon(mx_parameter(base, store.y >> 8u), store.y & 7), result);
+      return;
+    }
+  }
+` : ''}  var regs: array<vec4f, ${R}>;${geometryRegisters ? `
   regs[${registers}]=vec4f(ctx.uv,0.0,0.0);
   regs[${registers + 1}]=mx_geometry(1,ctx);
   regs[${registers + 2}]=vec4f(ctx.normal,0.0);
@@ -515,7 +533,16 @@ ${sharedOpacity && !s ? `    if(pc == opacityStart) { ctx.normal = vec3f(0.0,0.0
     let row = vec4i(mx_codes(rec));
     let bits = row.x;
     let header = vec4i(bits & ${(1<<OP_BITS)-1}, (bits >> ${OP_BITS}u) & ${(1<<SUB_BITS)-1}, (bits >> ${DEST_SHIFT}u) & ${registers-1}, bits >> ${typeShift(!!options.extended)}u);
-${decodePrefix ? `    var args: array<vec4f, ${GRAPH_INTERPRETER_OPERANDS}>;
+${editable ? `    if (header.x == ${GraphOp.Binary} && header.y < ${scalar.length} && (header.w & 15) == 1 &&
+        (row.y & ${operandMask}) == ${operandCode(OperandKind.Register,0,0,1)} && (row.z & ${operandMask}) == ${operandCode(OperandKind.Parameter,0,0,1)}) {
+      let x = regs[row.y >> 8u].x;
+      let y = mx_parameter(base, row.z >> 8u).x;
+      var value = ${scalar[0]};
+${scalar.slice(1).map((expression,i) => `      if (header.y == ${i + 1}) { value = ${expression}; }`).join('\n')}
+      regs[header.z] = vec4f(value);
+      continue;
+    }
+` : ''}${decodePrefix ? `    var args: array<vec4f, ${GRAPH_INTERPRETER_OPERANDS}>;
     let counts = array<i32,${operandCounts.length}>(${operandCounts.join(",")});
     for(var k=0;k<counts[clamp(header.x,0,${operandCounts.length-1})];k++){ args[k]=mx_arg(rec,k,base,${geometryRegisters ? '' : 'ctx,'}&regs); }
     if(header.x == ${GraphOp.Store}) { mx_store${s}(header.y,args[0],result); continue; }

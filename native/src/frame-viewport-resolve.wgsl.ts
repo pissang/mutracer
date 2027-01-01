@@ -39,7 +39,7 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
   }
   let guides = resolveViewportMaterial(surface.xyz, pixel, spatial);
   let at = vec2i(id.xy);
-  if (params.resolveAccumulation != 0u) {
+  if (params.resolveAccumulation == 1u) {
     let count = max(spatialNormal[source].w, 1.0);
     let hit = albedoSum[source].a;
     let sum = colorSum[source];
@@ -47,6 +47,8 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
     let rgb = surface / select(count, hit, hit > 0.0);
     let alpha = select(sum.a / count, saturate(hit / count), params.flatBackground.a > 0.5);
     textureStore(color, at, vec4f(rgb, alpha));
+  } else if (params.resolveAccumulation == 0u) {
+    textureStore(color, at, colorSum[source]);
   }
   textureStore(normal, at, vec4f(guides.normal, guides.roughness));
   textureStore(depth, at, vec4f(surface.w));

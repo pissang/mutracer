@@ -1,3 +1,4 @@
+import {isCausticSpecular} from '../caustics.js';
 import Texture, {isTextureDataSource} from '../../scene/Texture.js';
 import type OpenPBRMaterial from '../../scene/OpenPBRMaterial.js';
 import {isProceduralSkyImage} from '../../scene/skyParameters.js';
@@ -97,11 +98,11 @@ export class SlotTextures {
         }
         return texture;
     }
-    lower(material: OpenPBRMaterial): OpenPBRMaterial | undefined {
-        const result = materialSlotPlan(material);
+    lower(material: OpenPBRMaterial, compiledSurface = false): OpenPBRMaterial | undefined {
+        const result = materialSlotPlan(material, compiledSurface);
         if (!result) return;
         const {plan, sources} = result;
-        const lowered = Object.assign(Object.create(Object.getPrototypeOf(material)), material, plan.values) as OpenPBRMaterial;
+        const {lowered} = result;
         lowered.aovId = material.aovId;
         const overrides: Partial<OpenPBRMaterial> = {...plan.values};
         try {
@@ -121,7 +122,7 @@ export class SlotTextures {
 }
 
 /** Pure classification shared by parameter updates and resource preparation. */
-export function materialSlotPlan(material: OpenPBRMaterial) {
+export function materialSlotPlan(material: OpenPBRMaterial, compiledSurface = false) {
     if (!material.graph || material.uvProjection !== 'none') return;
     const normalized = normalizeGraph(material.graph), images = new Map<string, {srgb: boolean; bounded: boolean}>(), sources = new Map<string, Texture>();
     for (const node of normalized.nodes) {
@@ -144,5 +145,10 @@ export function materialSlotPlan(material: OpenPBRMaterial) {
     // feeds that conversion instead, so these contexts cannot share a slot.
     if ('specularRoughness' in plan.values && material.specularAnisotropy > 0 &&
         (material.specularAnisotropyModel === 'gltf' || material.anisotropyMap)) return;
-    return {plan, sources};
+    const lowered = Object.assign(Object.create(Object.getPrototypeOf(material)), material, plan.values) as OpenPBRMaterial;
+    // Smooth casters use ordinary slots because caustic integrators cannot
+    // query a compiled graph at arbitrary light vertices. Classify edits
+    // with the same resolved values before choosing a texture-table update.
+    if (compiledSurface && !isCausticSpecular(lowered)) return;
+    return {plan, sources, lowered};
 }

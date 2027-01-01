@@ -24,7 +24,9 @@ export function nativeShaderVariant(id: number, constants: Record<string, boolea
   // Both beauty and temporal targets carry the optional material module in the
   // same cached packet. NUL cannot occur in WGSL.
   const material = features.materialHooks?.deferred;
-  const bytes = new TextEncoder().encode(material ? wgsl + '\0' + material : wgsl); generated++;
+  // An empty ordering section denotes evaluation in arrival order.
+  const boundary = features.materialHooks?.directGraph ? '\0\0' : '\0';
+  const bytes = new TextEncoder().encode(material ? wgsl + boundary + material : wgsl); generated++;
   variants.set(hash, {signature, bytes});
   if (!previous) order.push(hash);
   if (order.length > 32) variants.delete(order.shift()!);

@@ -1,13 +1,16 @@
-import {deferGraph} from '../../src/renderer/materialGraph/deferred.js';
-import {extendedProgram,sceneGraphProgram} from '../../src/renderer/materialGraph/fixed.js';
+import {packPaneFlags} from '../../src/renderer/straightPane.js';
+import {sceneGraphProgram} from '../../src/renderer/materialGraph/fixed.js';
 import {type GraphProgram} from '../../src/renderer/materialGraph/interpreter.js';
-import {type GraphBinding,appendGraphPrograms,graphInterpreterBytes,graphSourceEstimate,instructionCount,interpreterConfig} from '../../src/renderer/materialGraph/programs.js';
-import {DEFAULT_GRAPH_COMPILE_MODEL,DEFAULT_GRAPH_TIER_BUDGET,interpreterCompileMs,planGraphTiers} from '../../src/renderer/materialGraph/planner.js';
+import {type GraphBinding, fixedGraphPlan, packGraphBuffer, type interpreterConfig} from '../../src/renderer/materialGraph/programs.js';
 import {graphEmissionProposal} from '../../src/renderer/materialEmission.js';
-import MaterialState from '../../src/scene/MaterialState.js';
+import MaterialState, {resolveMaterialAlphaMode} from '../../src/scene/MaterialState.js';
+import type Geometry from '../../src/scene/Geometry.js';
+import type MaterialData from '../../src/renderer/MaterialData.js';
+import {MATERIAL_SHADER_CAPABILITIES} from '../../src/renderer/shaderCapabilities.js';
+import {materialUsesTransmission, wgpuMaterialConstants} from '../../src/renderer/wgpuMaterialConstants.js';
 import type TextureState from '../../src/scene/TextureState.js';
 import {GRAPH as G} from './layout.js';
-import {graphTypes,graphPorts,graphTerminals,GraphSource,type GraphIR} from '../../src/renderer/materialGraph/ir.js';
+import {graphCategories,graphGeometry,graphTypes,graphPorts,graphTerminals,GraphSource,type GraphIR} from '../../src/renderer/materialGraph/ir.js';
 import {generateGraphIR} from '../../src/renderer/materialGraph/generate.js';
 import {validateGraphIR} from '../../src/renderer/materialGraph/validate.js';
 import {graphContextDiagnostics} from '../../src/renderer/materialGraph/context.js';
@@ -74,7 +77,46 @@ export function refreshNativeGraph(material:NativeMaterial) {
 export function inheritNativeGraph(next:MaterialState,previous:MaterialState) {
     if(next instanceof NativeMaterial) {next.previousGraph=previous instanceof NativeMaterial?previous.effectiveGraph:undefined;refreshNativeGraph(next);}
 }
-export function nativeGraphFrame(material:MaterialState):boolean {return material instanceof NativeMaterial && !!material.effectiveGraph?.ir.terminal.length;}
+function usesFrame(graph: GraphIR) {
+    for (let i = 0; i < graph.nodes.length; i += 5) {
+        const category = graphCategories[graph.nodes[i]];
+        if (category === 'tangent' || category === 'bitangent' || category === 'normalmap' ||
+            category === 'gltf_normalmap' || category === 'transformnormal') return true;
+    }
+    for (let i = 0; i < graph.inputs.length; i += 5) {
+        if (graph.inputs[i + 2] !== GraphSource.Geometry) continue;
+        const geometry = graphGeometry[graph.inputs[i + 3]];
+        if (geometry === 'tangent' || geometry === 'bitangent') return true;
+    }
+    return false;
+}
+
+// Mirror the browser's feature selection. A parameter edit may turn a zero
+// weight on, so specialize on terminal presence, never its current value.
+export function nativeMaterialConstants(materials: MaterialState[], table: MaterialData, geometry: Geometry, bevel: number) {
+    const constants = wgpuMaterialConstants(materials, table, geometry, bevel);
+    for (const m of materials) {
+        const graph = m instanceof NativeMaterial && m.effectiveGraph?.ir;
+        if (!graph || !graph.terminal.length) continue;
+        // A compatible graph edit can start reading the second UV set.
+        constants.USE_UV1 = true;
+        const normals = graphHasTerminal(graph, 'normal') || graphHasTerminal(graph, 'coatNormal');
+        if (normals) constants.USE_COAT_NORMAL_FRAMES = true;
+        if (normals || m.specularAnisotropy > 0 || m.coatAnisotropy > 0 ||
+            graphHasTerminal(graph, 'specularAnisotropy') || graphHasTerminal(graph, 'coatAnisotropy') || usesFrame(graph)) {
+            constants.USE_ANISOTROPY_DIRECTIONS = true;
+            constants.USE_TANGENT = geometry.tangent != null;
+        }
+        if (nativeGraphOpacity(m)) constants.HAS_ALPHA = constants.HAS_ALPHA_MASK = constants.HAS_ALPHA_BLEND = true;
+        if (graphHasTerminal(graph, 'transmissionWeight')) {
+            constants.MATERIAL_CAPABILITIES = Number(constants.MATERIAL_CAPABILITIES) | MATERIAL_SHADER_CAPABILITIES.transmission;
+        }
+        if (graphHasTerminal(graph, 'coatWeight')) constants.HAS_COAT = true;
+        if (graphHasTerminal(graph, 'fuzzWeight')) constants.HAS_FUZZ = true;
+        if (graphHasTerminal(graph, 'thinFilmWeight')) constants.HAS_THIN_FILM = true;
+    }
+    return constants;
+}
 export function nativeGraphOpacity(material:MaterialState):boolean {return material instanceof NativeMaterial && !!material.effectiveGraph && (graphHasTerminal(material.effectiveGraph.ir,'opacity') || graphHasTerminal(material.effectiveGraph.ir,'shadowOpacity'));}
 /** Browser-compatible caster exclusion for the graph terminals actually evaluated by native. */
 export function nativeGraphAffectsCausticCaster(material:MaterialState):boolean {
@@ -92,6 +134,9 @@ export function nativeGraphTextures(materials:MaterialState[]):TextureState[] {
     return textures;
 }
 export interface NativeGraphPlan {
+    opaque: boolean;
+    targetCapabilities?: number;
+    volumeReplay: boolean;
     key:string;
     structures:GraphIR[];
     specialized:GraphIR[];
@@ -99,45 +144,36 @@ export interface NativeGraphPlan {
     interpreter?:ReturnType<typeof interpreterConfig>;
     diagnostics:NativeGraphDiagnostic[];
 }
-/** Native commits install one final variant. Without measured hit counts use the
- * same equal per-material weights as the browser's cold planner. */
+/** Stable program IDs also address the inline fallback and auxiliary queries. */
 export function nativeGraphPlan(materials:MaterialState[]):NativeGraphPlan {
-    const graphs=new Map<string,GraphIR>(),usage=new Map<string,number>(),diagnostics:NativeGraphDiagnostic[]=[];
+    const graphs=new Map<string,GraphIR>(),diagnostics:NativeGraphDiagnostic[]=[];
     for(const material of materials)if(material instanceof NativeMaterial) {
         diagnostics.push(...material.graphDiagnostics);
         const graph=material.effectiveGraph?.ir;
         if(!graph?.terminal.length)continue;
         const key=graphStructureKey(graph);
         graphs.set(key,graph);
-        usage.set(key,(usage.get(key)??0)+1);
     }
     const keys=Array.from(graphs.keys()).sort(),structures=keys.map(key=>graphs.get(key)!);
-    const programs=new Map<string,GraphProgram>();
-    if(!keys.length)return {key:'',structures,specialized:[],programs,diagnostics};
-    const model=DEFAULT_GRAPH_COMPILE_MODEL;
-    const candidates=keys.map(key=>{
-        const ir=graphs.get(key)!,program=sceneGraphProgram(ir).program;
-        if(program)programs.set(key,program);
-        return {key,usage:usage.get(key)!,instructions:instructionCount(program),...graphSourceEstimate(ir,model)};
-    });
-    // Like Web, keep one closed interpreter for sets with large queued graphs.
-    // Otherwise specializing part of the set reintroduces inlined evaluators.
-    const extended=Array.from(programs.values()).some(extendedProgram);
-    const cost=graphInterpreterBytes(interpreterConfig(Array.from(programs.values())));
-    const decision=planGraphTiers(candidates,model,DEFAULT_GRAPH_TIER_BUDGET,interpreterCompileMs(cost,model));
-    const specialized:GraphIR[]=[];
-    for(const key of keys)if(!programs.has(key) || (!extended && decision.specialized.has(key))) {
-        specialized.push(graphs.get(key)!);
-        programs.delete(key);
-    }
-    // The same topology set with different usage weights may choose a different split.
-    const key=keys.map(k=>programs.has(k)?'-'+k:k).join('\n');
-    return {key,structures,specialized,programs,diagnostics,
-        interpreter:programs.size?interpreterConfig(Array.from(programs.values())):undefined};
+    const plan = fixedGraphPlan(structures, (graph, i) => ({key: keys[i], program: sceneGraphProgram(graph).program}));
+    return {key: keys.join('\n'), structures, diagnostics, ...nativeGraphTransport(materials, structures), ...plan};
 }
-// Only a hint for scene compilation. The target still checks the exact shader and sampling mode.
-export function deferredCandidate(plan: NativeGraphPlan) {
-    return !!plan.interpreter && (plan.specialized.some(deferGraph) || Array.from(plan.programs.values()).some(extendedProgram));
+
+// Parameter-only changes keep the existing graph programs and structure IDs.
+export function refreshNativeGraphTransport(plan: NativeGraphPlan | undefined, materials: MaterialState[]) {
+    return plan && {...plan, ...nativeGraphTransport(materials, plan.structures)};
+}
+function nativeGraphTransport(materials: MaterialState[], structures: GraphIR[]) {
+    // Native retains transmission support across edits. Re-evaluate the path
+    // bound with the materials, independently of the cached pipeline.
+    const opaque = materials.every(m => !materialUsesTransmission(m) && !m.subsurfaceWeight && resolveMaterialAlphaMode(m) === 'opaque') &&
+        !structures.some(g => graphHasTerminal(g, 'transmissionWeight') || graphHasTerminal(g, 'opacity'));
+    const volumeReplay = materials.some(m => m.baseMetalness !== 0 || resolveMaterialAlphaMode(m) !== 'opaque') ||
+        structures.some(g => graphHasTerminal(g, 'baseMetalness') || graphHasTerminal(g, 'opacity'));
+    // A solid index-matched boundary still needs delta MIS without any thin panes.
+    const caps = MATERIAL_SHADER_CAPABILITIES;
+    const targetCapabilities = opaque ? caps.metal : materials.some(m => m.thinWalled) ? undefined : caps.metal | caps.transmission;
+    return {opaque, targetCapabilities, volumeReplay};
 }
 export function nativeEmissionProposal(material:MaterialState) {
     if(material.unlit || material.shadowCatcher || !(material instanceof NativeMaterial))return;
@@ -151,7 +187,11 @@ const emissionOffset=fields.find(f=>f.name==='emission')!.offset/4;
 const alpha=fields.find(f=>f.name==='alphaMode')!.offset/4,padding=fields.find(f=>f.name==='_padding1')!.offset/4;
 /** Browser-compatible parameter records; no graph returns the original allocation. */
 export function packNativeGraphs(buffer:Float32Array,materials:MaterialState[],textures:TextureState[],caustics=false,plan=nativeGraphPlan(materials)):Float32Array {
-    if(!plan.key)return buffer;
+    // Graph IDs disqualify panes. Pack flags only after assigning them.
+    const data = plan.key ? packPrograms(buffer, materials, textures, caustics, plan) : buffer;
+    return packPaneFlags(data, materials.length);
+}
+function packPrograms(buffer: Float32Array, materials: MaterialState[], textures: TextureState[], caustics: boolean, plan: NativeGraphPlan) {
     const keys=plan.specialized.map(graphStructureKey),chunks:(number[] | Float32Array)[]=[],interpreted:GraphBinding[]=[];
     for(let i=0;i<materials.length;i++) {
         const material=materials[i];
@@ -175,11 +215,7 @@ export function packNativeGraphs(buffer:Float32Array,materials:MaterialState[],t
         chunks.push(material.emissionColor.slice(),[material.emissionLuminance]);
         for(let j=0;j<generated.parameters.length;j+=4)chunks.push(generated.parameters.slice(j,j+4));
     }
-    const headers=appendGraphPrograms(chunks,buffer.length/MATERIAL_FLOAT_COUNT,plan.programs,interpreted);
-    for(const [index,key] of interpreted)buffer[index*MATERIAL_FLOAT_COUNT+padding]=-headers.get(key)!;
-    const result=new Float32Array(buffer.length+chunks.length*MATERIAL_FLOAT_COUNT);result.set(buffer);
-    for(let i=0;i<chunks.length;i++)result.set(chunks[i],buffer.length+i*MATERIAL_FLOAT_COUNT);
-    return result;
+    return packGraphBuffer(buffer,chunks,plan.programs,interpreted,padding);
 }
 export function decodeNativeGraph(u:Uint32Array,f:Float32Array,at:number,textures:TextureState[]):NativeGraph|undefined {
     if(!at)return undefined;

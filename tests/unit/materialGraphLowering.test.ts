@@ -4,6 +4,7 @@ import OpenPBRMaterial from '../../src/scene/OpenPBRMaterial.js';
 import Texture from '../../src/scene/Texture.js';
 import {SlotTextures,materialSlotPlan,slotTextureSource,slotTextureSources} from '../../src/renderer/materialGraph/slotTextures.js';
 import {MaterialGraphState} from '../../src/renderer/materialGraph/state.js';
+import {loadMaterialGraphRuntime} from '../../src/renderer/materialGraph/lazy';
 import {MaterialChangeTracker} from '../../src/renderer/materialChanges.js';
 import {planIndependentTextures} from '../../src/renderer/WGPUBindlessTextures.js';
 import {materialLayoutFields} from '../../src/renderer/materialLayoutSchema.js';
@@ -37,6 +38,39 @@ describe('library graph slot lowering',()=>{
         expect(second.roughnessMap).toBe(first.roughnessMap);expect(second.specularRoughness).toBe(.7);
         expect(lowering.lower(new OpenPBRMaterial({graph}))!.roughnessMap).toBe(first.roughnessMap);
         texture.markUpdated();expect(lowering.lower(material)!.roughnessMap!.image).not.toBe(first.roughnessMap!.image);
+    });
+    it('preserves image nodes for compiled surface programs when the renderer supports them',()=>{
+        const {material,texture}=fixture(),state=new MaterialGraphState();
+        state.interpreterAvailable=true;
+        state.request([material]);
+        expect(state.requested.structures).toHaveLength(1);
+        expect(state.renderMaterials([material])[0]).toBe(material);
+        expect(state.textures()).toContain(texture);
+    });
+    it('excludes a compatible smooth mirror image from the compiled topology count',()=>{
+        const {material,graph}=fixture(),state=new MaterialGraphState();
+        state.interpreterAvailable=true;
+        material.baseMetalness=1;
+        graph.setInput('gain','in2',{type:'float',value:.05});
+        state.request([material]);
+        expect(state.diagnosticsState).toMatchObject({status:'idle',topologyCount:0});
+        expect(state.renderMaterials([material])[0].roughnessMap).toBeDefined();
+        graph.setInput('gain','in2',{type:'float',value:.5});
+        state.request([material]);
+        expect(state.diagnosticsState).toMatchObject({status:'compiling',topologyCount:1});
+    });
+    it('rebuilds the texture table in both directions when a graph becomes a smooth caster', async () => {
+        await loadMaterialGraphRuntime();
+        const {material,graph}=fixture(), tracker=new MaterialChangeTracker();
+        material.baseMetalness=1;
+        tracker.capture([material]);
+        for(const weight of [.05,.5]) {
+            graph.setInput('gain','in2',{type:'float',value:weight});
+            expect(tracker.classify([material]).level).toBe('textures');
+            tracker.capture([material]);
+        }
+        graph.setInput('gain','in2',{type:'float',value:.4});
+        expect(tracker.classify([material]).level).toBe('params');
     });
     it('updates lowerable gain edits without scheduling graph compilation or texture rebuilds',()=>{
         const {material,graph}=fixture(),state=new MaterialGraphState(),tracker=new MaterialChangeTracker();

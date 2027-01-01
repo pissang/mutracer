@@ -11,8 +11,8 @@ mod pipelines;
 mod resolve;
 use crate::*;
 pub(crate) use metadata::reproject_metadata;
-pub(crate) use pipelines::create_pipelines;
 use pipelines::display_source;
+pub(crate) use pipelines::{create_pipelines, viewport_guides};
 pub(crate) use resolve::read_denoise_aov;
 use wgpu::util::DeviceExt;
 
@@ -20,6 +20,8 @@ use wgpu::util::DeviceExt;
 pub(crate) type PipelineCache = Arc<Mutex<PipelineState>>;
 pub(crate) struct PipelineState {
     source: Arc<str>,
+    // Queue variants can share main but use different inline query programs.
+    viewport: Option<(Option<String>, Arc<Pipelines>)>,
     default: [Option<Arc<Pipelines>>; 2],
     /// Display-resolution variants, indexed by compact storage.
     display: [DisplayPipelines; 4],
@@ -36,6 +38,7 @@ enum DisplayPipelines {
 pub(crate) fn pipeline_cache(source: &str) -> PipelineCache {
     Arc::new(Mutex::new(PipelineState {
         source: source.into(),
+        viewport: None,
         default: [None, None],
         display: std::array::from_fn(|_| DisplayPipelines::Idle),
         display_shader: Default::default(),
@@ -174,6 +177,9 @@ impl Query {
             return Ok(Some(pipelines));
         }
         let (source, shader) = (cached.source.clone(), cached.display_shader.clone());
+        if source.contains("override AOV_DISPLAY:") {
+            let _ = shader.set(Ok(self.shader.clone()));
+        }
         let slot_index = usize::from(layout.compact) + usize::from(layout.primary) * 2;
         let slot = &mut cached.display[slot_index];
         if let DisplayPipelines::Compiling(receive) = slot {

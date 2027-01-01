@@ -30,6 +30,9 @@ impl Target {
         }
     }
     pub(super) fn sampling_flight_samples(&self, gpu: &GpuDevice, additional: u32) -> u32 {
+        if additional <= 1 {
+            return additional;
+        }
         additional.min(self.batch().flight_limit(gpu, self))
     }
     pub(super) fn timer_pairs(&self, additional: u32) -> u32 {
@@ -132,14 +135,12 @@ impl State {
     }
     pub(super) fn sweep(&self, gpu: &GpuDevice, target: &Target) -> dispatch::Sweep {
         let kind = target.workload_kind();
+        let governed = target
+            .raster
+            .ray_budget(gpu, kind, target.scene_id, target.recovering());
         if target.raster.fragment {
-            return target
-                .raster
-                .sweep(gpu, kind, target.scene_id, target.recovering());
+            return dispatch::Sweep::Rays(governed);
         }
-        let governed = gpu
-            .schedule
-            .ray_budget(kind, target.scene_id, target.recovering());
         if target.caustics.is_some() {
             if target.recovering() {
                 return dispatch::Sweep::Rays(governed);
@@ -151,12 +152,7 @@ impl State {
             });
             return dispatch::Sweep::Timed(timed_strips.max(governed_strips).max(1));
         }
-        let rays = if self.long_flight() {
-            governed.min(crate::gpu_schedule::FINE_RAYS)
-        } else {
-            governed
-        };
-        dispatch::Sweep::Rays(rays)
+        dispatch::Sweep::compute(governed, self.long_flight(), target.verifying_material())
     }
     fn direct_limit(&self) -> u32 {
         // Measure one sample before queuing a burst, even for tiny rasters.
@@ -173,21 +169,24 @@ impl State {
                 self.direct_limit()
             };
         }
-        if target.recovering() {
-            let strips = target.sample_strips(self.sweep(gpu, target)).len();
-            if strips > 1 {
-                return 1;
-            }
-            let pixels = u64::from(target.width) * u64::from(target.height);
+        let strips = target.sample_strips(self.sweep(gpu, target)).len();
+        let recovering = target.recovering();
+        if strips > 1 && (recovering || self.sample_ms.is_none() || self.long_flight()) {
+            return 1;
+        }
+        let pixels = u64::from(target.width) * u64::from(target.height);
+        if recovering {
             return ((u64::from(crate::gpu_schedule::REPLAY_RAYS) / pixels.max(1)) as u32)
                 .clamp(1, self.limit());
         }
-        let strips = target.sample_strips(self.sweep(gpu, target)).len();
-        if strips > 1 && (self.sample_ms.is_none() || self.long_flight()) {
-            return 1;
-        }
         if self.sample_ms.is_none() && self.adaptive {
-            let pixels = u64::from(target.width) * u64::from(target.height);
+            // Keep replayable samples together after a reset, within the measured budget.
+            if target.single_material_wave()
+                && let Some(ms) = gpu.schedule.beauty_sample_ms(target.scene_id, pixels)
+            {
+                return ((self.flight_ms * BATCH_GROWTH_FRACTION / ms) as u32)
+                    .clamp(1, self.limit());
+            }
             return Governor::cold_start_samples(pixels, self.limit());
         }
         if gpu.schedule.has_hang(kind, target.scene_id) {
@@ -236,10 +235,7 @@ impl State {
         gpu_ms: Option<f64>,
         elapsed: Option<std::time::Duration>,
     ) {
-        if !self.adaptive {
-            return;
-        }
-        if samples == 0 {
+        if !self.adaptive || samples == 0 {
             return;
         }
         let measured = gpu_ms
@@ -683,7 +679,7 @@ impl GpuScene {
             return None;
         }
         let mut state = target.batch();
-        if count > state.flight_limit(&self.gpu, target) {
+        if count > 1 && count > state.flight_limit(&self.gpu, target) {
             return None;
         }
         let sweep = state.sweep(&self.gpu, target);
@@ -750,7 +746,7 @@ impl GpuScene {
         let end = start + additional;
         let mut state = target.batch();
         state.mirror_pending = false;
-        if additional > state.flight_limit(&self.gpu, target) {
+        if additional > 1 && additional > state.flight_limit(&self.gpu, target) {
             return Err("Sampling flight exceeds the dispatch limit".into());
         }
         let sweep = state.sweep(&self.gpu, target);

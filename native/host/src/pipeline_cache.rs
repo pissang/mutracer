@@ -5,10 +5,14 @@ use super::*;
 // collisions cannot reuse an incompatible shader. Keep retained variants bounded.
 #[derive(Clone, Hash, PartialEq, Eq)]
 pub(crate) struct PipelineKey {
-    pub(crate) source: String,
+    main: MainKey,
     material: Option<String>,
+}
+
+#[derive(Clone, Hash, PartialEq, Eq)]
+pub(crate) struct MainKey {
+    source: String,
     defer_inline: bool,
-    raster: bool,
     pub(crate) entry: String,
     pub(crate) layout: Vec<Vec<wgpu::BindGroupLayoutEntry>>,
     pub(crate) hardware: bool,
@@ -182,7 +186,13 @@ pub(super) fn compile_pipeline(
     mode: usize,
 ) -> Result<(CachedPipeline, bool)> {
     let mut key = PipelineKey::new(scene, source, hardware, checked).with_continuation(mode)?;
-    key.defer_inline = scene_only && continuation::defer_inline(scene);
+    // Specialized targets supply their own trace shader. Keep the general
+    // source for later material edits without building an unused pipeline now.
+    let specialized_target = scene
+        .native_layout
+        .as_ref()
+        .is_some_and(|l| l.specialized_target);
+    key.main.defer_inline = scene_only && (specialized_target || continuation::defer_inline(scene));
     compile_key(gpu, key)
 }
 
@@ -190,38 +200,41 @@ impl PipelineKey {
     fn with_continuation(mut self, mode: usize) -> Result<Self> {
         if mode == layout::continuation::MATERIAL {
             let boundary = self
+                .main
                 .source
                 .find('\0')
                 .ok_or("Missing deferred material module")?;
-            self.material = Some(self.source.split_off(boundary + 1));
-            self.source.truncate(boundary);
+            self.material = Some(self.main.source.split_off(boundary + 1));
+            self.main.source.truncate(boundary);
         }
         Ok(self)
     }
 
     fn new(scene: &Scene, source: String, hardware: bool, checked: bool) -> Self {
         Self {
-            source,
             material: None,
-            defer_inline: false,
-            // Keep stage visibility identical across the scene, queued targets and retries.
-            raster: hardware || continuation::has_deferred_materials(scene),
-            entry: if checked {
-                probe::ENTRY.into()
-            } else {
-                scene.entry_point.clone()
+            main: MainKey {
+                source,
+                defer_inline: false,
+                entry: if checked {
+                    probe::ENTRY.into()
+                } else {
+                    scene.entry_point.clone()
+                },
+                layout: scene.bind_groups.iter().map(|g| g.layout.clone()).collect(),
+                hardware,
             },
-            layout: scene.bind_groups.iter().map(|g| g.layout.clone()).collect(),
-            hardware,
         }
     }
 
     fn cached(&self, gpu: &GpuDevice) -> Option<CachedPipeline> {
-        let cached = gpu.pipelines.lock().unwrap().get(self).cloned()?;
+        let mut cache = gpu.pipelines.lock().unwrap();
+        let (used, cached) = cache.get_mut(self)?;
+        *used = Instant::now();
         gpu.compilation
             .hits
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        Some(cached)
+        Some(cached.clone())
     }
 }
 
@@ -251,10 +264,44 @@ fn compact_dispatch_shader(source: &str, workgroup: u32) -> Result<String> {
     Ok(patched.replace(anchor, &lookup))
 }
 
+// A graph edit can retain the beauty pipeline while changing inline AOVs.
+// Match both keys before publishing a worker result. Cache the two modules
+// independently so identical beauty kernels still share their compiled stages.
+#[derive(Clone, PartialEq, Eq)]
+struct TargetKey {
+    trace: PipelineKey,
+    guides: Option<PipelineKey>,
+}
+
+impl TargetKey {
+    fn cached(&self, gpu: &GpuDevice) -> Option<CachedPipeline> {
+        let mut trace = self.trace.cached(gpu)?;
+        if let Some(key) = &self.guides {
+            trace.use_queries(key.cached(gpu)?);
+        }
+        Some(trace)
+    }
+
+    fn compile(self, gpu: &GpuDevice) -> Result<CachedPipeline> {
+        let mut trace = compile_key(gpu, self.trace)?.0;
+        if let Some(key) = self.guides {
+            trace.use_queries(compile_key(gpu, key)?.0);
+        }
+        Ok(trace)
+    }
+}
+
+impl CachedPipeline {
+    fn use_queries(&mut self, queries: Self) {
+        self._shader = queries._shader;
+        self.aov_pipelines = queries.aov_pipelines;
+    }
+}
+
 // At most one outstanding specialization per target. A completed build only
 // supplies the pipeline: publication always uses the latest camera and buffers.
 pub(crate) struct PendingPipeline {
-    key: PipelineKey,
+    key: TargetKey,
     task: std::thread::JoinHandle<std::result::Result<CachedPipeline, String>>,
 }
 impl PendingPipeline {
@@ -262,11 +309,7 @@ impl PendingPipeline {
         !self.task.is_finished()
     }
 
-    fn poll(
-        gpu: &GpuDevice,
-        key: PipelineKey,
-        pending: &mut Option<Self>,
-    ) -> Result<CachedPipeline> {
+    fn poll(gpu: &GpuDevice, key: TargetKey, pending: &mut Option<Self>) -> Result<CachedPipeline> {
         if let Some(previous) = pending.take() {
             if previous.running() {
                 *pending = Some(previous);
@@ -287,19 +330,44 @@ impl PendingPipeline {
         let variant = key.clone();
         let task = std::thread::Builder::new()
             .name("MuTracer target pipeline".into())
-            .spawn(move || {
-                compile_key(&device, variant)
-                    .map(|(pipeline, _)| pipeline)
-                    .map_err(|e| e.to_string())
-            })?;
+            .spawn(move || variant.compile(&device).map_err(|e| e.to_string()))?;
         *pending = Some(Self { key, task });
         Err(fail(Status::Busy, "Target pipeline is compiling"))
     }
 }
 
+// Only immutable descriptors and device handles cross the registry boundary.
+// Target publication rechecks both scene and target after compilation.
+pub(super) struct TargetCompiler {
+    gpu: GpuDevice,
+    scene: Scene,
+    hardware: bool,
+    checked: bool,
+    inline: Option<Arc<str>>,
+    depth_shader: wgpu::ShaderModule,
+    aov_pipelines: aov::PipelineCache,
+}
+
 impl GpuScene {
-    pub(super) fn target_pipeline(
-        &self,
+    pub(super) fn target_compiler(&self) -> TargetCompiler {
+        TargetCompiler {
+            gpu: self.gpu.clone(),
+            scene: self.scene.clone(),
+            hardware: self.hardware.is_some(),
+            checked: self.checked,
+            inline: match &self.pipeline {
+                RayPipeline::InlineSource(source, _) => Some(source.clone()),
+                _ => None,
+            },
+            depth_shader: self.depth_shader.clone(),
+            aov_pipelines: self.aov_pipelines.clone(),
+        }
+    }
+}
+
+impl TargetCompiler {
+    pub(super) fn compile(
+        self,
         packet: &mut scene::TargetPacket,
         compact: bool,
         pending: Option<&mut Option<PendingPipeline>>,
@@ -307,18 +375,18 @@ impl GpuScene {
         if compact && (packet.shader.is_none() || packet.caustics.is_some()) {
             return Err("Compact pixel dispatch needs a target shader without caustics".into());
         }
-        let mut source = match (packet.shader.take(), &self.pipeline) {
+        let mut source = match (packet.shader.take(), self.inline) {
             (Some(source), _) => source,
             // Includes queue retries. Use the same error scopes, worker and
             // device cache as any other target before publishing the result.
-            (None, RayPipeline::InlineSource(source, _)) => source.to_string(),
+            (None, Some(source)) => source.to_string(),
             (None, _) => return Ok(None),
         };
         let mut target_scene = packet
             .caustics
             .as_ref()
             .map(|p| caustics::State::extend_scene(&self.scene, p))
-            .unwrap_or_else(|| self.scene.clone());
+            .unwrap_or(self.scene);
         let camera_bytes = packet.camera.len() as u64;
         if camera_bytes != 144 {
             let layout = &mut target_scene.bind_groups[layout::group::FRAME].layout;
@@ -333,6 +401,19 @@ impl GpuScene {
                 *min_binding_size = wgpu::BufferSize::new(camera_bytes);
             }
         }
+        // Inline queries use the target camera (including a raster window),
+        // but none of the beauty pass's additional output or queue bindings.
+        let material = packet.volume == layout::continuation::MATERIAL;
+        let guides = if material {
+            let queue = packet.scratch.as_ref().ok_or("Missing material queue")?;
+            queue.guide_source()?.map(|source| {
+                let mut key = PipelineKey::new(&target_scene, source, self.hardware, self.checked);
+                key.main.defer_inline = true;
+                key
+            })
+        } else {
+            None
+        };
         if compact {
             source = compact_dispatch_shader(&source, layout::continuation::EDGE as u32)?;
             target_scene.bind_groups[layout::group::OUTPUT]
@@ -345,18 +426,25 @@ impl GpuScene {
                 .push(storage_layout(REFLECTED_RADIANCE_BINDING, false));
         }
         continuation::extend(&mut target_scene, packet.volume);
-        let key = PipelineKey::new(&target_scene, source, self.hardware.is_some(), self.checked)
+        let trace = PipelineKey::new(&target_scene, source, self.hardware, self.checked)
             .with_continuation(packet.volume)?;
-        match pending {
-            Some(slot) => PendingPipeline::poll(&self.gpu, key, slot).map(Some),
-            None => compile_key(&self.gpu, key).map(|(pipeline, _)| Some(pipeline)),
+        let scene_queries = material && guides.is_none();
+        let key = TargetKey { trace, guides };
+        let mut compiled = match pending {
+            Some(slot) => PendingPipeline::poll(&self.gpu, key, slot)?,
+            None => key.compile(&self.gpu)?,
+        };
+        if scene_queries {
+            compiled._shader = self.depth_shader;
+            compiled.aov_pipelines = self.aov_pipelines;
         }
+        Ok(Some(compiled))
     }
 }
 
 fn compile_key(gpu: &GpuDevice, key: PipelineKey) -> Result<(CachedPipeline, bool)> {
     #[cfg(test)]
-    let injected = key.source.contains("fn mx_eval")
+    let injected = key.main.source.contains("fn mx_eval")
         && FAIL_GRAPH_PIPELINES
             .fetch_update(
                 std::sync::atomic::Ordering::SeqCst,
@@ -370,39 +458,81 @@ fn compile_key(gpu: &GpuDevice, key: PipelineKey) -> Result<(CachedPipeline, boo
         return Ok((cached, true));
     }
     // A different worker may have filled this entry while we waited.
-    let lock = gpu.compilation.build_lock(&key);
+    // Material programs can change while the integrator and ordering stages
+    // stay byte-identical. Serialize misses on those shared stages too.
+    let lock = gpu.compilation.build_lock(&key.main);
     let _build = lock.lock().unwrap();
     if !injected && let Some(cached) = key.cached(gpu) {
         return Ok((cached, true));
     }
     let _compiling = gpu.compilation.begin();
     #[cfg(test)]
-    let invalid_source = injected.then(|| format!("{}\ninvalid_material_graph_shader", key.source));
+    let invalid_source =
+        injected.then(|| format!("{}\ninvalid_material_graph_shader", key.main.source));
     #[cfg(test)]
-    let source = invalid_source.as_deref().unwrap_or(&key.source);
+    let source = invalid_source.as_deref().unwrap_or(&key.main.source);
     #[cfg(not(test))]
-    let source = key.source.as_str();
-    let compiled = build_pipeline(gpu, &key, source)?;
+    let source = key.main.source.as_str();
+    let reusable = key.material.as_ref().and_then(|_| {
+        gpu.pipelines
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(candidate, _)| candidate.material.is_some() && candidate.main == key.main)
+            // Prefer a variant that can also lend its ordering pipelines.
+            .max_by_key(|(candidate, _)| !candidate.material.as_ref().unwrap().starts_with('\0'))
+            .map(|(_, (_, compiled))| compiled.clone())
+    });
+    let compiled = match reusable {
+        Some(mut cached) if !injected => {
+            let source = key.material.as_deref().unwrap();
+            with_error_scopes(
+                &gpu.device,
+                || {
+                    let layout = pipeline_layout(&gpu.device, &cached.layouts);
+                    let stages = graph_stages(&mut cached.pipeline);
+                    // Retain the sort stages only when both variants use them.
+                    stages.pop();
+                    compile_material(gpu, &layout, &cached._shader, source, stages)?;
+                    Ok(())
+                },
+                |error| format!("Material pipeline compilation failed: {error}").into(),
+            )?;
+            cached
+        }
+        _ => build_pipeline(gpu, &key.main, source, key.material.as_deref())?,
+    };
     let mut cache = gpu.pipelines.lock().unwrap();
-    if cache.len() >= 32 {
-        cache.clear();
+    if cache.len() >= 32
+        && let Some(oldest) = cache.values().map(|(t, _)| *t).min()
+    {
+        cache.retain(|_, (used, _)| *used != oldest);
     }
-    cache.insert(key, compiled.clone());
+    cache.insert(key, (Instant::now(), compiled.clone()));
     gpu.compilation
         .cached
         .store(cache.len(), std::sync::atomic::Ordering::Release);
     Ok((compiled, false))
 }
 
+impl GpuDevice {
+    // Only Metal hardware ray queries need the raster launch. Keep software
+    // tracing, its guide queries and material dispatches in compute.
+    pub(super) fn fragment_trace(&self, hardware: bool) -> bool {
+        hardware && self.fragment_target.is_some()
+    }
+}
+
 fn build_pipeline(
     gpu: &GpuDevice,
-    key: &PipelineKey,
+    key: &MainKey,
     shader_source: &str,
+    material: Option<&str>,
 ) -> Result<CachedPipeline> {
     let device = &gpu.device;
     let checked = key.entry == probe::ENTRY;
     let pixel = if checked { "main" } else { &key.entry };
-    let augmented = (key.raster && gpu.fragment_target.is_some()).then(|| {
+    let augmented = gpu.fragment_trace(key.hardware).then(|| {
         fragment_hwrt::augment_wgsl(
             shader_source,
             &[pixel, "aovTrace", "aovTraceCenter", "depthQuery"],
@@ -454,11 +584,6 @@ fn build_pipeline(
             })
         })
         .collect();
-    let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-        label: Some("MuTracer capture pipeline layout"),
-        bind_group_layouts: &layouts.iter().map(Some).collect::<Vec<_>>(),
-        ..Default::default()
-    });
     with_error_scopes(
         device,
         || {
@@ -468,34 +593,36 @@ fn build_pipeline(
                     augmented.map_or_else(|| shader_source.into(), |(s, _)| s.into()),
                 ),
             });
-            let mut pipeline = if key.defer_inline {
-                RayPipeline::InlineSource(Arc::from(shader_source), fragment)
-            } else {
-                RayPipeline::new(
-                    gpu,
-                    &layout,
-                    &shader,
-                    if fragment { pixel } else { &key.entry },
-                    &[],
-                    fragment,
-                )
-            };
-            if let Some(extra) = &key.material {
-                let graphs = match &mut pipeline {
-                    RayPipeline::Fragment(main) => &mut main.graphs,
-                    RayPipeline::Compute(_, graphs) => graphs,
-                    RayPipeline::InlineSource(..) => unreachable!(),
-                };
-                let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-                    label: Some("Deferred materials"),
-                    source: wgpu::ShaderSource::Wgsl(extra.as_str().into()),
-                });
-                for entry in ["countHits", "orderHits", "graphPass"] {
-                    graphs.push(
-                        RayPipeline::new(gpu, &layout, &module, entry, &[], false).into_compute(),
-                    );
+            let layout = pipeline_layout(device, &layouts);
+            let main = || {
+                if key.defer_inline {
+                    RayPipeline::InlineSource(Arc::from(shader_source), fragment)
+                } else {
+                    RayPipeline::new(
+                        gpu,
+                        &layout,
+                        &shader,
+                        if fragment { pixel } else { &key.entry },
+                        &[],
+                        fragment,
+                    )
                 }
-            }
+            };
+            let pipeline = if let Some(source) = material {
+                let (mut pipeline, stages) = compilation::pair(
+                    device,
+                    || Ok(main()),
+                    || {
+                        let mut stages = Vec::new();
+                        compile_material(gpu, &layout, &shader, source, &mut stages)?;
+                        Ok(stages)
+                    },
+                )?;
+                *graph_stages(&mut pipeline) = stages;
+                pipeline
+            } else {
+                main()
+            };
             Ok(CachedPipeline {
                 aov_pipelines: aov::pipeline_cache(&key.source),
                 pipeline,
@@ -505,4 +632,76 @@ fn build_pipeline(
         },
         |error| format!("Shader pipeline compilation failed: {error}").into(),
     )
+}
+
+fn pipeline_layout(
+    device: &wgpu::Device,
+    layouts: &[wgpu::BindGroupLayout],
+) -> wgpu::PipelineLayout {
+    device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+        label: Some("MuTracer capture pipeline layout"),
+        bind_group_layouts: &layouts.iter().map(Some).collect::<Vec<_>>(),
+        ..Default::default()
+    })
+}
+
+fn graph_stages(pipeline: &mut RayPipeline) -> &mut Vec<wgpu::ComputePipeline> {
+    match pipeline {
+        RayPipeline::Fragment(main) => &mut main.graphs,
+        RayPipeline::Compute(_, graphs) => graphs,
+        RayPipeline::InlineSource(..) => unreachable!(),
+    }
+}
+
+fn ordering(
+    gpu: &GpuDevice,
+    layout: &wgpu::PipelineLayout,
+    shader: &wgpu::ShaderModule,
+) -> Result<[wgpu::ComputePipeline; 2]> {
+    let stage = |entry| RayPipeline::new(gpu, layout, shader, entry, &[], false).into_compute();
+    let (count, order) = compilation::pair(
+        &gpu.device,
+        || Ok(stage("countHits")),
+        || Ok(stage("orderHits")),
+    )?;
+    Ok([count, order])
+}
+
+fn evaluator(
+    gpu: &GpuDevice,
+    layout: &wgpu::PipelineLayout,
+    source: &str,
+) -> wgpu::ComputePipeline {
+    let module = gpu
+        .device
+        .create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("Deferred materials"),
+            source: wgpu::ShaderSource::Wgsl(source.strip_prefix('\0').unwrap_or(source).into()),
+        });
+    RayPipeline::new(gpu, layout, &module, "graphPass", &[], false).into_compute()
+}
+
+fn compile_material(
+    gpu: &GpuDevice,
+    layout: &wgpu::PipelineLayout,
+    shader: &wgpu::ShaderModule,
+    source: &str,
+    stages: &mut Vec<wgpu::ComputePipeline>,
+) -> Result<()> {
+    let direct = source.starts_with('\0');
+    if direct {
+        stages.clear();
+    }
+    if !direct && stages.is_empty() {
+        let (sort, evaluator) = compilation::pair(
+            &gpu.device,
+            || ordering(gpu, layout, shader),
+            || Ok(evaluator(gpu, layout, source)),
+        )?;
+        stages.extend(sort);
+        stages.push(evaluator);
+    } else {
+        stages.push(evaluator(gpu, layout, source));
+    }
+    Ok(())
 }

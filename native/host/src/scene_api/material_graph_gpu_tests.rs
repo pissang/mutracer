@@ -28,6 +28,56 @@ fn center(render: &crate::api::Render) -> f32 {
 }
 #[test]
 #[ignore = "requires a real GPU; run separately"]
+fn material_graph_region_matches_full_raster() {
+    use crate::api::{
+        Backend, ConvergeOptions, Engine, EngineOptions, PixelKind, Render, RenderRegion,
+        RenderSettings,
+    };
+    let _lock = crate::abi_test_lock();
+    let (mut scene, material) = scene();
+    let m = scene.material_mut(material).unwrap();
+    m.graph = Some(emission_graph(0.4, false));
+    m.values.emission_strength = 1.;
+    let region = RenderRegion {
+        x: 265,
+        y: 197,
+        width: 113,
+        height: 71,
+    };
+    for backend in [Backend::Software, Backend::Hardware] {
+        let engine = Engine::new(EngineOptions { backend }).unwrap();
+        engine.display().set_size(640, 480).unwrap();
+        engine.set_scene_object(&scene).unwrap();
+        let render = |region| {
+            let settings = RenderSettings {
+                region,
+                max_samples: 4,
+                ..RenderSettings::fixed(640, 480)
+            };
+            let r = Render::new(&engine, settings).unwrap();
+            engine.update().unwrap();
+            r.converge(ConvergeOptions::new(4)).unwrap();
+            r.read_pixels(PixelKind::Hdr).unwrap()
+        };
+        let full = render(None);
+        let part = render(Some(region));
+        assert_eq!([part.width, part.height], region.size());
+        assert!(part.data.chunks_exact(4).any(|p| p[0] > 0.));
+        for y in 0..part.height {
+            let start = (((region.y + y) * full.width + region.x) * 4) as usize;
+            let width = part.width as usize * 4;
+            let local = y as usize * width;
+            assert_eq!(
+                &part.data[local..local + width],
+                &full.data[start..start + width],
+                "{backend:?}, row {y}"
+            );
+        }
+    }
+}
+
+#[test]
+#[ignore = "requires a real GPU; run separately"]
 fn material_graph_display_aovs_preserve_graph_surface() {
     use crate::api::{
         AovResolution, Backend, ConvergeOptions, EasuOptions, Engine, EngineOptions, PixelKind,

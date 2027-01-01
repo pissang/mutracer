@@ -207,14 +207,12 @@ describe('material graph interpreter programs', () => {
         } finally { setMaterialGraphPlanner(); }
     });
 
-    it('keeps specialized variants unchanged by default', () => {
+    it('uses an editable surface program by default', () => {
         const state = new MaterialGraphState();
         state.interpreterAvailable = true;
         state.request([new OpenPBRMaterial({graph: new MaterialGraph({nodes: [{id: 'uv', category: 'texcoord', type: 'vector2'}, {id: 'x', category: 'extract', type: 'float', inputs: {in: {type: 'vector2', connection: {node: 'uv'}}, index: {type: 'integer', value: 0}}}], terminal: {specularRoughness: {node: 'x'}}})})]);
-        expect(state.requested.programs?.size).toBe(0);
-        expect(state.requested.shaderKey).toBe(state.requested.key);
-        const source = materialGraphShader(state.requested).graph!;
-        expect(source.interpreter).toBeUndefined();
-        expect(source.declarations).not.toContain('mx_run');
+        expect(state.requested.programs?.size).toBe(1);
+        expect(state.requested.specialized).toEqual([]);
+        expect(materialGraphShader(state.requested).graph!.interpreter).toBe(true);
     });
 });

@@ -5,7 +5,12 @@ import {queryState, pendingSceneQueryRef} from './queryPoints.wgsl.js';
 // Next-event estimation with resampled importance sampling over the light
 // candidates, followed by BSDF (or phase function) sampling, as described in
 // http://www.pbr-book.org/3ed-2018/Light_Transport_I_Surface_Reflection/Direct_Lighting.html#EstimatingtheDirectLightingIntegral
-export function createSampleMaterialWgsl(hasAnisotropyDirections = true, hasCoatNormals = false, caustics = false, researchContribution = '',photonMapping=false, channelIndependentRis=false, sharedGraphEmission=false, queryPoints=false, earlyScattering=false, radianceOutputs=false, volumeMode?: VolumeMode, pairGuides = false, transparentShadows = false, packedPaneFlags = false, lightTree = false) {
+export function createSampleMaterialWgsl(hasAnisotropyDirections = true, hasCoatNormals = false, caustics = false, researchContribution = '',photonMapping=false, channelIndependentRis=false, sharedGraphEmission=false, queryPoints=false, earlyScattering=false, radianceOutputs=false, volumeMode?: VolumeMode, pairGuides = false,
+  {transparentShadows = false, packedPaneFlags = false, lightTree = false, deltaMis = false}: {
+    transparentShadows?: boolean; packedPaneFlags?: boolean; lightTree?: boolean;
+    /** Index-matched solid transmission is discrete even with no thin panes. */
+    deltaMis?: boolean;
+  } = {}) {
   const hasVolumes = volumeMode !== undefined;
   const tracking = volumeMode === 'tracking';
   earlyScattering &&= queryPoints;
@@ -361,7 +366,7 @@ fn emissiveHitMisWeight(
   // emitter still radiates only into its front hemisphere.
   let cosLight = dot((*si).faceNormal, -(*path).ray.d);
   if (cosLight <= 0.0 && materialsBuffer[(*si).materialIndex].doubleSided < 0.5) { return 0.0; }
-  if ((*path).fromEye |${transparentShadows ? ' (*path).scatteringIsDelta |' : ''} (rtUniform.lightWeightTotal <= 0.0) |
+  if ((*path).fromEye |${deltaMis ? ' (*path).scatteringIsDelta |' : ''} (rtUniform.lightWeightTotal <= 0.0) |
       (i32(materialsBuffer[(*si).materialIndex].matType) == UNLIT)) {
     return 1.0;
   }

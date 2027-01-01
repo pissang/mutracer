@@ -45,6 +45,7 @@ export function renderFixture(options: {tiles?: number; fits?: boolean; backend?
         }),
         present: vi.fn(() => { if (active !== label) throw new Error('Wrong present target'); operations.push({id: label, kind: 'present'}); }),
         readPresentation: vi.fn(async () => ({width, height, data: new Float32Array(width * height * 4).fill(.5)})),
+        setRenderFinished: vi.fn(),
         restartSamples: vi.fn(() => { samples = 0; first = true; partial = 0; aovSamples = 0; }),
         setSize: vi.fn((w: number, h: number) => {width = w; height = h;}),
         getMemory: () => ({width, height, bytes: width * height * 16}),

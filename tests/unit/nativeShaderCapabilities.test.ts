@@ -128,6 +128,44 @@ it('rejects missing layer/transport support and leaves accepted parameters intac
   } finally {releaseSceneParameters(token);}
 });
 
+function targetRequest(scene: Uint8Array, quality = 0) {
+  const u = new Uint32Array(scene.buffer);
+  const request = new Uint8Array((S.WORDS + 8 + C.WORDS) * 4);
+  const ru = new Uint32Array(request.buffer), rf = new Float64Array(request.buffer, 0, S.WORDS / 2);
+  ru[S.STRUCT_SIZE] = S.WORDS * 4; ru[S.MAX_SAMPLES] = 64;
+  ru[S.SEED] = 12345; ru[S.VARIANTS] = 1;
+  rf[S.BOUNCES / 2] = 6; rf[S.DIRECT_LIGHT_CANDIDATES / 2] = 2;
+  rf[S.BEVEL_SAMPLES / 2] = 8; rf[S.TRANSMISSIVE_ALPHA_MIN / 2] = 1;
+  ru.set([8, 8, quality, RESOURCE.SOFTWARE_SHADER], S.WORDS);
+  request.set(scene.subarray(u[H.CAMERA_OFFSET] * 4, (u[H.CAMERA_OFFSET] + C.WORDS) * 4), (S.WORDS + 8) * 4);
+  return request;
+}
+
+it.each([false, true])('restores the opaque target after a transmission edit (thin wall %s)', thin => {
+  const scene = triangleScene(), token = 4892;
+  const u = new Uint32Array(scene.buffer);
+  u[u[H.MATERIAL_OFFSET] + MAT.THIN_WALLED] = Number(thin);
+  const request = targetRequest(scene);
+  const target = () => sceneTargetParameters(request, token);
+  const patch = new Uint8Array(48);
+  new Uint32Array(patch.buffer)[0] = 1;
+  const update = (transmission: number) => {
+    new Float32Array(patch.buffer).set([.6, .3, .15, .3, 0, transmission, 1.5], 4);
+    expect(new Uint32Array(sceneMaterialParameters(patch, token).buffer)[0]).toBe(1);
+  };
+  try {
+    retainedSceneParameters(scene, token);
+    const opaque = target();
+    expect(new Uint32Array(opaque.buffer, 0, 2)[1]).toBeGreaterThan(0);
+    update(1);
+    const transmitting = target();
+    expect(new Uint32Array(transmitting.buffer, 0, 2)[1] === 0).toBe(thin);
+    expect(transmitting).not.toEqual(opaque);
+    update(0);
+    expect(target()).toEqual(opaque);
+  } finally { releaseSceneParameters(token); }
+});
+
 // Exercise the target packet contract: settings must specialize the source even
 // when sampling, bevel and the committed scene remain unchanged.
 it('selects spectral prefix variants per target, including previews and frame inputs', () => {
@@ -136,20 +174,14 @@ it('selects spectral prefix variants per target, including previews and frame in
   const u = new Uint32Array(scene.buffer), f = new Float32Array(scene.buffer);
   const material = u[H.MATERIAL_OFFSET], extension = base.length / 4;
   u[H.LENGTH] = scene.length; u[H.QUALITY_FLAGS] = 2;
+  f[material + MAT.TRANSMISSION] = 1; u[material + MAT.THIN_WALLED] = 1;
   u[material + MAT.EXTENSION_COUNT] = 1; u[material + MAT.EXTENSION_OFFSET] = extension;
   u[extension + E.ID] = 15; f[extension + E.X] = 1;
   const token = 4891, generate = vi.spyOn(shaderSource, 'wgpuShaderSource');
   try {
     retainedSceneParameters(scene, token);
     expect(generate.mock.calls[0][1]).toMatchObject({channelIndependentRis: true, shareSpectralPrefix: true});
-    const request = new Uint8Array((S.WORDS + 8 + C.WORDS) * 4);
-    const ru = new Uint32Array(request.buffer), rf = new Float64Array(request.buffer, 0, S.WORDS / 2);
-    ru[S.STRUCT_SIZE] = S.WORDS * 4; ru[S.MAX_SAMPLES] = 64;
-    ru[S.SEED] = 12345; ru[S.VARIANTS] = 1;
-    rf[S.BOUNCES / 2] = 6; rf[S.DIRECT_LIGHT_CANDIDATES / 2] = 2;
-    rf[S.BEVEL_SAMPLES / 2] = 8; rf[S.TRANSMISSIVE_ALPHA_MIN / 2] = 1;
-    ru.set([8, 8, 2, RESOURCE.SOFTWARE_SHADER], S.WORDS);
-    request.set(scene.subarray(u[H.CAMERA_OFFSET] * 4, (u[H.CAMERA_OFFSET] + C.WORDS) * 4), (S.WORDS + 8) * 4);
+    const request = targetRequest(scene, 2), ru = new Uint32Array(request.buffer);
     const target = () => sceneTargetParameters(request, token);
     expect(new Uint32Array(target().buffer, 0, 4)[1]).toBe(0); // committed three-wavelength shader
     ru[S.WORDS + 2] = 0;
@@ -222,6 +254,19 @@ it('keeps native light tables and both shader variants in sync across powered-li
     expect(new Uint32Array(sceneLightListParameters(scene, 4903).buffer)[0]).toBe(VERSION.RESOURCE_WRITES);
   } finally {
     for (let id = 4900; id <= 4904; id++) releaseSceneParameters(id);
+  }
+});
+
+it('retains the material queue for box and tracked fog without requesting a compact continuation', () => {
+  for (const box of [true, false]) {
+    const constants: Record<string, boolean | number> = {HAS_VOLUMES: true, HAS_VOLUME_NOISE: !box, SAMPLING_PATTERN: 0};
+    const mode = volumeTarget(CONTINUATION.MATERIAL, constants, {
+      lightTree: true, hasDisplacement: false, hasAlpha: false, hasSceneAlpha: false,
+      hasAnisotropyDirections: false, hasCoatNormals: false, blasLayoutMask: 1,
+      materialHooks: {deferred: 'graph'}
+    }, 4, box, false);
+    expect(mode).toBe(CONTINUATION.MATERIAL);
+    expect(!!constants.SINGLE_VOLUME_BOX).toBe(box);
   }
 });
 

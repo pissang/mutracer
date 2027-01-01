@@ -322,10 +322,17 @@ enum Draw<'a> {
 fn material_batches(
     [width, height]: [u32; 2],
     slots: u32,
-) -> impl Iterator<Item = std::ops::Range<u32>> {
+) -> impl ExactSizeIterator<Item = std::ops::Range<u32>> {
     // If even one row cannot fit, let verification request inline shading
     // once instead of encoding a full set of waves per row.
-    let rows = if slots < width { height } else { slots / width };
+    // The next coverage estimate multiplies the busiest part by the part
+    // count. Balance their heights so a short tail cannot inflate it.
+    let limit = (slots / width).max(1);
+    let rows = if slots < width {
+        height
+    } else {
+        height.div_ceil(height.div_ceil(limit))
+    };
     (0..height)
         .step_by(rows as usize)
         .map(move |start| start..start.saturating_add(rows).min(height))
@@ -357,13 +364,16 @@ impl Fragment {
         extent: [u32; 2],
         label: &str,
         writes: Option<wgpu::ComputePassTimestampWrites<'_>>,
-        queue: Option<&crate::continuation::Queue>,
+        readbacks: &mut crate::continuation::MaterialReadbacks,
     ) {
-        let Some(dispatch) = queue.and_then(crate::continuation::Queue::dispatch) else {
+        let Some(dispatch) = readbacks
+            .queue
+            .and_then(crate::continuation::Queue::dispatch)
+        else {
             return self.draw(encoder, groups, extent, label, writes);
         };
-        // Separate passes make the queue writes visible before prepare and
-        // the argument writes visible before resuming. Preserve the enclosing
+        // Compute dispatches are separate usage scopes. Prepare and the
+        // indirect graph draws can share one pass. Preserve the enclosing
         // sample's timing across both draws, even when the queue is empty.
         // The temporal scheduler retires exactly one timing per strip.
         // Only the primary draw represents its raster pixel count. The
@@ -382,6 +392,18 @@ impl Fragment {
                 dispatch.reset(&mut pass);
             } else {
                 dispatch.prepare(&mut pass);
+                if !self.graphs.is_empty() {
+                    for (i, group) in groups.into_iter().enumerate() {
+                        pass.set_bind_group(i as u32, group, &[]);
+                    }
+                    for graph in &self.graphs {
+                        pass.set_pipeline(graph);
+                        pass.dispatch_workgroups_indirect(
+                            &dispatch.args,
+                            crate::layout::continuation::DRAW_ARGS as u64,
+                        );
+                    }
+                }
             }
         };
         let mut begin = writes.clone();
@@ -395,9 +417,11 @@ impl Fragment {
         let slots = if self.graphs.is_empty() {
             u32::MAX
         } else {
-            dispatch.slots
+            dispatch.tile_limit()
         };
-        for rows in material_batches(extent, slots) {
+        let batches = material_batches(extent, slots);
+        let parts = batches.len();
+        for rows in batches {
             let last = rows.end == extent[1];
             control(encoder, true);
             self.pass(
@@ -410,36 +434,13 @@ impl Fragment {
                     .filter(|w| rows.start == 0 && w.beginning_of_pass_write_index.is_some()),
                 Draw::Rows(rows),
             );
-            let waves = if !self.graphs.is_empty() {
-                crate::layout::continuation::GRAPH_WAVES
-            } else {
-                1
-            };
+            let waves = dispatch.waves(self.graphs.len());
             for wave in 0..waves {
                 control(encoder, false);
                 let resume = [
                     crate::layout::continuation::RESUME_WIDTH as u32,
                     dispatch.height,
                 ];
-                if !self.graphs.is_empty() {
-                    // Only the trace and resume stages issue ray queries. The material
-                    // pass consumes the same compact range using the compute grid
-                    // appended to the indirect draw arguments by prepareDraw.
-                    let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
-                        label: Some(auxiliary),
-                        timestamp_writes: None,
-                    });
-                    for (i, group) in groups.into_iter().enumerate() {
-                        pass.set_bind_group(i as u32, group, &[]);
-                    }
-                    for graph in &self.graphs {
-                        pass.set_pipeline(graph);
-                        pass.dispatch_workgroups_indirect(
-                            &dispatch.args,
-                            crate::layout::continuation::DRAW_ARGS as u64,
-                        );
-                    }
-                }
                 self.pass(
                     encoder,
                     groups,
@@ -451,9 +452,7 @@ impl Fragment {
                     Draw::Resume(&dispatch.args),
                 );
             }
-            if let Some(q) = queue {
-                q.capture_material(&self.device, encoder);
-            }
+            readbacks.capture(&self.device, encoder, parts, extent);
         }
     }
 
@@ -509,9 +508,10 @@ mod tests {
     #[test]
     fn material_batches_cover_the_strip_once_without_exceeding_capacity() {
         use crate::layout::continuation as wire;
-        let slots =
-            ((wire::GRAPH_MIB * 1024 * 1024 - wire::GRAPH_HEADER - wire::DRAW_ARGS - wire::ARGS)
-                / wire::GRAPH_STRIDE) as u32;
+        let (_, slots) = crate::continuation::material_slots(
+            wire::GRAPH_MIB * 1024 * 1024 - wire::DRAW_ARGS - wire::ARGS,
+        );
+        let slots = slots as u32;
         for [width, height] in [[960, 540], [2560, 1440], [3840, 2160], [1919, 113]] {
             let mut next = 0;
             for rows in material_batches([width, height], slots) {
@@ -526,7 +526,7 @@ mod tests {
         assert_eq!(material_batches([960, 540], 512).count(), 1);
         assert_eq!(
             material_batches([8, 5], 32).collect::<Vec<_>>(),
-            [0..4, 4..5]
+            [0..3, 3..5]
         );
     }
 
