@@ -759,7 +759,7 @@ class WGPURayTracePass {
       if(previousVariant?.status === 'failed' && previousVariant.graphKey && previousVariant.graphRevision < this.graphs.revision) this._traceVariants.delete(signature);
       const variant = this._traceVariants.get(signature) ??
         this._startTraceVariant(signature, constants, {...chosen, baseSignature: fallbackSignature}, this.graphs.compileRole(chosen.graphPlan));
-      if (variant.speculative) Object.assign(variant, {speculative: false, baseSignature: fallbackSignature});
+      if (variant.idlePrefetch === 'unused') Object.assign(variant, {idlePrefetch: 'adopted', baseSignature: fallbackSignature});
       this._requestedVariant = variant;
       this._canTraceOldGraph = !!this._activeVariant && this._activeVariant.baseSignature === fallbackSignature && this._activeVariant.graphKey !== variant.graphKey;
       // A gated upgrade or a structure edit that needs a new variant compiles while
@@ -784,7 +784,7 @@ class WGPURayTracePass {
         (this._materialPrefetch ??= new MaterialPrefetch()).prepare({
           queue: this._device.queue, variants: this._traceVariants, failed: this._failedPrefetch,
           ready: () => !this._activeCompiles && !this._queuedCompiles.length && !this._pendingMaterialUpdate,
-          candidates: materialEdits({...this._constants}),
+          candidates: materialEdits({...this._constants}), editing: variant.idlePrefetch ? this._editingRequest : undefined,
           request: scene => this._traceRequest(false, graphPlan, fallbackSignature, scene),
           start: r => this._startTraceVariant(r.signature, r.constants, r, 'prefetch')
         });
@@ -890,7 +890,7 @@ class WGPURayTracePass {
    * scene has been stable for EDITING_SETTLE_MS (installed at the next update), otherwise
    * the editing variant of the current scene. */
   private _maintainShaderPrefetch() {
-    if (this.shaderPrefetch !== 'editing' || !this._activeVariant) return;
+    if (this.shaderPrefetch !== 'editing' || !this._activeVariant || (this._activeVariant.idlePrefetch && !this._leanRequest)) return;
     const idle = this._activeCompiles + this._queuedCompiles.length === 0;
     const start = (r: TraceRequest) => this._startTraceVariant(r.signature, r.constants, {...r, baseSignature: r.fallbackSignature}, 'prefetch');
     const lean = this._leanRequest;
@@ -1093,7 +1093,7 @@ class WGPURayTracePass {
         else variant.guidePipeline = guide;
         // Calibrates this device's compile speed (cache hits and queueing are detected there).
         const {ms, overlapMs} = clock.end(timing, shaderCompilationNow());
-        if (!variant.speculative) this.graphs.observeCompile(shader.graphPlan, source.bytes, ms, overlapMs);
+        if (variant.idlePrefetch !== 'unused') this.graphs.observeCompile(shader.graphPlan, source.bytes, ms, overlapMs);
         const scopedError = await scope;
         if (scopedError) throw scopedError;
       } catch (error) {
@@ -1131,14 +1131,14 @@ class WGPURayTracePass {
     const run = () => compile().then(
       () => {
         variant.status = 'ready';
-        if (!variant.speculative) this.graphs.compiled(variant.graphKey);
+        if (variant.idlePrefetch !== 'unused') this.graphs.compiled(variant.graphKey);
         finishDiagnostics('ready');
       },
       (error) => {
         finishDiagnostics('failed', getWebGPUErrorMessage(error));
         if (this._disposed) return;
         if (role === 'prefetch') this._failedPrefetch.add(signature);
-        if (variant.speculative) { this._traceVariants.delete(signature); return; }
+        if (variant.idlePrefetch === 'unused') { this._traceVariants.delete(signature); return; }
         if (!bake && isWebGPUPipelineSpecializationFailure(error)) {
           // WebKit can accept a large WGSL module but fail while translating
           // its specialization-constant variant to Metal. Baking the values

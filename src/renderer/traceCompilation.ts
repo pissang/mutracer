@@ -115,7 +115,7 @@ export function sameTraceInputs(previous: TraceInputs | undefined, next: TraceIn
 
 /** One compiled shader configuration. Its compilation task owns all of these fields. */
 export interface TraceVariant {
-  speculative?: boolean;
+  idlePrefetch?: 'unused' | 'adopted';
   material?: MaterialStages;
   guidePipeline?: GPUComputePipeline;
   continuation?: TraceContinuation;

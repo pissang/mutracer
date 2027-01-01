@@ -203,7 +203,7 @@ describe('editing shader prefetch', () => {
     } finally { setMaterialGraphPlanner(); }
   });
 
-  it('installs idle specializations without new requests on edit or undo', async () => {
+  it.each(['idle', 'editing'] as const)('installs warmed specializations without new requests on edit or undo in %s mode', async mode => {
     vi.useFakeTimers({toFake: ['setTimeout', 'clearTimeout', 'performance']});
     try {
       let scheduler!: MaterialPrefetch;
@@ -212,11 +212,12 @@ describe('editing shader prefetch', () => {
         scheduler = this;
         prepare.call(this, job);
       });
-      const {trace, compile, complete, constants} = fixture('idle');
+      const {trace, compile, complete, constants} = fixture(mode);
       Object.assign(constants, {SPECTRAL: false, HAS_ALPHA: false, HAS_MEDIUM: false, HAS_BEVEL: false});
       expect(trace()).toBe('waiting');
       await complete();
       expect(trace()).toBe('sampling');
+      await complete();
       const count = compile.mock.calls.length;
       await vi.advanceTimersByTimeAsync(5000);
       expect(compile).toHaveBeenCalledTimes(count);

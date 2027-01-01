@@ -61,7 +61,7 @@ export function trimTraceVariants(variants: Map<string, TraceVariant>, active?: 
   for (const speculative of [true, false]) {
     for (const [key, entry] of variants) {
       if (variants.size <= variantLimit) return;
-      if (!!entry.speculative === speculative && entry.status !== 'pending' && entry !== active && key !== editing) {
+      if ((entry.idlePrefetch === 'unused') === speculative && entry.status !== 'pending' && entry !== active && key !== editing) {
         variants.delete(key);
       }
     }
@@ -72,10 +72,18 @@ interface Preparation {
   queue: GPUQueue;
   ready(): boolean;
   candidates: Iterable<Constants>;
+  editing?: TraceRequest;
   request(scene: Constants): TraceRequest;
   variants: Map<string, TraceVariant>;
   failed: Set<string>;
   start(request: TraceRequest): TraceVariant;
+}
+
+// Once a warmed specialization serves an edit, the shared editing
+// shader for the new configuration is just another idle candidate.
+function* requests(job: Preparation) {
+  if (job.editing) yield job.editing;
+  for (const scene of job.candidates) yield job.request(scene);
 }
 
 // At most one asynchronous driver request is issued at a time. Wait for
@@ -101,7 +109,7 @@ export class MaterialPrefetch {
   prepare(job: Preparation) {
     this.stop();
     const needed = new Set<string>();
-    const candidates = job.candidates[Symbol.iterator]();
+    const candidates = requests(job);
     let stopped = false;
     let drainedFrame: number | undefined;
     let timer: ReturnType<typeof setTimeout>;
@@ -139,17 +147,17 @@ export class MaterialPrefetch {
       for (;;) {
         const candidate = candidates.next();
         if (candidate.done) break;
-        const request = job.request(candidate.value);
+        const request = candidate.value;
         needed.add(request.signature);
         if (job.variants.has(request.signature) || job.failed.has(request.signature)) continue;
         if (job.variants.size >= variantLimit) {
           const stale = Array.from(job.variants).find(([key, v]) =>
-            v.speculative && v.status !== 'pending' && !needed.has(key));
+            v.idlePrefetch === 'unused' && v.status !== 'pending' && !needed.has(key));
           if (!stale) break;
           job.variants.delete(stale[0]);
         }
         const variant = job.start(request);
-        variant.speculative = true;
+        variant.idlePrefetch = 'unused';
         void variant.settled.then(schedule);
         return;
       }

@@ -43,7 +43,7 @@ describe('idle material pipelines', () => {
     expect(start).not.toHaveBeenCalled();
     await vi.advanceTimersByTimeAsync(7000);
     expect(start).toHaveBeenCalledTimes(1);
-    expect(variants.get('1')?.speculative).toBe(true);
+    expect(variants.get('1')?.idlePrefetch).toBe('unused');
     scheduler.frame();
     finish.shift()!();
     await vi.advanceTimersByTimeAsync(1000);
@@ -97,7 +97,7 @@ describe('idle material pipelines', () => {
     for (let i = 0; i < 64; i++) variants.set('used' + i, {status: 'ready'} as TraceVariant);
     trimTraceVariants(variants);
     const used = [...variants.keys()];
-    variants.set('unused', {status: 'ready', speculative: true} as TraceVariant);
+    variants.set('unused', {status: 'ready', idlePrefetch: 'unused'} as TraceVariant);
     trimTraceVariants(variants);
     expect([...variants.keys()]).toEqual(used);
     scheduler.prepare(job);
