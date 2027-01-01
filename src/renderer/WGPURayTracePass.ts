@@ -1,4 +1,4 @@
-import {editingPrefetchPlan, selectEditingTrace, MaterialPrefetch, trimTraceVariants, type ShaderPrefetch} from './materialPrefetch.js';
+import {scheduleEditingPrefetch, editingPrefetchPlan, selectEditingTrace, MaterialPrefetch, trimTraceVariants, type ShaderPrefetch} from './materialPrefetch.js';
 import type {TileRow} from './traceTiles.js';
 import {boundTraceJobs, prioritizeTraceJob, type TraceJob, getWebGPUErrorMessage, joinWebGPUErrors, isWebGPUPipelineSpecializationFailure,
   editingStructure, editingShaderCapabilities, type TraceInputs, sameTraceInputs, type TraceRequest, type TraceVariant, deviceCompileProfile, shaderCompilationNow, traceDiagnostics, requestTracePipelines, requestMaterialPipelines, traceQueryStage} from './traceCompilation.js';
@@ -794,10 +794,12 @@ class WGPURayTracePass {
           queue: this._device.queue, variants: this._traceVariants, failed: this._failedPrefetch,
           ready: running => this._activeCompiles === running && !this._queuedCompiles.length && !this._pendingMaterialUpdate,
           source: chosen === lean ? variant : undefined, first: plan.first, parallelism: plan.parallelism, candidates: plan.candidates,
+          displacement: enabled => this._traceRequest(true, plan.plan, fallbackSignature, this._constants, enabled),
           request: scene => this._traceRequest(plan.editing, plan.plan, fallbackSignature, scene), start: r => this._startTraceVariant(r.signature, r.constants, r, 'prefetch')
         });
       }
-      this._maintainShaderPrefetch();
+      // Let the first fixed lean frame submit before the next update or idle job starts the queue.
+      if (!graphPlan.shape?.fixed || chosen !== lean) this._maintainShaderPrefetch();
     } catch (error) {
       this._resourceError = error;
       this._needsUpdateBindGroups = true;
@@ -805,7 +807,7 @@ class WGPURayTracePass {
     }
   }
 
-  private _traceRequest(editing: boolean, plan: GraphPlan, fallbackSignature: string, scene = this._constants): TraceRequest {
+  private _traceRequest(editing: boolean, plan: GraphPlan, fallbackSignature: string, scene = this._constants, displacement = this._hasDisplacement): TraceRequest {
     const geometry = this._preparedMeshData?.geometry;
     const planConstants = materialGraphConstants(scene, plan, geometry);
     const inlineGraph = !editing && canInlineGraphPlan(plan);
@@ -826,7 +828,7 @@ class WGPURayTracePass {
       ...(inlineGraph ? {inlineGraph} : {}),
       worldKey: this._sceneEnvironment?.worldKey,
       shareSpectralPrefix: Boolean(constants.SPECTRAL) && this._shareSpectralPrefix,
-      hasDisplacement: runtimeVertexLayout || this._hasDisplacement,
+      hasDisplacement: displacement || (runtimeVertexLayout && !plan.shape?.fixed),
       ...(runtimeVertexLayout ? {runtimeVertexLayout: true} : {}),
       ...(this._materialRejected ? {materialRejected: true} : {}),
       continuation: this._localContinuation, lightTree: this._spatialLights,
@@ -847,9 +849,7 @@ class WGPURayTracePass {
         .filter((key) => !(key in requiredCapabilities))
         .map((key) => [key, constants[key]])
     });
-    // Prefer an existing compatible pipeline, including an earlier lean
-    // variant. Only grow the current variant when it cannot cover an edit;
-    // do not carry unused capabilities across different transport/layouts.
+    // Retain capabilities only within a compatible transport and layout.
     if (!editing && !this._causticKey && !this._transport && !this._bindless && !this._localContinuation) {
       allowTransmissionEdits(planConstants, !plan.key && supportsSplitGuides(this._device.limits, planConstants));
     }
@@ -867,13 +867,13 @@ class WGPURayTracePass {
     // Interpreted structures share one shader key, so a structure-set change
     // reuses the installed variant and only uploads programs.
     const signature = graphShaderKey(plan) ? baseSignature + '\n' + graphShaderKey(plan) : baseSignature;
-    return {inlineGraph, viewportCapture, constants, hasAlpha, hasSceneAlpha, defineCode, pipelineConstantsKeys, structureKey, capabilities, baseSignature, signature, editingFamily,
+    return {inlineGraph, viewportCapture, hasDisplacement: structure.hasDisplacement, constants, hasAlpha, hasSceneAlpha, defineCode, pipelineConstantsKeys, structureKey, capabilities, baseSignature, signature, editingFamily,
       world: this._sceneEnvironment?.world, worldKey: structure.worldKey, graphPlan: plan, fallbackSignature, continuation: structure.continuation, lightTree: structure.lightTree, blasLayoutMask: structure.blasLayoutMask, captureReflections: this._captureReflections, runtimeVertexLayout};
   }
 
-  /** Start scene-independent work as soon as the device/resources exist. */
-  startEditingPrefetch() {
+  startEditingPrefetch(defer = false): (() => void) | undefined {
     if (this.shaderPrefetch !== 'editing' || !this._rtUniform.vertexLayout) return;
+    if (defer) return scheduleEditingPrefetch(() => this.startEditingPrefetch());
     const plan = this.graphs.editingPlan();
     if (!plan) return;
     const r = this._traceRequest(true, plan, '');
@@ -951,7 +951,7 @@ class WGPURayTracePass {
     const shareSpectralPrefix = Boolean(constants.SPECTRAL) && this._shareSpectralPrefix;
     const bake = this._bakePipelineConstants, bindless = this._bindless;
     const runtimeVertexLayout = (!!shader.graphPlan.shape?.universal || !!shader.runtimeVertexLayout) && !!this._rtUniform.vertexLayout;
-    const hasDisplacement = runtimeVertexLayout || this._hasDisplacement, blasLayoutMask = shader.blasLayoutMask ?? this._blasLayoutMask;
+    const hasDisplacement = shader.hasDisplacement, blasLayoutMask = shader.blasLayoutMask ?? this._blasLayoutMask;
     const lightTracing = this._lightTracing, photonMapping = this._photonMapping;
     const unifiedEditingQueries = runtimeVertexLayout && bake && graphCompilerBackend() === 'd3d12' &&
       !constants.SPECTRAL && !shader.hasAlpha && blasLayoutMask === 1 && !this._transport && !this._causticKey && !lightTracing && !photonMapping;
@@ -981,7 +981,7 @@ class WGPURayTracePass {
           split && !shader.inlineGraph && shader.graphPlan.key && !continuation && !bindless && !transport && !causticKey &&
           !captureReflections && bake && !unifiedEditingQueries &&
           !lightTracing && !photonMapping && causticDiagnostics.debugGroup < 0 &&
-          fitsMaterialQueue(device.limits, WORKGROUP_SIZE) ? materialQueueOptions(constants, constants.SAMPLING_PATTERN, hasAlpha, {runtimeVertexLayout, lightTree: shader.lightTree, compactHit: !hasDisplacement}) : undefined, shader.inlineGraph),
+          fitsMaterialQueue(device.limits, WORKGROUP_SIZE) ? materialQueueOptions(constants, constants.SAMPLING_PATTERN, hasAlpha, {runtimeVertexLayout, lightTree: shader.lightTree, compactHit: !hasDisplacement && !runtimeVertexLayout}) : undefined, shader.inlineGraph),
         packedEnergyLut: true,
         materialXNormals: !!constants.USE_MATERIALX_NORMAL_MAPS,
         causticGraphFlags

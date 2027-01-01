@@ -1,4 +1,4 @@
-import {graphShaderKey} from './materialGraph/lazy.js';
+import {graphShaderKey, loadMaterialGraphRuntime} from './materialGraph/lazy.js';
 import {scheduleFrame} from '../util/frame.js';
 import {generatedTangentLayout} from './compactVertices.js';
 import {LIGHT_SHADER_CAPABILITIES, MATERIAL_SHADER_CAPABILITIES, type ShaderCapabilities} from './shaderCapabilities.js';
@@ -88,7 +88,7 @@ export function* editingPrefetchEdits(scene: Constants, options: {runtimeVertexL
   }
 }
 
-// Each edited structure needs a new graphPass, even when the shader cache
+// An edited structure may need a new graphPass even when the shader cache
 // already holds its editing main. Request that pair immediately and never
 // schedule a structure-specific lean compile after the settle delay.
 export function selectEditingTrace(lean: TraceRequest, editing: TraceRequest, fallback: TraceRequest | undefined,
@@ -136,6 +136,17 @@ const followUpLimit = 2;
 // submissions so a frame resuming mid-prefetch need not wait behind a burst.
 const launchSpacing = 80;
 
+// Give an immediately supplied scene one submission interval to select its
+// fixed graph queue. That plan cannot use the universal interpreter.
+// Scene requests still start their own preparation without waiting.
+export function scheduleEditingPrefetch(start: () => void) {
+  // Fetch the compiler immediately so the first render can share the
+  // import. The graph state handles retries and reports demand failures.
+  void loadMaterialGraphRuntime().catch(() => {});
+  const timer = setTimeout(start, launchSpacing);
+  return () => clearTimeout(timer);
+}
+
 export function trimTraceVariants(variants: Map<string, TraceVariant>, active?: TraceVariant, editing?: string) {
   // Never evict a previously used pipeline for speculative work.
   for (const speculative of [true, false]) {
@@ -154,6 +165,7 @@ interface Preparation {
   ready(inFlight: number): boolean;
   candidates: Iterable<Constants>;
   first?: TraceRequest;
+  displacement?(enabled: boolean): TraceRequest;
   parallelism?: number;
   request(scene: Constants): TraceRequest;
   variants: Map<string, TraceVariant>;
@@ -164,7 +176,13 @@ interface Preparation {
 // Finish the current scene's specialization or shared editing shader first.
 // Otherwise a busy compiler at the final frame defers that work until undo.
 function* requests(job: Preparation) {
-  if (job.first) yield job.first;
+  if (job.first) {
+    yield job.first;
+    // Fixed editing kernels share the full hit record and graphPass. Warm
+    // the other traversal before a displacement map is added or removed.
+    if (job.displacement && job.first.runtimeVertexLayout && job.first.graphPlan.shape?.fixed)
+      yield job.displacement(!job.first.hasDisplacement);
+  }
   for (const scene of job.candidates) yield job.request(scene);
 }
 

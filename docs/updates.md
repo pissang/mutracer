@@ -265,9 +265,9 @@ On WebGPU, choose `shaderPrefetch` when constructing the engine.
   idle. Undo can reuse a cached shader.
 
 The shared editing shader supports up to 250 atlas entries with the default
-BVH2 layout. Larger atlases, other BVH layouts, bevel, dispersion, caustics,
-different sampling or transparency settings and some graph structures can
-require separate shaders.
+BVH2 layout. Larger atlases, other BVH layouts, displacement maps, bevel,
+dispersion, caustics, different sampling or transparency settings and some
+graph structures can require separate shaders.
 
 Idle preparation compiles up to four variants at once. After an edit uses a
 prepared shader, at most two more related variants are prepared for that

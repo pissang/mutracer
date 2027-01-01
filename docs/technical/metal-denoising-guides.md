@@ -168,6 +168,11 @@ path and the first wavelength after a split. Other wavelengths do not add
 another copy of the receiver. Pixels without a captured sample retain the
 first-hit material estimate. Public AOVs keep their first-hit semantics.
 
+When the shader supports neither coat nor fuzz, viewport reflectance
+returns the substrate albedos and specular roughness directly. A pipeline
+that supports either layer keeps the full calculation even at zero weight.
+This preserves rounding when a retained shader serves several materials.
+
 The first sample supplies the reprojection receiver from the same spatial
 walk. A metal mirror can project its receiver up to the start of the
 spatial roughness blend. The metalness cutoff for projection is lower

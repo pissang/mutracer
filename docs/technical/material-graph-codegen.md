@@ -99,9 +99,16 @@ With [editing prefetch](../updates.md#editing-prefetch), a ready lean pipeline
 takes priority. If a compatible editing pipeline serves the initial scene
 while lean is missing, the renderer can start compiling lean once the scene
 has been stable for two seconds and the compile queue is idle. When lean
-serves first, prefetch prioritizes the shared editing pipeline. Additional
-candidates cover bevel, spectral transport and, on layouts with static
-vertex offsets, generated tangents.
+serves a fixed graph first, the next update or idle job starts preparing
+the shared editing pipeline so the first frame can submit promptly.
+
+A fixed graph with runtime vertex offsets uses separate editing kernels
+for scenes with and without displacement maps. Scenes without maps skip
+microtriangle traversal. Both keep the full hit record so they can
+share the evaluator and preserve the shading frame and UVs across edits.
+After preparing the current traversal, idle prefetch requests the other
+one. Other candidates cover bevel, spectral transport and, on layouts with
+static vertex offsets, generated tangents.
 
 Consider a fixed graph A followed by two changes to its connections, B and C.
 
@@ -119,6 +126,21 @@ layout, transport or feature requirement can still need another `main`.
 The [GPU regression](../../tests/gpu/materialQueue.ts) counts pipeline
 creations separately from dispatches so a cached trace cannot hide a
 missing graph evaluation.
+
+### Reusing a queued scalar evaluator
+
+For a single float terminal, the Web queue can group a trailing chain of
+scalar additions into sets of three. One spare four-lane row holds up to
+three offsets and an optional final gain. Missing offsets are zero and a
+missing gain is one. The evaluator applies the additions in authored order
+before multiplying, preserving intermediate rounding. The original records
+remain available for inline, shadow and light queries.
+
+The additions must form a contiguous suffix with consecutive parameter
+slots. Folded parameters, shared outputs or insufficient space in the
+existing records disable grouping. Appending another offset within a
+group can reuse `graphPass`. Starting a new group or changing an input
+connection can require another evaluator.
 
 ## Interpreter tier
 
@@ -376,13 +398,17 @@ outside the interpreter's coverage keep their own fallback paths.
 
 ### Eager editing kernels and signature bounds
 
-D3D12 and Metal begin the eligible universal request when the rendering pipeline
-is constructed after device initialization, before a committed scene or a target
-exists. This uses the existing compile queue, with one slot reserved for a
-first-frame/edit request. A pending or ready request remains eligible if later
-calibration raises its predicted cost. Adding scene bevel to that accepted family
-remains eligible too; other new capacities and algorithm combinations pay the
-budget again.
+On D3D12 and Metal, editing prefetch starts loading the graph compiler
+at pipeline creation. It waits one submission interval (80 ms) before
+requesting a speculative universal interpreter. A fixed graph supplied
+during that interval already has an editing plan and skips this request.
+Scene compilation can start immediately. Disposing the pipeline cancels
+the timer.
+
+The compile queue reserves a slot for a first frame or edit. A pending
+or ready universal request remains eligible if later calibration raises
+its predicted cost. Adding bevel to that accepted family remains eligible
+too. Other new capacities and algorithm combinations pay the budget again.
 D3D12 retains the 30 s engine-prefetch ceiling, and Metal retains its existing
 ceiling. Additional D3D12 requests outside the eager kernel's coverage retain the
 lobe-first fallback. Unmeasured backends retain the scene-based sequence.

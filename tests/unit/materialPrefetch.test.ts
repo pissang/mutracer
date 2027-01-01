@@ -1,7 +1,7 @@
 import Render from '../../src/Render';
 import {renderFixture} from '../helpers/renderPipeline';
 import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest';
-import {editingPrefetchPlan, selectEditingTrace, editingPrefetchEdits, materialEdits, MaterialPrefetch, trimTraceVariants} from '../../src/renderer/materialPrefetch';
+import {scheduleEditingPrefetch, editingPrefetchPlan, selectEditingTrace, editingPrefetchEdits, materialEdits, MaterialPrefetch, trimTraceVariants} from '../../src/renderer/materialPrefetch';
 import type {TraceRequest, TraceVariant} from '../../src/renderer/traceCompilation';
 import {compactVertexLayout, generatedTangentLayout} from '../../src/renderer/compactVertices';
 import {createPlaneGeometry} from '../../src/util/commonGeometry';
@@ -28,6 +28,37 @@ function preparation() {
 describe('idle material pipelines', () => {
   beforeEach(() => { vi.useFakeTimers({toFake: ['setTimeout', 'clearTimeout', 'performance']}); });
   afterEach(() => { vi.useRealTimers(); });
+
+  it('allows scene setup before speculative compilation and cancels on disposal', () => {
+    const start = vi.fn();
+    const cancel = scheduleEditingPrefetch(start);
+    expect(start).not.toHaveBeenCalled();
+    cancel();
+    vi.runAllTimers();
+    expect(start).not.toHaveBeenCalled();
+    scheduleEditingPrefetch(start);
+    vi.runAllTimers();
+    expect(start).toHaveBeenCalledOnce();
+  });
+
+  it.each([false, true])('prepares the opposite displacement traversal after the editing queue (%s)', async enabled => {
+    const {job, start, finish} = preparation();
+    const scheduler = new MaterialPrefetch();
+    const first = {signature: 'editing', graphPlan: {shape: {fixed: new Map()}},
+      runtimeVertexLayout: true, hasDisplacement: enabled} as TraceRequest;
+    const displacement = vi.fn(() => ({signature: 'alternate'} as TraceRequest));
+    scheduler.prepare({...job, first, displacement, candidates: [], parallelism: 1});
+    scheduler.finish(true);
+    await vi.advanceTimersByTimeAsync(200);
+    expect(start).toHaveBeenCalledWith(first);
+    expect(displacement).not.toHaveBeenCalled();
+    finish.shift()!();
+    await vi.advanceTimersByTimeAsync(200);
+    expect(displacement).toHaveBeenCalledWith(!enabled);
+    expect(start.mock.calls.map(([r]) => r.signature)).toEqual(['editing', 'alternate']);
+    finish.shift()!();
+    scheduler.stop();
+  });
 
   it('discards a pending GPU fence when an on-demand scene changes without another frame', async () => {
     const {engine, scene, targets, pipeline} = renderFixture();
@@ -298,7 +329,7 @@ describe('idle material pipelines', () => {
 it('prewarms the queue first and never schedules an uncached lean after structural edits', () => {
   const variants = new Map<string, TraceVariant>();
   const request = (key: string, editing: boolean): TraceRequest => ({
-    constants: {}, hasAlpha: false, hasSceneAlpha: false, defineCode: '', pipelineConstantsKeys: [],
+    constants: {}, hasDisplacement: false, hasAlpha: false, hasSceneAlpha: false, defineCode: '', pipelineConstantsKeys: [],
     structureKey: key, baseSignature: key, fallbackSignature: '', blasLayoutMask: 1,
     lightTree: false, captureReflections: false, viewportCapture: editing,
     capabilities: {SCENE_CAPABILITIES: 0, LIGHT_CAPABILITIES: 0, MATERIAL_CAPABILITIES: 0},

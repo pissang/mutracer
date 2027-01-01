@@ -163,7 +163,8 @@ async function checkEditingGraphs() {
     nodes: [{id: 'n0', category: 'noise3d', type: 'float'}],
     terminal: {specularRoughness: {node: 'n0'}}
   });
-  const engine = planeScene(new OpenPBRMaterial({graph}), 'editing');
+  const material = new OpenPBRMaterial({graph});
+  const engine = planeScene(material, 'editing');
   const render = new Render(engine, {...planeOptions, maxSamples: 1});
   const create = GPUDevice.prototype.createComputePipelineAsync;
   const bind = GPUComputePassEncoder.prototype.setPipeline;
@@ -195,7 +196,7 @@ async function checkEditingGraphs() {
       if (!queued.size || pending) idle = performance.now();
       if (idle - start > 60000) throw Error('Editing queue did not warm up');
     }
-    const warmed = mains;
+    const warmed = mains, initialEvaluators = queued.size;
     for (let i = 1; i <= 12; i++) {
       graph.setNode({id: 'n' + i, category: 'add', type: 'float',
         inputs: {in1: {connection: {node: 'n' + (i - 1)}}, in2: {value: .01}}});
@@ -204,6 +205,23 @@ async function checkEditingGraphs() {
       await capturePlane(engine, render);
       if (dispatches === prior) throw Error('Structure edit skipped the queue');
     }
+    if (queued.size - initialEvaluators !== 4) throw Error('Expected one evaluator per three scalar offsets');
+    const edited = await capturePlane(engine, render);
+    graph.setNode({id: 'gain', category: 'multiply', type: 'float',
+      inputs: {in1: {connection: {node: 'n12'}}, in2: {value: .25}}});
+    graph.setTerminalInput('specularRoughness', {node: 'gain'});
+    const scaled = await capturePlane(engine, render);
+    if (queued.size - initialEvaluators !== 4 || !scaled.some((v, i) => v !== edited[i]))
+      throw Error('Trailing gain did not reuse the offset evaluator');
+    graph.setInput('gain', 'in2', {value: 1});
+    if (!(await capturePlane(engine, render)).every((v, i) => v === edited[i]))
+      throw Error('Restoring the gain changed HDR');
+    material.displacementScale = .05;
+    material.displacementMap = new Texture({width: 1, height: 1, data: new Uint8Array([128, 128, 128, 255])});
+    await capturePlane(engine, render);
+    material.displacementMap = undefined;
+    if (!(await capturePlane(engine, render)).every((v, i) => v === edited[i]))
+      throw Error('Removing displacement changed the restored surface');
     // The warmed editing queue serves both targets without specializing
     // a new main for the edited graph or the viewport.
     await checkViewportSwitch(engine, render, await capturePlane(engine, render, 4));

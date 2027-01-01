@@ -1,7 +1,10 @@
 
 import MaterialGraph from '../../src/scene/MaterialGraph';
 import OpenPBRMaterial from '../../src/scene/OpenPBRMaterial';
-import {packSurfaceScalars} from '../../src/renderer/materialGraph/surfaceParameters';
+import {sceneGraphProgram} from '../../src/renderer/materialGraph/fixed';
+import {flattenGraph} from '../../src/renderer/materialGraph/flatten';
+import {normalizeGraph} from '../../src/renderer/materialGraph/normalize';
+import {editableSurface, packSurfaceOffsets, packSurfaceScalars} from '../../src/renderer/materialGraph/surfaceParameters';
 import {MATERIAL_FLOAT_COUNT, materialLayoutFields} from '../../src/renderer/materialLayoutSchema';
 import {largeSurfaceGraph} from '../fixtures/largeSurfaceGraph';
 import {materialGraphShader} from '../../src/renderer/materialGraph/shader';
@@ -283,6 +286,43 @@ it('keeps vectors and the following material intact across a partial scalar row'
   expected.set([5, 1], 2 * stride + row);
   packSurfaceScalars(packed, stride, 5);
   expect(packed).toEqual(expected);
+});
+
+it('mirrors scalar offset groups without touching the inline parameters or adjacent records', () => {
+  const graph = new MaterialGraph({
+    nodes: [{id: 'n0', category: 'noise3d', type: 'float'}],
+    terminal: {specularRoughness: {node: 'n0'}}
+  });
+  const offset = materialLayoutFields().find(field => field.name === 'emission')!.offset / 4;
+  const stride = MATERIAL_FLOAT_COUNT;
+  for (let i = 1; i <= 7; i++) {
+    const node = 'n' + i;
+    graph.setNode({id: node, category: 'add', type: 'float',
+      inputs: {in1: {connection: {node: 'n' + (i - 1)}}, in2: {value: i}}});
+    graph.setNode({id: 'gain', category: 'multiply', type: 'float',
+      inputs: {in1: {connection: {node}}, in2: {value: .5}}});
+    for (const gain of [false, true]) {
+      graph.setTerminalInput('specularRoughness', {node: gain ? 'gain' : node});
+      const ir = flattenGraph(normalizeGraph(graph));
+      const program = sceneGraphProgram(ir).program!;
+      const count = program.parameterWidths.length;
+      const packed = new Float32Array((count + 2) * stride).fill(-1);
+      for (let j = 0; j < count; j++) packed.set(ir.parameters.slice(j * 4, j * 4 + 4), (j + 1) * stride);
+      packSurfaceScalars(packed, stride, count);
+      const expected = packed.slice();
+      packSurfaceOffsets(packed, stride, program);
+      const surface = editableSurface(program);
+      const used = (i - 1) % 3 + 1;
+      const values = [0, 0, 0, gain ? .5 : 1];
+      for (let j = 0; j < used; j++) values[j] = i - used + 1 + j;
+      const slot = surface.inputs.at(-2)!;
+      expect(slot % 4).toBe(3);
+      expect(slot - 3).toBeGreaterThan(count);
+      expect(slot).toBeLessThan(count * 4);
+      expected.set(values, stride * (1 + Math.floor(slot / 4)) + offset);
+      expect(packed).toEqual(expected);
+    }
+  }
 });
 
 it('recompiles small graphs on operation and connection edits while keeping main', async () => {

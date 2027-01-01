@@ -1,4 +1,4 @@
-import {packSurfaceScalars} from './surfaceParameters.js';
+import {packSurfaceOffsets, packSurfaceScalars} from './surfaceParameters.js';
 import {extendedProgram} from './fixed.js';
 import {MATERIAL_FLOAT_COUNT} from '../materialLayoutSchema.js';
 import {graphCategories, graphTerminals, type GraphIR} from './ir.js';
@@ -114,7 +114,9 @@ export function packGraphBuffer(buffer: Float32Array, chunks: (number[] | Float3
         packed[material * MATERIAL_FLOAT_COUNT + padding] = -headers.get(key)!;
         const program = programs.get(key)!;
         if (program.queuedSurface) {
-            packSurfaceScalars(packed, buffer.length + (start + emissionSlots) * MATERIAL_FLOAT_COUNT, program.parameterWidths.length);
+            const base = buffer.length + (start + emissionSlots) * MATERIAL_FLOAT_COUNT;
+            packSurfaceScalars(packed, base, program.parameterWidths.length);
+            packSurfaceOffsets(packed, base, program);
         }
     }
     return packed;

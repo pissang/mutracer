@@ -134,6 +134,7 @@ export interface TraceVariant {
   error?: unknown;
 }
 export interface TraceRequest {
+  hasDisplacement: boolean;
   inlineGraph?: boolean;
   /** Editing pipelines serve both targets. Lean pipelines only capture for viewport renders. */
   viewportCapture: boolean;
