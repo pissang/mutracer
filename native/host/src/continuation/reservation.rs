@@ -36,8 +36,10 @@ fn material_sizes(
     let requested = fit(budget);
     // Metal headroom excludes live allocations. Reuse a compatible allocation
     // even when a second copy would no longer fit.
+    // A smaller viewport limits new allocations, not the reusable binding.
+    // The caller already excludes buffers above the configured byte budget.
     let first = previous
-        .filter(|&size| size >= requested && fit(size) == size)
+        .filter(|&size| size >= requested && material_size(limits, u32::MAX, stride, size) == size)
         .unwrap_or(requested);
     let floor = wire::DEFAULT_MIB * MIB;
     std::iter::successors(
@@ -150,6 +152,21 @@ mod tests {
         assert_eq!(sizes(0, None).next(), None);
         let floor = material_size(&limits, 1920 * 1080, 576, wire::DEFAULT_MIB * MIB);
         assert_eq!(sizes(512 * MIB, None).last(), Some(floor));
+    }
+
+    #[test]
+    fn shrinking_a_view_reuses_only_compatible_material_blocks() {
+        let mut limits = wgpu::Limits::default();
+        let stride = wire::GRAPH_MIN_STRIDE;
+        let old = material_size(&limits, 4096, stride, MIB);
+        let first = |limits: &wgpu::Limits, bytes| {
+            material_sizes(limits, 1, stride, MIB, Some(bytes)).next()
+        };
+        assert_eq!(first(&limits, old), Some(old));
+        let small = material_size(&limits, 1, stride, MIB);
+        assert_eq!(first(&limits, old - 1), Some(small));
+        limits.max_storage_buffer_binding_size = small as u64;
+        assert_eq!(first(&limits, old), Some(small));
     }
 
     #[test]

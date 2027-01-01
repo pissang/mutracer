@@ -10,6 +10,27 @@ const OUTPUT_BINDINGS: [(u32, wgpu::BufferBindingType); 5] = [
     (9, wgpu::BufferBindingType::Storage { read_only: true }),
 ];
 
+fn guide_module(
+    device: &wgpu::Device,
+    shader: std::borrow::Cow<'_, str>,
+) -> Result<wgpu::ShaderModule> {
+    crate::with_error_scopes(
+        device,
+        || {
+            let internal = device.push_error_scope(wgpu::ErrorFilter::Internal);
+            let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+                label: Some("Inline guide queries"),
+                source: wgpu::ShaderSource::Wgsl(shader),
+            });
+            if let Some(error) = pollster::block_on(internal.pop()) {
+                return Err(error.to_string().into());
+            }
+            Ok(module)
+        },
+        |error| format!("Inline guide module creation failed: {error}").into(),
+    )
+}
+
 pub(crate) fn create_pipelines(
     gpu: &GpuDevice,
     layouts: &[wgpu::BindGroupLayout],
@@ -110,24 +131,22 @@ pub(crate) fn viewport_guides(
     let source = inline
         .as_deref()
         .or_else(|| (checked && fragment).then_some(original.as_ref()));
-    let query = source.map(|source| {
-        let shader = if fragment {
-            crate::fragment_hwrt::augment_wgsl(
-                source,
-                &["aovTrace", "aovTraceCenter"],
-                crate::fragment_hwrt::Launch::Raster { checked: false },
-            )
-            .0
-            .into()
-        } else {
-            source.into()
-        };
-        gpu.device
-            .create_shader_module(wgpu::ShaderModuleDescriptor {
-                label: Some("Inline guide queries"),
-                source: wgpu::ShaderSource::Wgsl(shader),
-            })
-    });
+    let query = source
+        .map(|source| {
+            let shader = if fragment {
+                crate::fragment_hwrt::augment_wgsl(
+                    source,
+                    &["aovTrace", "aovTraceCenter"],
+                    crate::fragment_hwrt::Launch::Raster { checked: false },
+                )
+                .0
+                .into()
+            } else {
+                source.into()
+            };
+            guide_module(&gpu.device, shader)
+        })
+        .transpose()?;
     let pipelines = std::sync::Arc::new(create_pipelines(
         gpu,
         &trace.layouts,
@@ -212,4 +231,15 @@ impl super::Output {
                 entries: &entries,
             })
     }
+}
+
+#[test]
+#[ignore = "requires a GPU"]
+fn invalid_inline_guide_module_returns_a_scoped_error() {
+    let gpu = GpuDevice::with_fragment_request(1, false).unwrap();
+    let outer = gpu.device.push_error_scope(wgpu::ErrorFilter::Validation);
+    let result = guide_module(&gpu.device, "fn broken(".into());
+    let escaped = pollster::block_on(outer.pop());
+    assert!(result.is_err());
+    assert!(escaped.is_none(), "{escaped:?}");
 }

@@ -51,7 +51,7 @@ import {
   writeTraceSampling
 } from './sceneAssembly.js';
 import {reflectionCaptureStorageBuffers, supportsSplitGuides, tracePipelineLayout} from './tracePipelineLayout.js';
-import {CONTINUATION_BINDING, materialDispatchState, materialStages, fitsMaterialQueue, continuationMode, requestedContinuation, ContinuationResources, dispatchTrace, type TraceContinuation} from './volumeContinuation.js';
+import {CONTINUATION_BINDING, materialStages, fitsMaterialQueue, continuationMode, requestedContinuation, ContinuationResources, dispatchTrace, type TraceContinuation} from './volumeContinuation.js';
 import {WGPUBindlessMaterialData} from './WGPUBindlessMaterialData.js';
 import {WGPUBindlessTextures} from './WGPUBindlessTextures.js';
 import {bindlessShaderSource} from './wgpuBindlessSource.js';
@@ -98,7 +98,7 @@ import {WGPUEnvMapDistribution} from './WGPUEnvMapDistribution.js';
 import {WGPUShaderCache, retainedShaderCapacity} from './WGPUShaderCache.js';
 import {WGPUShaderCapabilities} from './WGPUShaderCapabilities.js';
 import {samplingFlags} from './WGPUSceneFeatures.js';
-import {lightShaderCapabilities, retainedShaderCapabilities, MATERIAL_SHADER_CAPABILITIES, type ShaderCapabilities} from './shaderCapabilities.js';
+import {materialDispatchState, lightShaderCapabilities, retainedShaderCapabilities, MATERIAL_SHADER_CAPABILITIES, type ShaderCapabilities} from './shaderCapabilities.js';
 import {mat4} from '../math.js';
 import Mesh from '../scene/Mesh.js';
 import DirectionalLight from '../scene/DirectionalLight.js';
@@ -744,7 +744,7 @@ class WGPURayTracePass {
         // A gated upgrade (or its verification) of the installed structures keeps tracing the
         // installed variant while the upgrade compiles.
         const tierChange = this.graphs.upgrading && !!this._activeVariant && this._activeVariant !== this._traceVariants.get(editing.signature) &&
-          this._activeVariant.baseSignature === fallbackSignature;
+          this._activeVariant.fallbackSignature === fallbackSignature;
         const servesGraph = !!universal?.plan || graphShaderKey(editing.graphPlan) === graphShaderKey(graphPlan);
         const serving = ready(editing) && servesGraph ? editing :
           fallback && ready(fallback) && graphShaderKey(fallback.graphPlan) === graphShaderKey(graphPlan) ? fallback : undefined;
@@ -757,10 +757,10 @@ class WGPURayTracePass {
       const previousVariant = this._traceVariants.get(signature);
       if(previousVariant?.status === 'failed' && previousVariant.graphKey && previousVariant.graphRevision < this.graphs.revision) this._traceVariants.delete(signature);
       const variant = this._traceVariants.get(signature) ??
-        this._startTraceVariant(signature, constants, {...chosen, baseSignature: fallbackSignature}, this.graphs.compileRole(chosen.graphPlan));
-      if (variant.idlePrefetch === 'unused') Object.assign(variant, {idlePrefetch: 'adopted', baseSignature: fallbackSignature});
+        this._startTraceVariant(signature, constants, chosen, this.graphs.compileRole(chosen.graphPlan));
+      if (variant.idlePrefetch === 'unused') Object.assign(variant, {idlePrefetch: 'adopted', fallbackSignature});
       this._requestedVariant = variant;
-      this._canTraceOldGraph = !!this._activeVariant && this._activeVariant.baseSignature === fallbackSignature && this._activeVariant.graphKey !== variant.graphKey;
+      this._canTraceOldGraph = !!this._activeVariant && this._activeVariant.fallbackSignature === fallbackSignature && this._activeVariant.graphKey !== variant.graphKey;
       // A gated upgrade or a structure edit that needs a new variant compiles while
       // the installed variant keeps tracing (constants until a graph variant is ready).
       if (variant.status === 'pending') {
@@ -789,7 +789,7 @@ class WGPURayTracePass {
         } else {
           const prefetchSignature = baseSignature + '\n' + graphShaderKey(prefetch);
           if (!this._traceVariants.has(prefetchSignature))
-            this._startTraceVariant(prefetchSignature, constants, {...chosen, graphPlan: prefetch, baseSignature: fallbackSignature,
+            this._startTraceVariant(prefetchSignature, constants, {...chosen, graphPlan: prefetch,
               structureKey: JSON.stringify({...JSON.parse(structureKey), graph: graphShaderKey(prefetch)})}, 'prefetch');
         }
       }
@@ -881,7 +881,7 @@ class WGPURayTracePass {
     if (!plan) return;
     const r = this._traceRequest(true, plan, '');
     this._editingRequest = r;
-    if (!this._traceVariants.has(r.signature)) this._startTraceVariant(r.signature, r.constants, {...r, baseSignature: ''}, 'prefetch');
+    if (!this._traceVariants.has(r.signature)) this._startTraceVariant(r.signature, r.constants, r, 'prefetch');
   }
 
   /** Editing prefetch upkeep, one background compile at a time: the lean variant once the
@@ -890,7 +890,7 @@ class WGPURayTracePass {
   private _maintainShaderPrefetch() {
     if (this.shaderPrefetch !== 'editing' || !this._activeVariant || (this._activeVariant.idlePrefetch && !this._leanRequest)) return;
     const idle = this._activeCompiles + this._queuedCompiles.length === 0;
-    const start = (r: TraceRequest) => this._startTraceVariant(r.signature, r.constants, {...r, baseSignature: r.fallbackSignature}, 'prefetch');
+    const start = (r: TraceRequest) => this._startTraceVariant(r.signature, r.constants, r, 'prefetch');
     const lean = this._leanRequest;
     if (lean) {
       const variant = this._traceVariants.get(lean.signature);
@@ -967,7 +967,7 @@ class WGPURayTracePass {
       !!(!bake || hasAlpha || unifiedEditingQueries || bindless || captureReflections || transport || causticKey || lightTracing || photonMapping || causticDiagnostics.debugGroup >= 0));
     const variant: TraceVariant = {
       continuation,
-      graphKey: graphShaderKey(shader.graphPlan), graphRevision: this.graphs.revision, baseSignature: shader.baseSignature,
+      graphKey: graphShaderKey(shader.graphPlan), graphRevision: this.graphs.revision, fallbackSignature: shader.fallbackSignature,
       status: 'pending', capabilities: shader.capabilities, structureKey: shader.structureKey,
       settled: undefined!, diagnostics: traceDiagnostics(false)
     };

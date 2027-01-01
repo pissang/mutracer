@@ -108,6 +108,9 @@ export function nativeMaterialConstants(materials: MaterialState[], table: Mater
             constants.USE_TANGENT = geometry.tangent != null;
         }
         if (nativeGraphOpacity(m)) constants.HAS_ALPHA = constants.HAS_ALPHA_MASK = constants.HAS_ALPHA_BLEND = true;
+        if (graphHasTerminal(graph, 'transmissionWeight')) {
+            constants.MATERIAL_CAPABILITIES = Number(constants.MATERIAL_CAPABILITIES) | MATERIAL_SHADER_CAPABILITIES.transmission;
+        }
         if (graphHasTerminal(graph, 'coatWeight')) constants.HAS_COAT = true;
         if (graphHasTerminal(graph, 'fuzzWeight')) constants.HAS_FUZZ = true;
         if (graphHasTerminal(graph, 'thinFilmWeight')) constants.HAS_THIN_FILM = true;

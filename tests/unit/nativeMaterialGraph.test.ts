@@ -1,3 +1,5 @@
+import {materialDispatchState} from '../../src/renderer/shaderCapabilities.js';
+import {ACTIVE_TRANSMISSION_BIT} from '../../src/renderer/WGPUSceneFeatures.js';
 import {createPlaneGeometry} from '../../src/util/commonGeometry.js';
 import {largeSurfaceGraph} from '../fixtures/largeSurfaceGraph.js';
 import {describe,it,expect} from 'vitest';
@@ -38,6 +40,20 @@ describe('native material graph preparation',()=>{
             {id:'w',category:'constant',type:'float',inputs:{value:{value:0}}}
         ],terminal:{coatWeight:{node:'w'},fuzzWeight:{node:'w'}}})),false);
         expect(flags(layers)).toMatchObject({HAS_COAT:true,HAS_FUZZ:true});
+    });
+    it('sets active transmission only for glass or a live transmission graph', () => {
+        const active = (m: NativeMaterial) => materialDispatchState(nativeMaterialConstants(
+            [m], new MaterialData([m], [], () => 1), createPlaneGeometry(), 1
+        )).flags & ACTIVE_TRANSMISSION_BIT;
+        const glass = new NativeMaterial({});
+        expect(active(glass)).toBe(0);
+        glass.transmissionWeight = .5;
+        expect(active(glass)).toBe(ACTIVE_TRANSMISSION_BIT);
+        glass.transmissionWeight = 0;
+        expect(active(glass)).toBe(0);
+        const graph = new MaterialGraph({nodes: [{id: 't', category: 'noise3d', type: 'float'}],
+            terminal: {transmissionWeight: {node: 't'}}});
+        expect(active(raw(normalizeGraph(graph), false))).toBe(ACTIVE_TRANSMISSION_BIT);
     });
     it('updates the path bound when a receiver becomes transmissive without a graph edit',()=>{
         const painted=raw(normalizeGraph(author()),false), glass=new NativeMaterial({});

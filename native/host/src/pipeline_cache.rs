@@ -264,10 +264,44 @@ fn compact_dispatch_shader(source: &str, workgroup: u32) -> Result<String> {
     Ok(patched.replace(anchor, &lookup))
 }
 
+// A graph edit can retain the beauty pipeline while changing inline AOVs.
+// Match both keys before publishing a worker result. Cache the two modules
+// independently so identical beauty kernels still share their compiled stages.
+#[derive(Clone, PartialEq, Eq)]
+struct TargetKey {
+    trace: PipelineKey,
+    guides: Option<PipelineKey>,
+}
+
+impl TargetKey {
+    fn cached(&self, gpu: &GpuDevice) -> Option<CachedPipeline> {
+        let mut trace = self.trace.cached(gpu)?;
+        if let Some(key) = &self.guides {
+            trace.use_queries(key.cached(gpu)?);
+        }
+        Some(trace)
+    }
+
+    fn compile(self, gpu: &GpuDevice) -> Result<CachedPipeline> {
+        let mut trace = compile_key(gpu, self.trace)?.0;
+        if let Some(key) = self.guides {
+            trace.use_queries(compile_key(gpu, key)?.0);
+        }
+        Ok(trace)
+    }
+}
+
+impl CachedPipeline {
+    fn use_queries(&mut self, queries: Self) {
+        self._shader = queries._shader;
+        self.aov_pipelines = queries.aov_pipelines;
+    }
+}
+
 // At most one outstanding specialization per target. A completed build only
 // supplies the pipeline: publication always uses the latest camera and buffers.
 pub(crate) struct PendingPipeline {
-    key: PipelineKey,
+    key: TargetKey,
     task: std::thread::JoinHandle<std::result::Result<CachedPipeline, String>>,
 }
 impl PendingPipeline {
@@ -275,11 +309,7 @@ impl PendingPipeline {
         !self.task.is_finished()
     }
 
-    fn poll(
-        gpu: &GpuDevice,
-        key: PipelineKey,
-        pending: &mut Option<Self>,
-    ) -> Result<CachedPipeline> {
+    fn poll(gpu: &GpuDevice, key: TargetKey, pending: &mut Option<Self>) -> Result<CachedPipeline> {
         if let Some(previous) = pending.take() {
             if previous.running() {
                 *pending = Some(previous);
@@ -300,19 +330,44 @@ impl PendingPipeline {
         let variant = key.clone();
         let task = std::thread::Builder::new()
             .name("MuTracer target pipeline".into())
-            .spawn(move || {
-                compile_key(&device, variant)
-                    .map(|(pipeline, _)| pipeline)
-                    .map_err(|e| e.to_string())
-            })?;
+            .spawn(move || variant.compile(&device).map_err(|e| e.to_string()))?;
         *pending = Some(Self { key, task });
         Err(fail(Status::Busy, "Target pipeline is compiling"))
     }
 }
 
+// Only immutable descriptors and device handles cross the registry boundary.
+// Target publication rechecks both scene and target after compilation.
+pub(super) struct TargetCompiler {
+    gpu: GpuDevice,
+    scene: Scene,
+    hardware: bool,
+    checked: bool,
+    inline: Option<Arc<str>>,
+    depth_shader: wgpu::ShaderModule,
+    aov_pipelines: aov::PipelineCache,
+}
+
 impl GpuScene {
-    pub(super) fn target_pipeline(
-        &self,
+    pub(super) fn target_compiler(&self) -> TargetCompiler {
+        TargetCompiler {
+            gpu: self.gpu.clone(),
+            scene: self.scene.clone(),
+            hardware: self.hardware.is_some(),
+            checked: self.checked,
+            inline: match &self.pipeline {
+                RayPipeline::InlineSource(source, _) => Some(source.clone()),
+                _ => None,
+            },
+            depth_shader: self.depth_shader.clone(),
+            aov_pipelines: self.aov_pipelines.clone(),
+        }
+    }
+}
+
+impl TargetCompiler {
+    pub(super) fn compile(
+        self,
         packet: &mut scene::TargetPacket,
         compact: bool,
         pending: Option<&mut Option<PendingPipeline>>,
@@ -320,18 +375,18 @@ impl GpuScene {
         if compact && (packet.shader.is_none() || packet.caustics.is_some()) {
             return Err("Compact pixel dispatch needs a target shader without caustics".into());
         }
-        let mut source = match (packet.shader.take(), &self.pipeline) {
+        let mut source = match (packet.shader.take(), self.inline) {
             (Some(source), _) => source,
             // Includes queue retries. Use the same error scopes, worker and
             // device cache as any other target before publishing the result.
-            (None, RayPipeline::InlineSource(source, _)) => source.to_string(),
+            (None, Some(source)) => source.to_string(),
             (None, _) => return Ok(None),
         };
         let mut target_scene = packet
             .caustics
             .as_ref()
             .map(|p| caustics::State::extend_scene(&self.scene, p))
-            .unwrap_or_else(|| self.scene.clone());
+            .unwrap_or(self.scene);
         let camera_bytes = packet.camera.len() as u64;
         if camera_bytes != 144 {
             let layout = &mut target_scene.bind_groups[layout::group::FRAME].layout;
@@ -346,6 +401,19 @@ impl GpuScene {
                 *min_binding_size = wgpu::BufferSize::new(camera_bytes);
             }
         }
+        // Inline queries use the target camera (including a raster window),
+        // but none of the beauty pass's additional output or queue bindings.
+        let material = packet.volume == layout::continuation::MATERIAL;
+        let guides = if material {
+            let queue = packet.scratch.as_ref().ok_or("Missing material queue")?;
+            queue.guide_source()?.map(|source| {
+                let mut key = PipelineKey::new(&target_scene, source, self.hardware, self.checked);
+                key.main.defer_inline = true;
+                key
+            })
+        } else {
+            None
+        };
         if compact {
             source = compact_dispatch_shader(&source, layout::continuation::EDGE as u32)?;
             target_scene.bind_groups[layout::group::OUTPUT]
@@ -358,27 +426,17 @@ impl GpuScene {
                 .push(storage_layout(REFLECTED_RADIANCE_BINDING, false));
         }
         continuation::extend(&mut target_scene, packet.volume);
-        let key = PipelineKey::new(&target_scene, source, self.hardware.is_some(), self.checked)
+        let trace = PipelineKey::new(&target_scene, source, self.hardware, self.checked)
             .with_continuation(packet.volume)?;
+        let scene_queries = material && guides.is_none();
+        let key = TargetKey { trace, guides };
         let mut compiled = match pending {
             Some(slot) => PendingPipeline::poll(&self.gpu, key, slot)?,
-            None => compile_key(&self.gpu, key)?.0,
+            None => key.compile(&self.gpu)?,
         };
-        // Queries have no suspended hit. Use this target's inline program even
-        // when a graph edit reused the entire beauty module.
-        if packet.volume == layout::continuation::MATERIAL {
-            let queue = packet.scratch.as_ref().ok_or("Missing material queue")?;
-            if let Some(source) = queue.guide_source()? {
-                let mut inline =
-                    PipelineKey::new(&self.scene, source, self.hardware.is_some(), self.checked);
-                inline.main.defer_inline = true;
-                let (queries, _) = compile_key(&self.gpu, inline)?;
-                compiled._shader = queries._shader;
-                compiled.aov_pipelines = queries.aov_pipelines;
-            } else {
-                compiled._shader = self.depth_shader.clone();
-                compiled.aov_pipelines = self.aov_pipelines.clone();
-            }
+        if scene_queries {
+            compiled._shader = self.depth_shader;
+            compiled.aov_pipelines = self.aov_pipelines;
         }
         Ok(Some(compiled))
     }

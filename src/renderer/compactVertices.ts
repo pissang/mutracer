@@ -10,8 +10,10 @@ function vertexStride(tangentOffset: number, tangent: boolean) {
 
 export function generatedTangentLayout(layout: Record<string, boolean | number>): Record<string, boolean | number> {
   if (!layout.HAS_VERTEX_UV || layout.HAS_VERTEX_TANGENT) return {};
+  const sourceStride = Number(layout.ATTR_STRIDE);
+  const vertices = Number(layout.MATERIALINDEX_OFF) / sourceStride;
   const stride = vertexStride(Number(layout.TANGENT_OFF), true);
-  const vertices = Number(layout.MATERIALINDEX_OFF) / Number(layout.ATTR_STRIDE);
+  if (!(sourceStride > 0) || !Number.isInteger(vertices) || !Number.isInteger(stride)) return {};
   return {HAS_VERTEX_TANGENT: true, ATTR_STRIDE: stride, MATERIALINDEX_OFF: vertices * stride};
 }
 

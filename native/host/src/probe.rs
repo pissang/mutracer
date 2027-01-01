@@ -337,12 +337,24 @@ impl Target {
     }
 
     pub(super) fn reset_accumulation(&mut self, gpu: &GpuDevice, retry: bool) -> Result<()> {
+        if retry && let Some(queue) = &mut self.continuation {
+            queue.discard_material(gpu)?;
+        }
         self.restore_sums(gpu, retry, retry)
     }
 
     pub(super) fn abandon_strips(&mut self, gpu: &GpuDevice) -> Result<()> {
         // An incomplete sample did not fail. Roll back without consuming
         // the canary's retry or crediting any of the partial raster.
+        if let Some(queue) = &mut self.continuation {
+            queue.discard_material(gpu)?;
+        }
+        self.rollback_wave(gpu)
+    }
+
+    // A verified material retry already consumed its receipt and retained
+    // useful coverage and wave history. Roll back only the accumulation.
+    pub(super) fn rollback_wave(&mut self, gpu: &GpuDevice) -> Result<()> {
         self.restore_sums(gpu, true, false)
     }
 

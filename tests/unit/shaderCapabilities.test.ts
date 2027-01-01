@@ -4,7 +4,7 @@ import {afterEach, describe, expect, it, vi} from 'vitest';
 import {lightShaderCapabilities, LIGHT_SHADER_CAPABILITIES, MATERIAL_SHADER_CAPABILITIES,
   updateSceneShaderCapabilities, retainedShaderCapabilities} from '../../src/renderer/shaderCapabilities';
 import {allowTransmissionEdits} from '../../src/renderer/wgpuShaderSource';
-import {materialDispatchState} from '../../src/renderer/volumeContinuation';
+import {materialDispatchState} from '../../src/renderer/shaderCapabilities';
 import {ACTIVE_TRANSMISSION_BIT, WGPU_SCENE_FEATURE_BITS, wgpuSceneFeatureFlags} from '../../src/renderer/WGPUSceneFeatures';
 import {wgpuMaterialConstants} from '../../src/renderer/wgpuMaterialConstants';
 import WGPURayTracePass, {makeRayTraceUniform} from '../../src/renderer/WGPURayTracePass';

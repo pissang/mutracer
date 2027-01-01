@@ -121,7 +121,7 @@ export interface TraceVariant {
   continuation?: TraceContinuation;
   graphKey: string;
   graphRevision: number;
-  baseSignature: string;
+  fallbackSignature: string;
   status: 'pending' | 'ready' | 'failed';
   settled: Promise<void>;
   capabilities: ShaderCapabilities;

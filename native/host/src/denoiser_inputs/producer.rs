@@ -467,6 +467,9 @@ impl FrameProducer {
         {
             scene.recovering |= retry_probe;
             if let Some(queue) = &mut scene.continuation {
+                if retry_probe {
+                    queue.discard_material(gpu)?;
+                }
                 queue.plan_material(false);
             }
             return self.produce_snapshot(

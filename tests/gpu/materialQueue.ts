@@ -1,5 +1,28 @@
 import {Camera, DirectionalLight, Engine, GeometryAttribute, MaterialGraph, Mesh, OpenPBRMaterial, Render, Texture, createPlaneGeometry} from '../../src/main.js';
 import {TemporalDenoiser} from '../../src/temporal.js';
+import {materialGraphShader} from '../../src/renderer/materialGraph/shader.js';
+import {MaterialGraphState} from '../../src/renderer/materialGraph/state.js';
+import {universalEditingConstants} from '../../src/renderer/wgpuEditingVariant.js';
+import {materialQueueOptions, wgpuShaderSource} from '../../src/renderer/wgpuShaderSource.js';
+
+// Web cameras normally include a raster window. The queued guide entry
+// also has to compile with the smaller full-frame camera layout.
+async function checkFullFrameGuide(device: GPUDevice, material: OpenPBRMaterial) {
+  const state = new MaterialGraphState();
+  state.request([material]);
+  const constants = universalEditingConstants({});
+  const queue = materialQueueOptions(constants, constants.SAMPLING_PATTERN, false, {runtimeVertexLayout: true});
+  const materialHooks = materialGraphShader(state.requested, true, true, [], queue);
+  if (materialHooks.queuedPair !== 'split') throw Error('Expected a queued guide entry');
+  const code = wgpuShaderSource(constants, {
+    materialHooks, pairedTransmissionGuides: true, transmissionDenoisingGuides: true,
+    compactVertices: true, runtimeVertexLayout: true, hasDisplacement: false, hasAlpha: false,
+    hasSceneAlpha: true, hasAnisotropyDirections: true, hasCoatNormals: true, blasLayoutMask: 1
+  }, true);
+  const info = await device.createShaderModule({code}).getCompilationInfo();
+  const errors = info.messages.filter(message => message.type === 'error');
+  if (errors.length) throw Error(errors.map(message => message.message).join('\n'));
+}
 
 export async function run() {
   const surface = await checkPipelines(() => checkTransmission(false), {mains: 1, graphs: 0, guides: 1, orders: 0});
@@ -518,6 +541,7 @@ async function checkQueuedGuides(sorted: boolean) {
   const render = new Render(engine, {...planeOptions, width: 33, height: 31, batchSamples: true});
   try {
     await engine.init();
+    if (!sorted) await checkFullFrameGuide(engine.device!, red.materials[0]);
     const reference = await capturePlane(engine, render, 4);
     await render.setDenoiser({type: 'custom', oidnGuides: true, denoiser: {
       async denoise({device, color, output, width, height}) {

@@ -63,8 +63,9 @@ impl Dispatch {
     }
 }
 
+#[derive(Default)]
 pub(super) struct Guard {
-    retry: std::sync::Mutex<Option<scene::TargetPacket>>,
+    retry: Arc<std::sync::Mutex<Option<scene::TargetPacket>>>,
     pending: AtomicUsize,
     status: AtomicU8,
     coverage: AtomicUsize,
@@ -87,17 +88,28 @@ impl Guard {
         Ok(Some(packet))
     }
 
-    fn new(retry: scene::TargetPacket, previous: Option<&Guard>) -> Self {
+    // A submitted map can outlive a cancelled strip. Only the inline
+    // fallback belongs to the target. Each attempt owns its own receipts.
+    fn restart(&self) -> Self {
         Self {
-            retry: std::sync::Mutex::new(Some(retry)),
+            retry: self.retry.clone(),
+            ..Self::default()
+        }
+    }
+
+    fn new(retry: scene::TargetPacket, previous: Option<&Guard>) -> Self {
+        let previous = previous.filter(|g| {
+            g.pending.load(Ordering::Acquire) == 0
+                && g.status.load(Ordering::Acquire) <= Receipt::Repeated as u8
+        });
+        Self {
+            retry: Arc::new(std::sync::Mutex::new(Some(retry))),
             pending: AtomicUsize::new(0),
             waves: AtomicUsize::new(previous.map_or(0, |g| g.waves.load(Ordering::Acquire))),
             coverage: AtomicUsize::new(previous.map_or(0, |g| g.coverage.load(Ordering::Acquire))),
-            status: AtomicU8::new(previous.map_or(Receipt::Empty as u8, |g| {
-                g.status
-                    .load(Ordering::Acquire)
-                    .min(Receipt::Repeated as u8)
-            })),
+            status: AtomicU8::new(
+                previous.map_or(Receipt::Empty as u8, |g| g.status.load(Ordering::Acquire)),
+            ),
         }
     }
 }
@@ -127,6 +139,17 @@ fn retry_history(status: u8) -> Option<u8> {
 struct BatchPeak {
     hits: usize,
     waves: usize,
+    overflow: bool,
+}
+
+impl BatchPeak {
+    fn density(&self, extent: [u32; 2]) -> usize {
+        if self.overflow {
+            COVERAGE_SCALE as usize
+        } else {
+            coverage(self.hits, extent)
+        }
+    }
 }
 
 // First visits consume one slot each. Repeated hits reuse those slots.
@@ -154,6 +177,9 @@ fn check_batch(
                     && sparse_slots
                         .is_some_and(|slots| count.checked_sub(excess) == Some(slots)) =>
             {
+                // Capacity is per part. An extrapolated strip total may
+                // exceed it even when every individual part fits.
+                peak.overflow = true;
                 // Overflow precedes evaluation, so it cannot supply
                 // evidence of another bounce on a single-wave flight.
                 if budget == 1 {
@@ -304,6 +330,16 @@ impl Queue {
             .clone())
     }
 
+    pub(crate) fn discard_material(&mut self, gpu: &GpuDevice) -> Result<()> {
+        if let Some(guard) = &mut self.guard {
+            if guard.pending.load(Ordering::Acquire) != 0 {
+                GpuDevice::wait(&gpu.device)?;
+            }
+            *guard = Arc::new(guard.restart());
+        }
+        Ok(())
+    }
+
     pub(crate) fn frame_retry(&self, gpu: &GpuDevice) -> Result<Option<scene::TargetPacket>> {
         let Some(guard) = &self.guard else {
             return Ok(None);
@@ -369,13 +405,9 @@ impl<'a> MaterialReadbacks<'a> {
                     .map_or(Receipt::Invalid, |data| {
                         let mut peak = BatchPeak::default();
                         let result = check_batch(&data, budget, parts, sparse_slots, &mut peak);
-                        let density =
-                            if sparse_slots.is_some_and(|slots| peak.hits > slots as usize) {
-                                COVERAGE_SCALE as usize
-                            } else {
-                                coverage(peak.hits, extent)
-                            };
-                        guard.coverage.fetch_max(density, Ordering::Release);
+                        guard
+                            .coverage
+                            .fetch_max(peak.density(extent), Ordering::Release);
                         guard.waves.fetch_max(peak.waves, Ordering::Release);
                         result
                     });
@@ -431,14 +463,14 @@ impl GpuScene {
             if queue.take_wave_retry() {
                 // Later flights may reuse the hardware safety checkpoint.
                 // No extra copy is made for the material queue.
-                target.abandon_strips(&self.gpu)?;
+                target.rollback_wave(&self.gpu)?;
                 target.plan_material(false);
                 return Ok(true);
             }
             target.plan_material(checkpoint);
             return Ok(false);
         };
-        let compiled = self.target_pipeline(&mut packet, false, None)?;
+        let compiled = self.target_compiler().compile(&mut packet, false, None)?;
         *target =
             self.target_with_list(packet, [target.width, target.height], None, false, compiled)?;
         native_log!("Material queue verification failed, restarting with inline shading");
@@ -563,4 +595,61 @@ fn larger_strips_reuse_observed_coverage() {
     let partial = coverage(10, [5, 8]);
     assert_eq!(partial, coverage(50, [10, 20]));
     assert!((479..=480).contains(&sparse_limit(120, partial)));
+}
+
+#[test]
+fn abandoned_attempt_cannot_change_replay_receipts() {
+    for stale in [Receipt::More, Receipt::Overflow, Receipt::Invalid] {
+        let old = Arc::new(Guard::default());
+        old.pending.store(1, Ordering::Release);
+        old.status.store(stale as u8, Ordering::Release);
+        let current = old.restart();
+        assert!(Arc::ptr_eq(&old.retry, &current.retry));
+        old.status
+            .fetch_max(Receipt::Invalid as u8, Ordering::Release);
+        old.coverage
+            .store(COVERAGE_SCALE as usize, Ordering::Release);
+        old.pending.fetch_sub(1, Ordering::AcqRel);
+        assert_eq!(current.pending.load(Ordering::Acquire), 0);
+        assert_eq!(current.status.load(Ordering::Acquire), Receipt::Empty as u8);
+        assert_eq!(current.coverage.load(Ordering::Acquire), 0);
+        assert!(current.retry_packet().unwrap().is_none());
+        // A real failure on the new attempt must still request fallback.
+        current
+            .status
+            .store(Receipt::Invalid as u8, Ordering::Release);
+        assert!(current.retry_packet().is_err());
+    }
+}
+
+#[test]
+fn sparse_density_tracks_part_overflow_even_when_another_wave_is_required() {
+    let complete = [7u32, 3, 7, 7, 0, 7, 6, 2, 7, 0, 0, 0];
+    let mut peak = BatchPeak::default();
+    let rows = [complete; 3];
+    assert_eq!(
+        check_batch(bytemuck::cast_slice(&rows), 0, 3, Some(12), &mut peak),
+        Receipt::Repeated
+    );
+    assert_eq!(peak.density([100, 1]), coverage(15, [100, 1]));
+    for budget in [0, 1] {
+        let mut peak = BatchPeak::default();
+        let overflow = [15u32, RASTER_START, 0, 0, 3, 0, 0, 0, 0, 0, 0, 0];
+        let status = check_batch(
+            bytemuck::cast_slice(&overflow),
+            budget,
+            1,
+            Some(12),
+            &mut peak,
+        );
+        assert_eq!(
+            status,
+            if budget == 1 {
+                Receipt::Overflow
+            } else {
+                Receipt::More
+            }
+        );
+        assert_eq!(peak.density([100, 1]), COVERAGE_SCALE as usize);
+    }
 }

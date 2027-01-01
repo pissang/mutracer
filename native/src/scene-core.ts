@@ -65,7 +65,7 @@ import {MATERIAL_TEXTURE_NAMES} from '../../src/scene/materialTextureNames.js';
 import {WGPU_SCENE_FEATURE_BITS} from '../../src/renderer/WGPUSceneFeatures.js';
 import { materialUsesMedium } from '../../src/renderer/materialParams.js';
 import { writeRawAtlasPlacement } from '../../src/renderer/textureAtlasPixels.js';
-import { ALL_MATERIAL_SHADER_CAPABILITIES, ALL_LIGHT_SHADER_CAPABILITIES, lightShaderCapabilities, LIGHT_SHADER_CAPABILITIES, updateSceneShaderCapabilities, retainedShaderCapabilities } from '../../src/renderer/shaderCapabilities.js';
+import { materialDispatchState, ALL_MATERIAL_SHADER_CAPABILITIES, ALL_LIGHT_SHADER_CAPABILITIES, lightShaderCapabilities, LIGHT_SHADER_CAPABILITIES, updateSceneShaderCapabilities, retainedShaderCapabilities } from '../../src/renderer/shaderCapabilities.js';
 import { VOLUME_SAMPLES_MASK, wgpuSceneFeatureFlags } from '../../src/renderer/WGPUSceneFeatures.js';
 import { nativeIntersections, nativeHitDiagnostics } from './intersections.wgsl.js';
 import {nativeGraphFeatures, productionShader, type SceneShader} from './scene-shader.js';
@@ -362,7 +362,7 @@ function sceneMaterialRecords(bytes: Uint8Array, token: number): Uint8Array {
     const records: number[][] = [resourceRecord(RESOURCE.MATERIALS, KIND.BUFFER, packed.length, 0, 0, 0, 0)];
     const parts = [packed];
     const rt = copyTraceUniform(state.rt);
-    rt.views.sceneFeatureFlags[0] = wgpuSceneFeatureFlags(after) | (rt.views.sceneFeatureFlags[0] & VOLUME_SAMPLES_MASK);
+    rt.views.sceneFeatureFlags[0] = materialDispatchState(after).flags | (rt.views.sceneFeatureFlags[0] & VOLUME_SAMPLES_MASK);
     let emissive = state.emissive, bindings = state.prepared.emissiveBindings;
     let autoCandidates = state.autoCandidates;
     if (emission) {
@@ -658,6 +658,7 @@ function composeScene(input: DecodedScene, prepared: PreparedScene, tlas: Flatte
   // Deformation can activate degenerate emitters. Keep them available even
   // when specializing analytic lights for expensive queued material shaders.
   const deferredMaterials = graphPlan.structures.length > 0;
+  rt.views.sceneFeatureFlags[0] = materialDispatchState(constants).flags;
   constants.MATERIAL_CAPABILITIES = ALL_MATERIAL_SHADER_CAPABILITIES;
   constants.LIGHT_CAPABILITIES = deferredMaterials ? lightShaderCapabilities(lights.map(l => l.type), emissive.length) | LIGHT_SHADER_CAPABILITIES.emissive : ALL_LIGHT_SHADER_CAPABILITIES;
   updateSceneShaderCapabilities(constants);
@@ -674,7 +675,6 @@ function composeScene(input: DecodedScene, prepared: PreparedScene, tlas: Flatte
   rt.views.isEmpty[0] = Number(meshInstancesLength(prepared.instances) === 0); rt.views.bevel[0] = Number(!!(qualityFlags & 1));
   rt.views.dispersionWavelengths[0] = qualityFlags & 2 ? 3 : 1;
   writeTraceLighting(rt.views, lighting);
-  rt.views.sceneFeatureFlags[0] = wgpuSceneFeatureFlags(constants);
   writeTargetTrace(rt.views, configuration, width, height, qualityFlags, lighting.autoCandidates, !!constants.HAS_VOLUMES);
   // Output packet: version, count, width, height, then 8-word resource descriptors
   // (id, kind[0=buffer,1=texture,2=WGSL,3=metadata], length, width,height,layers,format,offset).

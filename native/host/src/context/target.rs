@@ -48,13 +48,17 @@ pub(crate) fn set_target(
             publication,
             current.publication.clone(),
             volume,
+            // Direct frame producers own their trace unless reflected
+            // radiance requires additional target bindings.
+            (!options.direct || capture_reflections).then(|| scene.target_compiler()),
         ))
     })?;
-    let (retained, hardware, loss, scene_publication, target_publication, volume) = snapshot;
+    let (retained, hardware, loss, scene_publication, target_publication, volume, compiler) =
+        snapshot;
     // Both the target packet and its packed sample sequence wait for the shared
     // AOT thread. Keep the registry free for other contexts' render/poll/cancel.
-    let packet = std::panic::catch_unwind(AssertUnwindSafe(|| {
-        volume
+    let prepared = std::panic::catch_unwind(AssertUnwindSafe(|| {
+        let mut packet = volume
             .packet(|mode| {
                 let mut packet = retained.target_with_reflections(
                     settings,
@@ -85,7 +89,16 @@ pub(crate) fn set_target(
                 }
                 Ok(packet)
             })
-            .map_err(rejected)
+            .map_err(rejected)?;
+        // Blocking callers must also release REGISTRY while the driver
+        // builds beauty or inline guide modules.
+        let compiled = match compiler {
+            Some(compiler) => {
+                compiler.compile(&mut packet, options.pixel_list, options.pending_pipeline)?
+            }
+            None => None,
+        };
+        Ok((packet, compiled))
     }));
     with_registry(|registry| {
         let (current, source) = target_contexts(registry, handle, owner)?;
@@ -99,7 +112,7 @@ pub(crate) fn set_target(
             ));
         }
         let scene = ready(source)?;
-        let mut packet = packet
+        let (packet, compiled) = prepared
             .unwrap_or_else(|_| {
                 current.failed = true;
                 Err(fail(
@@ -113,14 +126,6 @@ pub(crate) fn set_target(
                 }
                 error
             })?;
-        // Direct capture traces through FrameProducer, including any inline
-        // retry. Reuse the scene layouts for its ordinary target buffers.
-        // Reflected radiance adds a binding absent from the scene layout.
-        let compiled = if options.direct && !capture_reflections {
-            None
-        } else {
-            scene.target_pipeline(&mut packet, options.pixel_list, options.pending_pipeline)?
-        };
         current.publication = Arc::new(());
         let previous = current.target.take();
         current.job = None;

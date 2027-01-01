@@ -1164,7 +1164,7 @@ impl GpuScene {
         previous: Option<Target>,
     ) -> Result<Target> {
         let mut packet = packet;
-        let compiled = self.target_pipeline(&mut packet, false, None)?;
+        let compiled = self.target_compiler().compile(&mut packet, false, None)?;
         self.target_with_list(packet, size, previous, false, compiled)
     }
     /// With `pixel_list`, threads trace the entries of a compact list that

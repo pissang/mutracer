@@ -1,4 +1,4 @@
-import {wgpuSceneFeatureFlags, WGPU_SCENE_FEATURE_BITS} from './WGPUSceneFeatures.js';
+import {ACTIVE_TRANSMISSION_BIT, wgpuSceneFeatureFlags, WGPU_SCENE_FEATURE_BITS} from './WGPUSceneFeatures.js';
 
 export const MATERIAL_SHADER_CAPABILITIES = {transmission: 1, metal: 2, thinWalled: 4} as const;
 // WebGPU can reuse an interactive queue for stills. Only the interactive
@@ -24,6 +24,17 @@ export function lightShaderCapabilities(types: readonly string[], emissiveCount:
     }
   }
   return mask;
+}
+
+// Use the current graph and materials for the wave budget and guide work.
+// Compiled capabilities may also cover lobes that are inactive this frame.
+export function materialDispatchState(constants: Record<string, boolean | number>) {
+  const mask = Number(constants.MATERIAL_CAPABILITIES);
+  const transmission = !!(mask & MATERIAL_SHADER_CAPABILITIES.transmission);
+  const flags = wgpuSceneFeatureFlags(constants) | (transmission ? ACTIVE_TRANSMISSION_BIT : 0);
+  const opaque = !constants.HAS_ALPHA && !constants.HAS_SUBSURFACE && !transmission;
+  const replay = !!constants.HAS_VOLUMES && (!!constants.HAS_ALPHA || !!(mask & MATERIAL_SHADER_CAPABILITIES.metal));
+  return {flags, opaque, replay, transmission};
 }
 
 export function updateSceneShaderCapabilities(constants: Record<string, boolean | number>) {

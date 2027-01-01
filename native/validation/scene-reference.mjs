@@ -81,7 +81,7 @@ export async function referenceScene(bytes, sourceRoot) {
     const o = u[14], camera = u[o] === 0 ? new Camera({ projection: 'perspective', fov: f[o + 1], near: f[o + 2], far: f[o + 3] }) : new Camera({ projection: 'orthographic', left: f[o + 4], right: f[o + 5], bottom: f[o + 6], top: f[o + 7], near: f[o + 2], far: f[o + 3] });
     [camera.zoom, camera.fStop, camera.focusDistance, camera.sensorHeight, camera.metersPerUnit] = [f[o + 8], f[o + 9], f[o + 10], f[o + 11], f[o + 12]];
     camera.transform = f.slice(o + 16, o + 32);
-    const { initOpenPbrEnergyLut } = await load('renderer/openPbrEnergyLut.browser.js');
+    const { initOpenPbrEnergyLut, getOpenPbrEnergyLutData, packedEnergyLut } = await load('renderer/openPbrEnergyLut.browser.js');
     await initOpenPbrEnergyLut();
     installWebGPUConstants();
     const device = new CaptureDevice();
@@ -163,6 +163,12 @@ export async function referenceScene(bytes, sourceRoot) {
     const logicalBytes = atlasBytes.length / atlas.depthOrArrayLayers * layers;
     if (atlasBytes.subarray(logicalBytes).some(v => v !== 0)) throw new Error('Unused browser atlas layer contains data');
     nativeResources.set(20, atlasBytes.subarray(0, logicalBytes));
+    // Web stores the four interpolation neighbors per texel. Check the entire
+    // upload, then compare the scalar table used by native's R32Float texture.
+    const energy = pass._rayTraceBindGroups[1].descriptor.entries.find(e => e.binding === 9).resource.texture;
+    if (energy.format !== 'rgba32float' || !Buffer.from(textureBytes(energy)).equals(Buffer.from(packedEnergyLut().buffer)))
+        throw new Error('Browser OpenPBR energy texture differs from its packed interpolation table');
+    nativeResources.set(25, new Uint8Array(getOpenPbrEnergyLutData().buffer));
     const stacks = getTraversalStackSizes(nativeTlas, prepared.blases);
     const constants = {...pass._constants, ...sceneTraversalConstants(Math.max(stacks.tlas,32), stacks.blas), MATERIAL_CAPABILITIES: ALL_MATERIAL_SHADER_CAPABILITIES,
         LIGHT_CAPABILITIES: ALL_LIGHT_SHADER_CAPABILITIES};

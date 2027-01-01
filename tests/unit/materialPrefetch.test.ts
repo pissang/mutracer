@@ -1,7 +1,9 @@
+import Render from '../../src/Render';
+import {renderFixture} from '../helpers/renderPipeline';
 import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest';
 import {materialEdits, MaterialPrefetch, trimTraceVariants} from '../../src/renderer/materialPrefetch';
 import type {TraceRequest, TraceVariant} from '../../src/renderer/traceCompilation';
-import {compactVertexLayout} from '../../src/renderer/compactVertices';
+import {compactVertexLayout, generatedTangentLayout} from '../../src/renderer/compactVertices';
 import {createPlaneGeometry} from '../../src/util/commonGeometry';
 import {MATERIAL_SHADER_CAPABILITIES} from '../../src/renderer/shaderCapabilities';
 
@@ -26,6 +28,36 @@ function preparation() {
 describe('idle material pipelines', () => {
   beforeEach(() => { vi.useFakeTimers({toFake: ['setTimeout', 'clearTimeout', 'performance']}); });
   afterEach(() => { vi.useRealTimers(); });
+
+  it('discards a pending GPU fence when an on-demand scene changes without another frame', async () => {
+    const {engine, scene, targets, pipeline} = renderFixture();
+    const render = new Render(engine, {maxSamples: 2});
+    const scheduler = new MaterialPrefetch();
+    const {job, drain, start} = preparation();
+    let release!: () => void;
+    drain.mockImplementationOnce(() => new Promise<void>(resolve => { release = resolve; }));
+    try {
+      render.refine();
+      const signal = vi.mocked(targets[0].setRenderFinished!);
+      signal.mockImplementation(finished => finished ? scheduler.finish() : scheduler.frame());
+      scheduler.prepare(job);
+      expect(render.refine()).toBe('finished');
+      await vi.advanceTimersByTimeAsync(100);
+      expect(drain).toHaveBeenCalledOnce();
+      vi.mocked(pipeline.setMeshes).mockClear();
+      engine.scene = {...scene};
+      expect(engine.update()).toBe(true);
+      expect(signal).toHaveBeenLastCalledWith(false);
+      expect(signal.mock.invocationCallOrder.at(-1)).toBeLessThan(vi.mocked(pipeline.setMeshes).mock.invocationCallOrder[0]);
+      release();
+      await vi.advanceTimersByTimeAsync(10000);
+      expect(start).not.toHaveBeenCalled();
+    } finally {
+      scheduler.stop();
+      render.dispose();
+      engine.dispose();
+    }
+  });
 
   it('only starts after completion and a GPU fence, then refills free slots', async () => {
     const scheduler = new MaterialPrefetch();
@@ -204,6 +236,13 @@ describe('idle material pipelines', () => {
     expect(plain([])).toBe(true);
     expect(plain([{}, undefined])).toBe(true);
     expect(plain([{}, {}])).toBe(false);
+  });
+
+  it('skips tangent prediction for incomplete vertex layouts', () => {
+    const uv = {HAS_VERTEX_UV: true, TANGENT_OFF: 6, MATERIALINDEX_OFF: 24};
+    expect(generatedTangentLayout(uv)).toEqual({});
+    expect(generatedTangentLayout({...uv, ATTR_STRIDE: 0})).toEqual({});
+    expect(generatedTangentLayout({HAS_VERTEX_UV: true, ATTR_STRIDE: 6})).toEqual({});
   });
 
   it('predicts both installed tangent layouts without changing the active features or packing any vertices', () => {
