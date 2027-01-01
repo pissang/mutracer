@@ -14,22 +14,21 @@ import { createIntersectionAlphaWgsl } from './intersectionAlpha.wgsl.js';
 const flatIntersectCode = function () {
   return /* wgsl */ `
 let hit = intersectTriangle(o, d, tri, maxDim, shear, tMax);
-if (hit.t > 0.0) {
-  let e1 = tri.p1 - tri.p0;
-  let e2 = tri.p2 - tri.p0;
-  // Keep the candidate normal local: a culled backface must not overwrite the
-  // normal of the closest hit accepted so far.
-  let candidateNormal = normalize(cross(e1, e2));
-  let sideMaterialIndex = i32(unpackMaterialIndex(bitcast<i32>(insData.z)).x);
-  let materialDoubleSided = materialsBuffer[sideMaterialIndex].doubleSided > 0.5;
-  if (!doubleSided && !materialDoubleSided && dot(candidateNormal, d) > 0.0) {
-    continue;
-  }
-
-  candidateT = hit.t;
-  candidateFaceNormal = candidateNormal;
-  candidateBarycentric = hit.barycentric;
+if (!((hit.t > 0.0) & (hit.t <= tMax))) { continue; }
+let e1 = tri.p1 - tri.p0;
+let e2 = tri.p2 - tri.p0;
+// Keep the candidate normal local: a culled backface must not overwrite the
+// normal of the closest hit accepted so far.
+let candidateNormal = normalize(cross(e1, e2));
+let sideMaterialIndex = i32(unpackMaterialIndex(bitcast<i32>(insData.z)).x);
+let materialDoubleSided = materialsBuffer[sideMaterialIndex].doubleSided > 0.5;
+if (!doubleSided & !materialDoubleSided & (dot(candidateNormal, d) > 0.0)) {
+  continue;
 }
+
+candidateT = hit.t;
+candidateFaceNormal = candidateNormal;
+candidateBarycentric = hit.barycentric;
 `;
 };
 
@@ -218,15 +217,15 @@ function getBVHTraverseCode(
     if (!afterRayStart(candidateT, ray, currentTriangleIndex, sourceInstance, triangleIndex)) { continue; }
     if (traversalPass == 0) {
       let earlier = sourcePrecedes(sourceInstance, triangleIndex, bestInstance, bestTriangle);
-      if (isHit && candidateT >= nearest && (${resolveCoincident} || !earlier)) {
+      if (isHit & (candidateT >= nearest) & (${resolveCoincident} | !earlier)) {
         tied = ${resolveCoincident};
         continue;
       }
-      tied = ${resolveCoincident} && isHit && nearest <= candidateT + rayRoundoff(ray.o, candidateT);
+      let limit = candidateT + rayRoundoff(ray.o, candidateT);
+      tied = ${resolveCoincident} & isHit & (nearest <= limit);
       nearest = candidateT;
       bestInstance = sourceInstance; bestTriangle = triangleIndex;
-      tMax = nearest;
-      if (${resolveCoincident}) { tMax = min(queryLimit, nearest + rayRoundoff(ray.o, nearest)); }
+      tMax = select(nearest, min(queryLimit, limit), ${resolveCoincident});
     } else {
       // Replay the first pass's limits to preserve stochastic PDM marching.
       if (candidateT < nearest) {
@@ -243,7 +242,7 @@ function getBVHTraverseCode(
       hashedCounter = runningHash;
       let catcher = materialsBuffer[material].matType == f32(SHADOW_CATCHER);
       let preferred = closestHitPreferred(catcher, sourceInstance, triangleIndex, bestCatcher, bestInstance, bestTriangle);
-      if (isHit && !preferred) { continue; }
+      if (isHit & !preferred) { continue; }
       bestCatcher = catcher;
       bestInstance = sourceInstance;
       bestTriangle = triangleIndex;
@@ -256,7 +255,7 @@ function getBVHTraverseCode(
       for (var k = 0; k < primitiveCount; k++) {
         let triangleIndex = primitiveOffset + k;
         ${skipTriangleCode}
-        if (triangleIndex == currentTriangleIndex && insIdx == currentInstanceIndex) {
+        if ((triangleIndex == currentTriangleIndex) & (insIdx == currentInstanceIndex)) {
           continue;
         }
         
@@ -275,16 +274,15 @@ function getBVHTraverseCode(
         ${hasDisplacement
           ? displacementIntersectCode(anyHit, hasAnisotropyDirections)
           : flatIntersectCode()}
-        if (candidateT > 0.0 && candidateT <= tMax) {
-          ${closest ? (anyHit === false ? closestCandidate : `if (!(${anyHit})) { ${closestCandidate} }`) : ''}
-          hitT = candidateT;
-          hitBarycentric = candidateBarycentric;
-          hitNormal = candidateFaceNormal;
-          hitPosition = o + candidateT * d;
-          isHitMicroTriangle = candidateMicro;
-          isHit = true;
-          ${handleHitCode}
-        }
+        ${hasDisplacement ? 'if (!((candidateT > 0.0) & (candidateT <= tMax))) { continue; }' : ''}
+        ${closest ? (anyHit === false ? closestCandidate : `if (!(${anyHit})) { ${closestCandidate} }`) : ''}
+        hitT = candidateT;
+        hitBarycentric = candidateBarycentric;
+        hitNormal = candidateFaceNormal;
+        hitPosition = o + candidateT * d;
+        isHitMicroTriangle = candidateMicro;
+        isHit = true;
+        ${handleHitCode}
       }
 `;
   return /* wgsl */ `

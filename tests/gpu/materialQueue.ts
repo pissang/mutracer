@@ -5,13 +5,14 @@ export async function run() {
   const region = await checkPipelines(checkRegion);
   const replay = await checkPipelines(checkReplay);
   const layers = await checkPipelines(checkLayers);
+  const coincident = await checkPipelines(checkCoincidentLayers);
   const tangents = await checkTangents();
   const coatNormal = await checkPipelines(checkCoatNormal);
   const normalEdit = await checkNormalEdit();
   const targetSwitch = await checkPipelines(checkTargetSwitch);
   const guides = await checkPipelines(() => checkQueuedGuides(false), {mains: 2, guides: 2, orders: 0});
   const sortedGuides = await checkPipelines(() => checkQueuedGuides(true), {mains: 1, guides: 1, orders: 1});
-  return {region, replay, layers, tangents, coatNormal, normalEdit, targetSwitch, guides, sortedGuides};
+  return {region, replay, layers, coincident, tangents, coatNormal, normalEdit, targetSwitch, guides, sortedGuides};
 }
 
 function planeScene(material: OpenPBRMaterial) {
@@ -273,6 +274,35 @@ async function checkReplay() {
     if (!first.some((v, i) => v !== reflected[i])) throw Error('Metalness edit did not change the image');
     if (!first.every((v, i) => v === restored[i])) throw Error('Replay changed the original image');
     return {pixels: restored.length / 4};
+  } finally {
+    render.dispose();
+    engine.dispose();
+  }
+}
+
+// A resumed ray at the same distance must skip the transparent source,
+// accept the next instance and stop before the red surface behind it.
+async function checkCoincidentLayers() {
+  const graph = new MaterialGraph({
+    nodes: [{id: 'noise', category: 'noise3d', type: 'float'}],
+    terminal: {specularRoughness: {node: 'noise'}}
+  });
+  const engine = planeScene(new OpenPBRMaterial({graph, alphaMode: 'blend', opacity: 0}));
+  const plane = createPlaneGeometry(1, 1, 'vertical');
+  const green = new Mesh(plane, new OpenPBRMaterial({unlit: true, emissionColor: [0, 1, 0], emissionLuminance: 1}));
+  const red = new Mesh(plane, new OpenPBRMaterial({unlit: true, emissionColor: [1, 0, 0], emissionLuminance: 1}));
+  red.position = [0, 0, -1];
+  engine.scene!.meshes.push(green, red);
+  const render = new Render(engine, planeOptions);
+  try {
+    await engine.init();
+    const hdr = await capturePlane(engine, render, 4);
+    for (let i = 0; i < hdr.length; i += 4) {
+      if (hdr[i] !== 0 || hdr[i + 1] < .99 || hdr[i + 2] !== 0) {
+        throw Error(`Wrong coincident surface at ${i / 4}: ${hdr.slice(i, i + 3)}`);
+      }
+    }
+    return {pixels: hdr.length / 4};
   } finally {
     render.dispose();
     engine.dispose();

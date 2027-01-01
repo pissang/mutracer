@@ -156,11 +156,7 @@ import {
   type EmissiveTriangle,
   estimateEnvironmentPower, colorLuminance
 } from './lightSampling.js';
-import {
-  getOpenPbrEnergyLutData,
-  OPENPBR_ENERGY_LUT_HEIGHT,
-  OPENPBR_ENERGY_LUT_WIDTH
-} from './openPbrEnergyLut.browser.js';
+import {createEnergyTexture} from './openPbrEnergyLut.browser.js';
 import type {OfflineAdaptiveSamplingOptions} from './OfflineAdaptiveSampling.js';
 import {WGPUAdaptiveSampling} from './WGPUAdaptiveSampling.js';
 type AnalyticLight = DirectionalLight | SphereLight | SpotLight | RectLight | DiskLight | CylinderLight;
@@ -491,24 +487,7 @@ class WGPURayTracePass {
     };
     this._mapInfoUniform = this._uniformBuffer(4 * 4);
 
-    this._openPbrEnergyLut = device.createTexture({
-      format: 'r32float',
-      label: 'OpenPBR opaque dielectric energy compensation',
-      usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST,
-      size: {
-        width: OPENPBR_ENERGY_LUT_WIDTH,
-        height: OPENPBR_ENERGY_LUT_HEIGHT
-      }
-    });
-    device.queue.writeTexture(
-      { texture: this._openPbrEnergyLut },
-      getOpenPbrEnergyLutData(),
-      { bytesPerRow: OPENPBR_ENERGY_LUT_WIDTH * Float32Array.BYTES_PER_ELEMENT },
-      {
-        width: OPENPBR_ENERGY_LUT_WIDTH,
-        height: OPENPBR_ENERGY_LUT_HEIGHT
-      }
-    );
+    this._openPbrEnergyLut = createEnergyTexture(device);
 
     this._mapsSampler = device.createSampler({
       minFilter: 'linear',
@@ -998,6 +977,7 @@ class WGPURayTracePass {
           !captureReflections && bake && !unifiedEditingQueries &&
           !lightTracing && !photonMapping && causticDiagnostics.debugGroup < 0 &&
           fitsMaterialQueue(device.limits, WORKGROUP_SIZE) ? materialQueueOptions(constants, constants.SAMPLING_PATTERN, hasAlpha, {runtimeVertexLayout}) : undefined),
+        packedEnergyLut: true,
         materialXNormals: !!constants.USE_MATERIALX_NORMAL_MAPS,
         causticGraphFlags
       });

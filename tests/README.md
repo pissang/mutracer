@@ -55,9 +55,10 @@ With the Vite test server running, call
 `await (await import('/tests/gpu/materialQueue.ts')).run()` in a fresh headless
 Chrome page. The suite compares HDR pixels across crops, target switches,
 metalness edits in fog, graph overrides of coat weight and normal, and removal
-and restoration of a normal map. It also checks 32 transparent layers in fog
-and zero-length tangent fallback on anisotropic materials with and without a
-graph. Returning from a smaller target must take one trace pass for one sample
+and restoration of a normal map. It checks 32 transparent layers in fog and
+zero-length tangent fallback on anisotropic materials with and without a graph.
+A ray resumed after a transparent hit must see the next surface at the same
+distance. Returning from a smaller target must take one trace pass for one sample
 and reuse both the trace and material pipelines. The glass test enables
 denoising guides after a reference render. It checks pipeline reuse, unchanged
 HDR and the reflected and transmitted contributions to albedo with and

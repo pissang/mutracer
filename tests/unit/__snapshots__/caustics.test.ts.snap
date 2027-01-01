@@ -1,17 +1,17 @@
 // Vitest Snapshot v1, https://vitest.dev/guide/snapshot.html
 
-exports[`caustic contracts > preserves published light and photon transport sources > camera false/false 1`] = `"f968338f9e44d49976588df993007eeb4eb480d7584639f63fc8fb5a3e655a11"`;
+exports[`caustic contracts > preserves published light and photon transport sources > camera false/false 1`] = `"e429e943ae2537fd09f8b7246b9adfc65235acabd9a8912305bb9c81f162cdb2"`;
 
-exports[`caustic contracts > preserves published light and photon transport sources > camera false/true 1`] = `"cdebac56ad6d42144cad6bd374c2141f267a4f84d43675306f7fbbaaf3ae2dd4"`;
+exports[`caustic contracts > preserves published light and photon transport sources > camera false/true 1`] = `"bec97bdc312d0d0f583a0ea25e8530e3656ffbe63cc1c15cd625f93e58bd17a6"`;
 
-exports[`caustic contracts > preserves published light and photon transport sources > camera true/false 1`] = `"16dd4a7ad5c0a96c8319c65a66f7da5a8e6d6906c35402d4fdf4feab421b281d"`;
+exports[`caustic contracts > preserves published light and photon transport sources > camera true/false 1`] = `"fe09917b30079c77544177adb42e86edee3e1aaa5b7d1c5c089bcf265756490b"`;
 
-exports[`caustic contracts > preserves published light and photon transport sources > camera true/true 1`] = `"c3dcd1f156d804760f851958d45e73d7e9a87acc819583b5e2b792f1d8b03c4b"`;
+exports[`caustic contracts > preserves published light and photon transport sources > camera true/true 1`] = `"63e04d8fe7a5b6ee2b874631b01899d5f5661185707aaa822078eab858e158c1"`;
 
-exports[`caustic contracts > preserves published light and photon transport sources > lightTracing 1`] = `"0acfc1862d4c7bbe2e3484b9a1c0adbad76fbaec231af5bc4637a8417c1f421f"`;
+exports[`caustic contracts > preserves published light and photon transport sources > lightTracing 1`] = `"221b8abf2a89181dda97ada38751178780f8eccecbd48246fead4a6e21463ddf"`;
 
-exports[`caustic contracts > preserves published light and photon transport sources > photonMapping 1`] = `"e91a62c26528ece9b80468cfb20ff69b56cb2c2cfe10446ee34d1a18244949c3"`;
+exports[`caustic contracts > preserves published light and photon transport sources > photonMapping 1`] = `"e03dddace1862862c01e2703f7e61ad949b91c520137665127d1d912ecd0217d"`;
 
-exports[`caustic contracts > preserves the PM source through the internal opt-out > photon-direct-subset disabled 1`] = `"75c535d8fee4e665eaabfc9db8a0c4dd5ff0af71b0c6d079b98dce939645d897"`;
+exports[`caustic contracts > preserves the PM source through the internal opt-out > photon-direct-subset disabled 1`] = `"38957fc17319c4df2abbf44609179ff1246c500c840c83e98cf5f18dcdb782c9"`;
 
-exports[`caustic contracts > preserves the disabled shader across caustic switch settings > WGSL off 1`] = `"f968338f9e44d49976588df993007eeb4eb480d7584639f63fc8fb5a3e655a11"`;
+exports[`caustic contracts > preserves the disabled shader across caustic switch settings > WGSL off 1`] = `"e429e943ae2537fd09f8b7246b9adfc65235acabd9a8912305bb9c81f162cdb2"`;

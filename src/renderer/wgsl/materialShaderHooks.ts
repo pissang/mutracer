@@ -10,6 +10,8 @@ export interface MaterialQueueOptions extends GraphStateLayout {
 }
 
 export interface MaterialShaderHooks {
+  /** RGBA stores each energy sample and its three clamped neighbors. */
+  packedEnergyLut?: boolean;
   deferred?: string;
   graphStride?: number;
   queuedPair?: 'inline' | 'split';
