@@ -100,12 +100,15 @@ describe('shared material queue', () => {
     expect(shaderCapabilitiesInclude(still, viewport)).toBe(false);
     expect(retainedShaderCapabilities(scene, viewport)).toEqual(viewport);
     for (const [overrides, alpha] of [
-      [{HAS_VOLUMES: true}, false], [{SPECTRAL: true}, false], [{USE_COAT_NORMAL_FRAMES: false}, false], [{}, true]
+      [{HAS_VOLUMES: true}, false], [{SPECTRAL: true}, false], [{}, true]
     ] as const) {
       const other = {...scene, ...overrides};
       requireViewportGuides(other, alpha);
       expect(retainedShaderCapabilities(other).MATERIAL_CAPABILITIES & QUEUED_VIEWPORT_GUIDES).toBe(0);
     }
+    const plain = {SAMPLING_PATTERN: samplingPatternCode('sobol'), USE_COAT_NORMAL_FRAMES: false};
+    requireViewportGuides(plain, false);
+    expect(retainedShaderCapabilities(plain).MATERIAL_CAPABILITIES & QUEUED_VIEWPORT_GUIDES).toBe(QUEUED_VIEWPORT_GUIDES);
   });
 
   it('reuses ordering across graph edits and retains in-flight programs', async () => {
@@ -175,7 +178,7 @@ it('reuses main across wide and narrow surface edits with a small compatible nei
   })});
   const queue = materialQueueOptions({}, samplingPatternCode('sobol'), false);
   state.request([small]);
-  expect(materialGraphShader(state.requested, false, true, [], queue).graphStride).toBe(graphRecordBytes(false, [], {guides: 'blend'}));
+  expect(materialGraphShader(state.requested, false, true, [], queue).graphStride).toBe(graphRecordBytes(false, [], {guides: 'blend', viewport: false}));
   const graph = largeSurfaceGraph(19);
   const large = new OpenPBRMaterial({graph});
   for (const width of [19, 3, 19]) {

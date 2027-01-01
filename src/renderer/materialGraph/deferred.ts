@@ -1,6 +1,6 @@
 import {claimTicket, CONTINUATION_BINDING, graphBins, graphBlock, graphSlot, graphCounters, queueHeaderFields, WORKGROUP_SIZE} from '../continuationLayout.js';
 import {guideStorage} from '../wgsl/chunks/queuedGuides.wgsl.js';
-import {stateMembers, type GraphStateLayout} from './guideState.js';
+import {needsTailOriginRow, stateMembers, type GraphStateLayout} from './guideState.js';
 import {materialBufferWgsl} from '../materialLayoutSchema.js';
 import {queuedResults, resultSlot, terminalNames} from './queuedResults.js';
 import {type GraphIR} from './ir.js';
@@ -30,6 +30,7 @@ struct GraphHit {
   pixel: u32, counter: u32, triangle: i32, instance: i32,
   ${frames ? 'geomT: vec3f, by: f32, geomB: vec3f, layer: i32,' : 'by: f32, layer: i32,'}
   ${queuedResults(fields, frames).members}
+  ${state.hitFields}
 }
 // The integrator can reconstruct the initial path without loading this state.
 struct GraphPath {
@@ -45,11 +46,10 @@ ${layout.guides === 'volume' ? `struct GraphReplay {
 }` : ''}
 struct GraphTail {
   ${state.frame}
-  origin: vec3f, maximum: f32,
-  ${state.members}
+  ${needsTailOriginRow(layout) ? 'origin: vec3f, maximum: f32,\n  ' : ''}${state.members}
   path: GraphPath,
 }
-${layout.guides === 'pair' ? guideStorage : ''}
+${layout.guides === 'pair' ? guideStorage(layout.viewport !== false) : ''}
 struct GraphBlock {
   hits: array<GraphHit, ${graphBlock}>,
   outputs: array<GraphOutput, ${graphBlock}>,
@@ -159,9 +159,9 @@ fn saveSurface(si:ptr<function,SurfaceInteraction>, layer:i32) -> bool {
   }
   graphSave = index + 1u;
   let h = &${graphSlot('index')};
-  let tail = &${graphSlot('index', 'tails')};
-  ${layout.shading ? 'if (USE_NORMAL_MAPS) { (*tail).shading = (*si).normal; }' : ''}${coat ? `
-  ${layout.coatNormal ? 'if (USE_COAT_NORMAL_MAPS) { (*tail).extra = (*si).coatNormal; }' : ''}` : ''}
+  ${layout.medium ? `let tail = &${graphSlot('index', 'tails')};` : ''}
+  ${layout.shading ? 'if (USE_NORMAL_MAPS) { (*h).shading = (*si).normal; }' : ''}${coat ? `
+  ${layout.coatNormal ? 'if (USE_COAT_NORMAL_MAPS) { (*h).extra = (*si).coatNormal; }' : ''}` : ''}
   // Reject a hit if a compact frame or medium cannot be reconstructed exactly.
   ${layout.medium ? `(*tail).mediumType = (*si).mediumType;
   (*tail).extinction = (*si).mediumExtinction;
@@ -183,9 +183,9 @@ ${frames ? '  (*h).geomT = (*si).geometryTangent; (*h).geomB = (*si).geometryBit
   (*h).uv = vec4f((*si).uv,(*si).uv1);
   (*h).distance = (*si).rayT; (*h).source = (*si).sourceOrder;
   (*h).face = (*si).faceNormal; (*h).shadow = (*si).shadowOffset;
-  ${layout.tangent ? 'if (USE_TANGENT) { (*tail).meshTangent = (*si).tangent; }' : ''}
+  ${layout.tangent ? 'if (USE_TANGENT) { (*h).meshTangent = (*si).tangent; }' : ''}
   (*h).bx = (*si).barycentrics.x; (*h).by = (*si).barycentrics.y;
-  ${layout.vertexColor ? 'if (USE_VERTEX_COLOR) { (*tail).vertexColor = (*si).vertexColor; }' : ''}
+  ${layout.vertexColor ? 'if (USE_VERTEX_COLOR) { (*h).vertexColor = (*si).vertexColor; }' : ''}
 ${volume ? `  if (layer >= 0) {
     // Camera layers precede shading, guide setup and medium transitions.
     // main reconstructs the initial bounce and surface flags on resume.
@@ -195,7 +195,7 @@ ${volume ? `  if (layer >= 0) {
 }
 fn restoreSurface(si:ptr<function,SurfaceInteraction>) {
   let h = &${graphSlot('graphLast-1u')};
-  let tail = &${graphSlot('graphLast-1u', 'tails')};
+  ${layout.medium ? `let tail = &${graphSlot('graphLast-1u', 'tails')};` : ''}
   (*si).hit = true;${layout.medium ? `
   (*si).mediumType = (*tail).mediumType;
   (*si).mediumExtinction = (*tail).extinction;
@@ -207,15 +207,15 @@ fn restoreSurface(si:ptr<function,SurfaceInteraction>) {
 ${frames ? '  (*si).geometryTangent = (*h).geomT; (*si).geometryBitangent = (*h).geomB;' : ''}
   (*si).uv = (*h).uv.xy; (*si).uv1 = (*h).uv.zw;
   (*si).normal = (*h).normal;
-  ${layout.shading ? 'if (USE_NORMAL_MAPS) { (*si).normal = (*tail).shading; }' : ''}${coat ? `
+  ${layout.shading ? 'if (USE_NORMAL_MAPS) { (*si).normal = (*h).shading; }' : ''}${coat ? `
   (*si).coatNormal = (*h).normal;
-  ${layout.coatNormal ? 'if (USE_COAT_NORMAL_MAPS) { (*si).coatNormal = (*tail).extra; }' : ''}` : ''}
+  ${layout.coatNormal ? 'if (USE_COAT_NORMAL_MAPS) { (*si).coatNormal = (*h).extra; }' : ''}` : ''}
   (*si).rayT = (*h).distance; (*si).sourceOrder = (*h).source;
   (*si).faceNormal = (*h).face; (*si).shadowOffset = (*h).shadow;
-  ${layout.tangent ? 'if (USE_TANGENT) { (*si).tangent = (*tail).meshTangent; }' : ''}${frames ? ' (*si).directionTangent = (*h).geomT; (*si).directionBitangent = (*h).geomB;' : ''}
+  ${layout.tangent ? 'if (USE_TANGENT) { (*si).tangent = (*h).meshTangent; }' : ''}${frames ? ' (*si).directionTangent = (*h).geomT; (*si).directionBitangent = (*h).geomB;' : ''}
   (*si).barycentrics = vec2f((*h).bx,(*h).by);
   (*si).vertexColor = vec3f(1.0);
-  ${layout.vertexColor ? 'if (USE_VERTEX_COLOR) { (*si).vertexColor = (*tail).vertexColor; }' : ''}
+  ${layout.vertexColor ? 'if (USE_VERTEX_COLOR) { (*si).vertexColor = (*h).vertexColor; }' : ''}
 ${volume ? `  // Secondary paths restore their counter along with the path state.
   if (!graphFast) {
     hashedCounter = (*h).counter;

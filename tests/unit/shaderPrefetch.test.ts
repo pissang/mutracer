@@ -382,4 +382,38 @@ describe('editing shader prefetch', () => {
     for (let frame = 0; frame < 4; frame++) { now += 3000; trace(); await complete(); }
     expect(compile).toHaveBeenCalledTimes(2);
   });
+
+  it('prewarms only the primary editing variant plus missing bevel and spectral complements', async () => {
+    vi.useFakeTimers({toFake: ['setTimeout', 'clearTimeout', 'performance']});
+    setMaterialGraphPlanner({compileBackend: 'metal'});
+    try {
+      const finish = observePrefetch();
+      const {pass, compile, trace, complete} = fixture('editing', true, false);
+      pass._constants.HAS_BEVEL = false;
+      pass._constants.SPECTRAL = false;
+      trace(); await complete(); trace();
+      const firstCount = compile.mock.calls.length;
+      finish();
+      for (let i = 0; i < 6; i++) {
+        await vi.advanceTimersByTimeAsync(500);
+        await complete();
+      }
+      // Primary universal editing variant + graph-free bevel + graph-free spectral = 3 post-first-frame pipelines (or 2 if editing already started).
+      expect(compile.mock.calls.length - firstCount).toBeLessThanOrEqual(3);
+      const afterWarm = compile.mock.calls.length;
+      // Bevel, thin-film, spectral, and undo all stay sampling without compiling new main variants.
+      pass._constants.HAS_BEVEL = true;
+      expect(trace()).toBe('sampling');
+      pass._constants.HAS_BEVEL = false;
+      pass._constants.SPECTRAL = true;
+      expect(trace()).toBe('sampling');
+      pass._constants.SPECTRAL = false;
+      pass._constants.HAS_THIN_FILM = true;
+      expect(trace()).toBe('sampling');
+      expect(compile).toHaveBeenCalledTimes(afterWarm);
+    } finally {
+      setMaterialGraphPlanner();
+      vi.useRealTimers();
+    }
+  });
 });

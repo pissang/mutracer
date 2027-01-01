@@ -39,7 +39,7 @@ export async function run() {
   const coatNormal = await checkPipelines(checkCoatNormal);
   const normalEdit = await checkNormalEdit();
   const targetSwitch = await checkPipelines(checkTargetSwitch);
-  const guides = await checkPipelines(() => checkQueuedGuides(false), {mains: 2, guides: 2, orders: 0});
+  const guides = await checkPipelines(() => checkQueuedGuides(false), {mains: 2, graphs: 2, guides: 2, orders: 0});
   const sortedGuides = await checkPipelines(() => checkQueuedGuides(true), {mains: 1, guides: 1, orders: 1});
   return {surface, volume, emission, edits, outputs, region, replay, layers, framedLayers, coincident, tangents, coatNormal, normalEdit, targetSwitch, guides, sortedGuides};
 }

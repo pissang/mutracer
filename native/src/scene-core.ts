@@ -65,7 +65,7 @@ import {MATERIAL_TEXTURE_NAMES} from '../../src/scene/materialTextureNames.js';
 import {WGPU_SCENE_FEATURE_BITS} from '../../src/renderer/WGPUSceneFeatures.js';
 import { materialUsesMedium } from '../../src/renderer/materialParams.js';
 import { writeRawAtlasPlacement } from '../../src/renderer/textureAtlasPixels.js';
-import { materialDispatchState, ALL_MATERIAL_SHADER_CAPABILITIES, ALL_LIGHT_SHADER_CAPABILITIES, lightShaderCapabilities, LIGHT_SHADER_CAPABILITIES, updateSceneShaderCapabilities, retainedShaderCapabilities } from '../../src/renderer/shaderCapabilities.js';
+import { materialDispatchState, ALL_MATERIAL_SHADER_CAPABILITIES, ALL_LIGHT_SHADER_CAPABILITIES, QUEUED_VIEWPORT_GUIDES, lightShaderCapabilities, LIGHT_SHADER_CAPABILITIES, updateSceneShaderCapabilities, retainedShaderCapabilities } from '../../src/renderer/shaderCapabilities.js';
 import { VOLUME_SAMPLES_MASK, wgpuSceneFeatureFlags } from '../../src/renderer/WGPUSceneFeatures.js';
 import { nativeIntersections, nativeHitDiagnostics } from './intersections.wgsl.js';
 import {nativeGraphFeatures, productionShader, type SceneShader} from './scene-shader.js';
@@ -219,7 +219,7 @@ export function sceneTargetParameters(bytes: Uint8Array, token: number): Uint8Ar
     const centerMaterialAov = u[7] === 1;
     const split = !!(configuration.variants & CONTINUATION.MATERIAL) && (!frameInputs || viewport) &&
       !configuration.causticFlags && !radianceOutputs && !centerMaterialAov ?
-      materialQueueOptions(constants, configuration.sampling.code, hasAlpha, {independent: state.shader.features.independentTextures, opaque: state.shader.graphs?.opaque}) : undefined;
+      materialQueueOptions(constants, configuration.sampling.code, hasAlpha, {independent: state.shader.features.independentTextures, opaque: state.shader.graphs?.opaque, viewport, lightTree: !!state.shader.features.lightTree}) : undefined;
     let frameFeatures = nativeGraphFeatures({...state.shader.features, hasAlpha,
       shareSpectralPrefix: Boolean(constants.SPECTRAL) && !!(qualityFlags & 2)}, state.shader.graphs, split);
     if (raster) frameFeatures.rasterWindow = true;
@@ -246,9 +246,9 @@ export function sceneTargetParameters(bytes: Uint8Array, token: number): Uint8Ar
     const volume = volumeTarget(configuration.variants, targetConstants, frameFeatures,
       configuration.bounces, state.shader.singleBox, shaderId === RESOURCE.HWRT_SHADER && (!frameInputs || viewport) && !configuration.causticFlags && !raster && !radianceOutputs && !centerMaterialAov);
     // Keep the scene shader available for transmission edits. Both ordinary
-    // and viewport targets use the current material plan, including graphs.
     const targetCapabilities = state.shader.graphs?.targetCapabilities;
     if (targetCapabilities !== undefined) targetConstants.MATERIAL_CAPABILITIES = targetCapabilities;
+    if (viewport && split) targetConstants.MATERIAL_CAPABILITIES = Number(targetConstants.MATERIAL_CAPABILITIES) | QUEUED_VIEWPORT_GUIDES;
     const variant=targetCapabilities!==undefined||!!volume||!!raster||radianceOutputs||centerMaterialAov||!!caustics||frameFeatures.shareSpectralPrefix!==state.shader.features.shareSpectralPrefix||constants.SAMPLING_PATTERN!==configuration.sampling.code||constants.BEVEL_SAMPLES!==configuration.bevelSamples||hasAlpha!==state.shader.features.hasAlpha;
     const frameShader=()=>nativeShaderVariant(shaderId===RESOURCE.HWRT_SHADER?RESOURCE.HWRT_FRAME_SHADER:RESOURCE.SOFTWARE_FRAME_SHADER,targetConstants,nativeFrameFeatures(frameFeatures,shaderId===RESOURCE.HWRT_SHADER),configuration.variants,()=>
       (shaderId===RESOURCE.HWRT_SHADER?'enable wgpu_ray_query;\n':'')+wgpuShaderSource(targetConstants,nativeFrameFeatures(frameFeatures,shaderId===RESOURCE.HWRT_SHADER),true,

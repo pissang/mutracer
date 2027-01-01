@@ -141,26 +141,27 @@ export interface TraceRequest {
   pipelineConstantsKeys: string[]; structureKey: string; capabilities: ShaderCapabilities; baseSignature: string;
   continuation?: TraceContinuation; lightTree: boolean;
   signature: string; graphPlan: GraphPlan; fallbackSignature: string; blasLayoutMask: number;
-  captureReflections: boolean;
+  captureReflections: boolean; runtimeVertexLayout?: boolean;
 }
 
 /** Structure flags the editing variant enables. Each only adds code that per-material data
  * gates, so scenes without the feature render the same through it. */
 const EDITING_STRUCTURE = {HAS_MEDIUM: true, USE_UV1: true, USE_ANISOTROPY_DIRECTIONS: true, USE_COAT_NORMAL_FRAMES: true};
-/** With the universal graph interpreter the editing variant also enables the features graph
- * terminals select: alpha for opacity (coverage is per-material data) and frames from vertex
- * tangents whenever the geometry has them, as graph frames do (see materialGraphConstants).
- * Without it these stay out: on slow compilers they cost more compile time than they save. */
-export const editingStructure = (universal: boolean, geometry?: {tangent?: unknown}) => universal ?
+/** With the universal graph interpreter or queued fixed graphs the editing variant also
+ * enables alpha (coverage is per-material data) and tangent frames whenever available.
+ * Without them these stay out: on slow compilers they cost more compile time than they save. */
+export const editingStructure = (universal: boolean, geometry?: {tangent?: unknown}, queued = false) => universal || queued ?
   {...EDITING_STRUCTURE, HAS_ALPHA: true, HAS_ALPHA_MASK: true, HAS_ALPHA_BLEND: true, USE_TANGENT: geometry?.tangent != null} : EDITING_STRUCTURE;
 const EDITING_SCENE_CAPABILITIES = WGPU_SCENE_FEATURE_BITS.HAS_COAT | WGPU_SCENE_FEATURE_BITS.HAS_FUZZ |
   WGPU_SCENE_FEATURE_BITS.HAS_THIN_FILM | WGPU_SCENE_FEATURE_BITS.HAS_SUBSURFACE;
 const UNIVERSAL_TEXTURE_CAPABILITIES = Object.values(MATERIAL_TEXTURE_FEATURE_BITS).reduce((bits, bit) => bits | bit, 0);
-export const editingShaderCapabilities = (required: ShaderCapabilities, universal: boolean): ShaderCapabilities => ({
-  SCENE_CAPABILITIES: required.SCENE_CAPABILITIES | EDITING_SCENE_CAPABILITIES | (universal ? UNIVERSAL_TEXTURE_CAPABILITIES : 0),
+export const editingShaderCapabilities = (required: ShaderCapabilities, universal: boolean, queued = false): ShaderCapabilities => ({
+  SCENE_CAPABILITIES: required.SCENE_CAPABILITIES | EDITING_SCENE_CAPABILITIES |
+    (universal || queued ? WGPU_SCENE_FEATURE_BITS.HAS_SHADOW_CATCHER : 0) |
+    (universal ? UNIVERSAL_TEXTURE_CAPABILITIES : 0),
   MATERIAL_CAPABILITIES: required.MATERIAL_CAPABILITIES | ALL_MATERIAL_SHADER_CAPABILITIES,
-  // Graph emission adds emissive triangles to light sampling.
-  LIGHT_CAPABILITIES: required.LIGHT_CAPABILITIES | (universal ? LIGHT_SHADER_CAPABILITIES.emissive : 0)
+  // Graph emission and interactive edits add emissive triangles to light sampling.
+  LIGHT_CAPABILITIES: required.LIGHT_CAPABILITIES | (universal || queued ? LIGHT_SHADER_CAPABILITIES.emissive : 0)
 });
 
 // Ordering only depends on the queue layout and lane mapping. Graph edits

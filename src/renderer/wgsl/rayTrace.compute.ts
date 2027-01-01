@@ -152,7 +152,7 @@ export default function rayTraceCompute(options: RayTraceShaderOptions, sceneInt
     !hasVolumes && spectral !== true && hasTransmission;
   const opaqueGuides = !!options.opaqueReflectionGuides && !hasVolumes;
   const splitGuide = !!options.splitGuide && pairGuides, splitPair = materialHooks.queuedPair === 'split';
-  const viewport = opaqueGuides && !!options.previewJitter && !!options.displayAovStorage && (!splitPair || !!(materialCapabilities & QUEUED_VIEWPORT_GUIDES));
+  const viewport = opaqueGuides && !!options.previewJitter && !!options.displayAovStorage && (!materialHooks.deferred || !!(materialCapabilities & QUEUED_VIEWPORT_GUIDES));
   const deltaMis = !!options.transparentShadows && hasTransmission && !queryPoints &&
     !enabled && !lightTracing && !photonMapping && !hasVolumes && compactVertices && spectral !== true;
   const hasThinWalled = !!(materialCapabilities & MATERIAL_SHADER_CAPABILITIES.thinWalled);

@@ -5,7 +5,7 @@
   medium: atomic<u32>, other: atomic<u32>, resumed: atomic<u32>,
       first: u32, repeated: atomic<u32>, fast: atomic<u32>,
       misses: atomic<u32>, lights: atomic<u32>, mismatch: atomic<u32>,
-      bins: array<atomic<u32>, 32>, records: array<array<vec4u, 16>>
+      bins: array<atomic<u32>, 32>, records: array<array<vec4u, 15>>
     }
     @group(0) @binding(0) var<storage, read_write> q: Header;
     @group(0) @binding(1) var<storage, read_write> args: array<u32>;

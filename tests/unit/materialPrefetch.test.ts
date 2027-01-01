@@ -1,7 +1,7 @@
 import Render from '../../src/Render';
 import {renderFixture} from '../helpers/renderPipeline';
 import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest';
-import {materialEdits, MaterialPrefetch, trimTraceVariants} from '../../src/renderer/materialPrefetch';
+import {editingPrefetchEdits, materialEdits, MaterialPrefetch, trimTraceVariants} from '../../src/renderer/materialPrefetch';
 import type {TraceRequest, TraceVariant} from '../../src/renderer/traceCompilation';
 import {compactVertexLayout, generatedTangentLayout} from '../../src/renderer/compactVertices';
 import {createPlaneGeometry} from '../../src/util/commonGeometry';
@@ -262,5 +262,35 @@ describe('idle material pipelines', () => {
     expect(plane.tangent).toBeFalsy();
     expect(edits.filter(edit => edit.HAS_MEDIUM).every(edit => edit.HAS_SUBSURFACE ||
       Number(edit.MATERIAL_CAPABILITIES) & MATERIAL_SHADER_CAPABILITIES.transmission)).toBe(true);
+  });
+
+  it('yields only missing bevel, spectral, and non-runtime tangent complements for editor prefetch', () => {
+    const plane = createPlaneGeometry();
+    const {constants, stride} = compactVertexLayout([plane]);
+    const base = {...constants, MATERIALINDEX_OFF: plane.vertexCount * stride};
+    const runtime = [...editingPrefetchEdits(base, {runtimeVertexLayout: true})];
+    expect(runtime).toHaveLength(2);
+    expect(runtime[0]).toEqual(expect.objectContaining({HAS_BEVEL: true}));
+    expect(runtime[1]).toEqual(expect.objectContaining({SPECTRAL: true}));
+    expect([...editingPrefetchEdits({...base, HAS_BEVEL: true}, {runtimeVertexLayout: true})]).toHaveLength(1);
+    expect([...editingPrefetchEdits({...base, HAS_BEVEL: true, SPECTRAL: true}, {runtimeVertexLayout: true})]).toHaveLength(0);
+    const staticLayout = [...editingPrefetchEdits(base, {runtimeVertexLayout: false})];
+    expect(staticLayout).toHaveLength(3);
+    expect(staticLayout[2]).toEqual(expect.objectContaining({HAS_VERTEX_TANGENT: true, USE_TANGENT: true}));
+  });
+
+  it('respects a custom prefetch parallelism cap', async () => {
+    const scheduler = new MaterialPrefetch();
+    const {job, start, finish, variants} = preparation();
+    job.candidates.push(...[3, 4, 5].map(id => ({id})));
+    scheduler.prepare({...job, parallelism: 2});
+    scheduler.finish();
+    await vi.advanceTimersByTimeAsync(400);
+    expect([...variants.keys()]).toEqual(['1', '3']);
+    expect(scheduler.inFlight).toBe(2);
+    scheduler.stop();
+    finish.forEach(done => done());
+    await vi.runAllTimersAsync();
+    expect(start).toHaveBeenCalledTimes(2);
   });
 });

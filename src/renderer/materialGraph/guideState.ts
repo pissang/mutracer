@@ -17,6 +17,8 @@ const medium = [
 
 export interface GraphStateLayout {
     guides?: 'blend' | 'pair' | 'volume';
+    viewport?: boolean;
+    lightTree?: boolean;
     medium?: boolean;
     shading?: boolean;
     coatNormal?: boolean;
@@ -24,8 +26,13 @@ export interface GraphStateLayout {
     vertexColor?: boolean;
 }
 
-// The two ticket indices and two sampling indices occupy the spare
-// words of optional vec3 rows. Pack any remaining indices together.
+export function needsTailOriginRow(layout: GraphStateLayout) {
+    return !!(layout.lightTree || layout.guides === 'pair');
+}
+
+// The two ticket indices and two sampling indices stay in GraphTail (only
+// touched on secondary waves), while per-hit shading/frame vectors live in
+// GraphHit so camera-wave hits never pull tail pages into cache.
 const indices = ['firstIndex', 'secondIndex', 'sampling', 'bounce'];
 
 export function stateMembers(layout: GraphStateLayout) {
@@ -34,21 +41,28 @@ export function stateMembers(layout: GraphStateLayout) {
     if (layout.coatNormal) vectors.push('extra');
     if (layout.tangent) vectors.push('meshTangent');
     if (layout.vertexColor) vectors.push('vertexColor');
-    let frame = '';
-    for (let i = 0; i < indices.length; i++) {
-        if (i < vectors.length) frame += vectors[i] + ': vec3f, ';
-        frame += indices[i] + ': u32, ';
-    }
-    // The compact stride already includes one row for the four indices.
-    const additional = Math.min(vectors.length, indices.length - 1);
+    const hitFields = vectors.map(v => `${v}: vec3f,`).join(' ');
+    const frame = indices.map(name => `${name}: u32,`).join(' ');
+    const additional = vectors.length;
+    const viewport = layout.viewport !== false;
+    const originRow = needsTailOriginRow(layout);
     let rows: string[] = [];
-    if (layout.guides === 'blend') rows = blend;
-    if (layout.guides === 'volume') rows = [...blend.slice(0, 4), 'replay: GraphReplay'];
-    // GraphGuide stores a five-row task, six state rows and three
-    // two-row reflectances. Keep its stride in the same units as GraphTail.
-    const guideRows = layout.guides === 'pair' ? 5 + 6 + 3 * 2 : 0;
+    if (layout.guides === 'blend') rows = viewport ? blend : blend.slice(0, 4);
+    if (layout.guides === 'volume') {
+        rows = originRow
+            ? [...blend.slice(0, 4), 'replay: GraphReplay']
+            : [...blend.slice(0, 3), 'ownNormal: vec3f, maximum: f32', 'replay: GraphReplay'];
+    }
+    // GraphGuide stores a five-row task, four shared state rows, and (when
+    // viewport capture is active) two projection rows plus three reflectances.
+    const guideRows = layout.guides === 'pair' ? (viewport ? 5 + 6 + 3 * 2 : 5 + 4) : 0;
     if (layout.medium) rows = rows.concat(medium);
-    return {frame, bytes: (guideRows + rows.length + additional + (layout.guides === 'volume' ? 1 : 0)) * 16, members: rows.length ? rows.join(',\n  ') + ',' : ''};
+    return {
+        hitFields,
+        frame,
+        bytes: (guideRows + rows.length + additional + (originRow ? 1 : 0) + (layout.guides === 'volume' ? 1 : 0)) * 16,
+        members: rows.length ? rows.join(',\n  ') + ',' : ''
+    };
 }
 
 function field(save: boolean, name: string, value: string, flag = false) {

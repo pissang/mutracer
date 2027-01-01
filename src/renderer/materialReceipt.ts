@@ -80,7 +80,7 @@ export class MaterialReadbacks {
     // frame. Allow one revisit per branch, as for a multi-sample batch.
     this.budget = 0;
     if (!this.replayable || this.history === MaterialStatus.More) return;
-    if (this.history === MaterialStatus.Single) this.budget = varyingPairs ? 3 : 1;
+    if (this.history === MaterialStatus.Single) this.budget = varyingPairs || this.transmission ? 3 : 1;
     else if (this.waves > 1) this.budget = this.waves + 1;
   }
 

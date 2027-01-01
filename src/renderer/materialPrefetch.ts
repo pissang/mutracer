@@ -74,6 +74,40 @@ export function* materialEdits(scene: Constants, options: {followUp?: boolean; g
   for (const change of changes) yield {...scene, ...change};
 }
 
+// Minimal set of editing-variant complements to prewarm in Web editor mode.
+// The primary editing variant already covers surface lobes, alpha, shadow catcher,
+// emissive, and (with runtimeVertexLayout) tangent-layout changes; only enabling
+// bevel or spectral transport requires distinct kernels.
+export function* editingPrefetchEdits(scene: Constants, options: {runtimeVertexLayout?: boolean} = {}): Generator<Constants> {
+  if (!scene.HAS_BEVEL) yield {...scene, HAS_BEVEL: true};
+  if (!scene.SPECTRAL) yield {...scene, SPECTRAL: true};
+  if (!options.runtimeVertexLayout) {
+    const layout = generatedTangentLayout(scene);
+    if (layout.HAS_VERTEX_TANGENT) yield {...scene, ...layout, USE_TANGENT: true};
+  }
+}
+
+export function editingPrefetchPlan<P extends {key: string; graphs: readonly unknown[]; shape?: {universal?: unknown; fixed?: unknown}}>(
+  mode: ShaderPrefetch,
+  graphPlan: P,
+  editingPlan: P | undefined,
+  scene: Constants,
+  options: {followUp?: boolean; runtimeVertexLayout?: boolean; chosenIsLean: boolean; editingRequest?: TraceRequest; leanRequest?: TraceRequest}
+) {
+  const canEdit = mode === 'editing' && (!!editingPlan?.shape?.universal || !!editingPlan?.shape?.fixed);
+  // Graph-free scenes prewarm bevel/spectral on the lighter graph-free editing kernel.
+  const plan = canEdit && !graphPlan.key ? graphPlan : (canEdit ? editingPlan! : graphPlan);
+  return {
+    editing: canEdit,
+    plan,
+    parallelism: canEdit ? 2 : undefined,
+    first: canEdit ? (options.chosenIsLean ? options.editingRequest : undefined) : (options.leanRequest ?? (options.followUp ? undefined : options.editingRequest)),
+    candidates: canEdit
+      ? editingPrefetchEdits({...scene}, {runtimeVertexLayout: options.runtimeVertexLayout})
+      : materialEdits({...scene}, {followUp: options.followUp, graphs: graphPlan.graphs})
+  };
+}
+
 const variantLimit = 32;
 const idleParallelism = 4;
 const followUpLimit = 2;
@@ -99,6 +133,7 @@ interface Preparation {
   ready(inFlight: number): boolean;
   candidates: Iterable<Constants>;
   first?: TraceRequest;
+  parallelism?: number;
   request(scene: Constants): TraceRequest;
   variants: Map<string, TraceVariant>;
   failed: Set<string>;
@@ -190,8 +225,9 @@ export class MaterialPrefetch {
       clearTimeout(timer);
       if (idle !== undefined) cancelIdleCallback(idle);
     };
+    const concurrency = job.parallelism ?? idleParallelism;
     const schedule = () => {
-      if (stopped || scheduled || !this.finished || running >= idleParallelism) return;
+      if (stopped || scheduled || !this.finished || running >= concurrency) return;
       scheduled = true;
       const remaining = nextLaunch - performance.now();
       if (remaining > 0 || !job.ready(running)) {
@@ -260,7 +296,7 @@ export class MaterialPrefetch {
         launched++;
         if (followUp && launched >= followUpLimit) return complete();
         nextLaunch = performance.now() + launchSpacing;
-        if (running < idleParallelism) schedule();
+        if (running < concurrency) schedule();
         return;
       }
       this.stop();
