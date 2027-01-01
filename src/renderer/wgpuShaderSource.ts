@@ -1,4 +1,4 @@
-import {MATERIAL_SHADER_CAPABILITIES, QUEUED_VIEWPORT_GUIDES} from './shaderCapabilities.js';
+import {LIGHT_SHADER_CAPABILITIES, MATERIAL_SHADER_CAPABILITIES, QUEUED_VIEWPORT_GUIDES} from './shaderCapabilities.js';
 import {samplingPatternCode} from './sampling.js';
 import type {DenoisingGuideFeatures} from './denoisingGuidePolicy.js';
 import {researchTransport} from './researchTransport.js';
@@ -95,6 +95,19 @@ export function volumeShaderMode(constants: Record<string, boolean | number>) {
   if (constants.HAS_VOLUME_NOISE) return 'tracking';
   return constants.SINGLE_VOLUME_BOX ? 'singleBox' : 'analytic';
 }
+// Volumes already trace medium boundaries. Plain surfaces can keep glass in
+// main when the second guide walk runs separately. Queued surfaces would
+// instead grow the per-hit record and the first compile for every graph.
+// Keep area lighting and layered surfaces specialized: paired sampling
+// changes opaque path rounding in those variants.
+export function allowTransmissionEdits(constants: Record<string, boolean | number>, plainSurface: boolean) {
+  if (constants.HAS_VOLUMES || (plainSurface && !constants.HAS_ALPHA && !constants.HAS_MEDIUM &&
+      !constants.HAS_BEVEL && !(wgpuSceneFeatureFlags(constants) & ~WGPU_SCENE_FEATURE_BITS.USE_ENVMAP) &&
+      !(Number(constants.LIGHT_CAPABILITIES) & ~LIGHT_SHADER_CAPABILITIES.DirectionalLight))) {
+    constants.MATERIAL_CAPABILITIES = Number(constants.MATERIAL_CAPABILITIES) | MATERIAL_SHADER_CAPABILITIES.transmission;
+  }
+}
+
 // Include the viewport requirement even when transmission is temporarily
 // inactive. A retained pipeline can still support paired transmission.
 export function requireViewportGuides(constants: Record<string, boolean | number>, hasAlpha: boolean) {

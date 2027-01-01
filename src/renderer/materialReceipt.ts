@@ -63,8 +63,16 @@ export class MaterialReadbacks {
   private replayable = false;
   private sparseSlots = 0;
   private parts = 1;
+  private transmission = false;
 
-  beginBatch(samples: number, varyingPairs = false) {
+  beginBatch(samples: number, varyingPairs = false, transmission = false) {
+    // A newly transparent surface can expose a much deeper graph walk.
+    // Measure it once before speculating with the opaque frame's budget.
+    if (transmission && !this.transmission) {
+      this.history = MaterialStatus.Empty;
+      this.waves = 0;
+    }
+    this.transmission = transmission;
     this.sparseSlots = 0;
     this.replayable = samples === 0;
     // Zero requests the full path bound, including on retry. A new jitter

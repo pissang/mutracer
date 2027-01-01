@@ -409,7 +409,14 @@ it('sizes the next replayable batch from the busiest wave and retries only unfin
     batch.beginBatch(0);
     expect(batch.waveBudget).toBe(0);
     expect(await finish([4, 1, 4, 4, 0, 4, 4, 0, 4, 0, 0, 0])).toBe(1);
-    batch.beginBatch(0, true);
+    batch.beginBatch(0);
+    expect(batch.waveBudget).toBe(1);
+    // First glass frame uses the full limit. Subsequent paired batches can
+    // speculate again once the new depth has been observed.
+    batch.beginBatch(0, true, true);
+    expect(batch.waveBudget).toBe(0);
+    expect(await finish([4, 1, 4, 4, 0, 4, 4, 0, 4, 0, 0, 0])).toBe(1);
+    batch.beginBatch(0, true, true);
     expect(batch.waveBudget).toBe(3);
     expect(await finish([8, 3, 7, 7, 0, 7, 6, 4, 7, 0, 0, 0])).toBe('retry');
     batch.beginBatch(0);

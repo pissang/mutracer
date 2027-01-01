@@ -833,7 +833,7 @@ label: 'Render complete image', size: { width, height }, format: displayTexture.
     }
 
     const frameSampleCount = sampleCount;
-    readbacks.beginBatch(frameSampleCount, rayTracePass.materialStages?.paired && (!!previewJitter || (offlineSamplesPerBatch > 1 && maxSamples > 1)));
+    readbacks.beginBatch(frameSampleCount, rayTracePass.materialStages?.paired && (!!previewJitter || (offlineSamplesPerBatch > 1 && maxSamples > 1)), rayTracePass.materialTransmission);
     const sampleTimeMs = lastGpuTraceTiming?.estimatedFullFrameTimeMs;
     const realtime = offlineSamplesPerBatch === 0 && batchSamples;
     const realtimeBudget = Math.min(maxTimePerTile, realtimeBatchBudgetMs);

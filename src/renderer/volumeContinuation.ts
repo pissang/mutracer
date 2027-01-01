@@ -1,3 +1,4 @@
+import {ACTIVE_TRANSMISSION_BIT, wgpuSceneFeatureFlags} from './WGPUSceneFeatures.js';
 import {MATERIAL_SHADER_CAPABILITIES} from './shaderCapabilities.js';
 import {researchTransport} from './researchTransport.js';
 import {samplingPatternCode} from './sampling.js';
@@ -98,17 +99,20 @@ function bindTrace(pass: GPUComputePassEncoder, pipeline: GPUComputePipeline, gr
   for (let i = 0; i < groups.length; i++) pass.setBindGroup(i, groups[i]);
 }
 
-// Material support stays installed for later edits. Schedule the extra walk
-// only when a current material or graph can request a reflected guide.
-export function volumeGuideReplay(constants: Record<string, boolean | number>) {
-  return !!constants.HAS_VOLUMES && (!!constants.HAS_ALPHA ||
-    !!(Number(constants.MATERIAL_CAPABILITIES) & MATERIAL_SHADER_CAPABILITIES.metal));
+// Use the current graph and materials for the wave budget and guide work.
+// Compiled capabilities may also cover lobes that are inactive this frame.
+export function materialDispatchState(constants: Record<string, boolean | number>) {
+  const mask = Number(constants.MATERIAL_CAPABILITIES);
+  const transmission = !!(mask & MATERIAL_SHADER_CAPABILITIES.transmission);
+  const flags = wgpuSceneFeatureFlags(constants) | (transmission ? ACTIVE_TRANSMISSION_BIT : 0);
+  const opaque = !constants.HAS_ALPHA && !constants.HAS_SUBSURFACE && !transmission;
+  const replay = !!constants.HAS_VOLUMES && (!!constants.HAS_ALPHA || !!(mask & MATERIAL_SHADER_CAPABILITIES.metal));
+  return {flags, opaque, replay, transmission};
 }
 
 export interface MaterialStages {
   stages: readonly GPUComputePipeline[];
   stride: number;
-  opaque: boolean;
   paired: boolean;
   guide?: GPUComputePipeline;
   alpha: boolean;
@@ -119,9 +123,7 @@ export function materialStages(stages: GPUComputePipeline[], constants: Record<s
   const stride = hooks.graphStride;
   if (!stride) throw new Error('Deferred materials require a queue record size.');
   const alpha = !!constants.HAS_ALPHA;
-  const opaque = !alpha && !constants.HAS_SUBSURFACE &&
-    !(Number(constants.MATERIAL_CAPABILITIES) & MATERIAL_SHADER_CAPABILITIES.transmission);
-  return {stages, stride, opaque, guide, paired: !!hooks.queuedPair, alpha};
+  return {stages, stride, guide, paired: !!hooks.queuedPair, alpha};
 }
 
 interface MaterialDispatch {

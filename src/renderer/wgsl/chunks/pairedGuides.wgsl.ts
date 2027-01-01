@@ -1,3 +1,4 @@
+import {ACTIVE_TRANSMISSION_BIT} from '../../WGPUSceneFeatures.js';
 import {GUIDE_OFFSET_BINDING, guideTaskVectors} from '../../guideLayout.js';
 export {queueIntegration} from './queuedGuides.wgsl.js';
 import {guideTask, queuedGuides, queuedGuideEntry} from './queuedGuides.wgsl.js';
@@ -63,6 +64,11 @@ fn loadTask(slot: u32) -> GuideTask { return guideTasks[slot]; }
 `}
 @group(3) @binding(${GUIDE_OFFSET_BINDING}) var<uniform> guideOffset: vec2u;
 var<private> pending: GuideTask;
+// When untiled, slotId can exceed the scratch allocation. No task may
+// be read, cleared or scheduled without a matching tiled guide dispatch.
+fn splitGuidesActive() -> bool {
+  return rtUniform.reflectedMetalGuides != 0u && (rtUniform.sceneFeatureFlags & ${ACTIVE_TRANSMISSION_BIT}u) != 0u;
+}
 var<private> deferGuide: bool;
 
 fn applyGuidePair(aux: ptr<function, RayTraceAuxiliary>) {

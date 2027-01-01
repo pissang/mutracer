@@ -2,6 +2,8 @@ import { MATERIAL_TEXTURE_FEATURE_BITS } from './materialTextureSlots.js';
 import {DEFAULT_VOLUME_LIGHT_SAMPLES} from './renderingLimits.js';
 
 // Per-dispatch controls share the scene flags with preview jitter.
+// Dispatch state only. Enabling glass must not change the specialization key.
+export const ACTIVE_TRANSMISSION_BIT = 1 << 24;
 export const ADJACENT_ROWS_BIT = 1 << 23;
 export const SQRT_ROULETTE_BIT = 0x4000_0000;
 export const VOLUME_SAMPLES_SHIFT = 26;

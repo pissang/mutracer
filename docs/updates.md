@@ -170,14 +170,17 @@ WebGPU can compile a new path-tracing shader for the following changes. Feature
 presence is scene-wide: adding another material or light that uses an already
 supported feature does not by itself need another variant.
 
-Within compatible transport settings and data layouts, WebGPU retains prepared
-material, texture and lighting support for later edits. Turning a feature off
-and back on can reuse that support. The base shader supports diffuse, dielectric
-and metal materials: changing `baseMetalness` between 0 and 1 does not itself
-require another shader. Coat and fuzz are prepared together on the first use of
-either: switching between them or combining them does not itself require another
-shader. Transmission, thin film and subsurface are prepared as needed; dispersion
-and other transport/layout changes below can still require compilation.
+With compatible transport settings and data layouts, WebGPU can reuse a prepared
+shader when you turn a feature off and back on. Changing `baseMetalness` between
+0 and 1 needs no new shader. The first use of coat or fuzz prepares both.
+
+Scenes with volumes can often reuse the initial shader when you first raise
+`transmissionWeight` above zero. On supported GPUs, this also works for simple
+Sobol scenes with untextured materials and only directional or environment
+lighting. In scenes without volumes, using a material graph, coat or area light
+can require compilation on the first transmission edit. If a solid material
+has `transmissionDepth > 0`, enabling transmission can also introduce a medium
+and require a different shader.
 
 | Change | When a different shader variant is needed |
 | --- | --- |

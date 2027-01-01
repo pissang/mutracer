@@ -2,6 +2,8 @@ import {Camera, DirectionalLight, Engine, GeometryAttribute, MaterialGraph, Mesh
 import {TemporalDenoiser} from '../../src/temporal.js';
 
 export async function run() {
+  const surface = await checkPipelines(() => checkTransmission(false), {mains: 1, graphs: 0, guides: 1, orders: 0});
+  const volume = await checkPipelines(() => checkTransmission(true));
   const edits = await checkPipelines(checkScalarEdits);
   const outputs = await checkPipelines(checkWeightOutputs, {mains: 1, guides: 0, orders: 0, graphs: 3});
   const region = await checkPipelines(checkRegion);
@@ -15,7 +17,7 @@ export async function run() {
   const targetSwitch = await checkPipelines(checkTargetSwitch);
   const guides = await checkPipelines(() => checkQueuedGuides(false), {mains: 2, guides: 2, orders: 0});
   const sortedGuides = await checkPipelines(() => checkQueuedGuides(true), {mains: 1, guides: 1, orders: 1});
-  return {edits, outputs, region, replay, layers, framedLayers, coincident, tangents, coatNormal, normalEdit, targetSwitch, guides, sortedGuides};
+  return {surface, volume, edits, outputs, region, replay, layers, framedLayers, coincident, tangents, coatNormal, normalEdit, targetSwitch, guides, sortedGuides};
 }
 
 function planeScene(material: OpenPBRMaterial) {
@@ -39,6 +41,39 @@ async function capturePlane(engine: Engine, render: Render, samples = 1) {
   const {data} = await render.readPixels('hdr');
   if (!data.every(Number.isFinite)) throw Error('Nonfinite plane HDR');
   return data.slice();
+}
+
+// Start opaque so a cached glass pipeline cannot hide a first-edit compile.
+async function checkTransmission(volume: boolean) {
+  const graph = volume ? new MaterialGraph({
+    nodes: [{id: 'rough', category: 'constant', type: 'float', inputs: {value: {value: .2}}}],
+    terminal: {specularRoughness: {node: 'rough'}}
+  }) : undefined;
+  const material = new OpenPBRMaterial({baseColor: [.8, .2, .1], graph});
+  const engine = planeScene(material);
+  if (volume) engine.scene!.volumes = [{bounds: {min: [-2, -2, -2], max: [2, 2, 2]}, density: .1}];
+  const render = new Render(engine, {...planeOptions, width: 65, height: 37, batchSamples: true});
+  try {
+    await engine.init();
+    const frame = (weight: number) => {
+      material.transmissionWeight = weight;
+      return capturePlane(engine, render, 4);
+    };
+    const opaque = await frame(0);
+    const glass = await frame(.85);
+    const partial = await frame(.55);
+    if (!glass.some((v, i) => v !== opaque[i]) || !partial.some((v, i) => v !== glass[i])) {
+      throw Error('Transmission weight did not affect HDR');
+    }
+    for (const [weight, reference] of [[0, opaque], [.85, glass]] as const) {
+      const restored = await frame(weight);
+      if (!restored.every((v, i) => v === reference[i])) throw Error('Transmission edit changed restored HDR');
+    }
+    return {pixels: render.width * render.height};
+  } finally {
+    render.dispose();
+    engine.dispose();
+  }
 }
 
 async function checkScalarEdits() {

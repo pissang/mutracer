@@ -20,7 +20,7 @@ import { OPENPBR_ENERGY_LUT_AVERAGE_ROW, OPENPBR_ENERGY_LUT_SIZE, OPENPBR_METAL_
 import type {MaterialShaderHooks} from '../materialShaderHooks.js';
 import {filmWavelengthsWgsl, LOBE_INDICES, normalizeProbabilitiesWgsl, nullBoundaryCosine, nullBoundaryTest} from './openPbrLobes.wgsl.js';
 
-export function createOpenPbrBsdfWgsl(hasAnisotropyDirections = true, hasCoatNormals = false, materialHooks: MaterialShaderHooks = {}, radianceOutputs = false, pairGuides = false) {
+export function createOpenPbrBsdfWgsl(hasAnisotropyDirections = true, hasCoatNormals = false, materialHooks: MaterialShaderHooks = {}, radianceOutputs = false, pairGuides = false, splitGuide = false) {
   // Preserve the existing member position: bit 0 is texture/rotation; bit 1 is MaterialX.
   const directionFlags = !!(materialHooks.graph || materialHooks.materialXNormals);
   return /* wgsl */ `
@@ -641,7 +641,7 @@ fn openpbr_eval_subsurface_boundary(
     return vec3f(1.0 - entryFresnel) * INVPI;
 }
 
-${normalizeProbabilitiesWgsl(pairGuides)}
+${normalizeProbabilitiesWgsl(pairGuides, splitGuide)}
 
 // Adapted from Adobe c91aad1 impl/openpbr_lobe_utils.h and
 // impl/openpbr_bsdf.h::openpbr_prepare_lobes (Apache-2.0).

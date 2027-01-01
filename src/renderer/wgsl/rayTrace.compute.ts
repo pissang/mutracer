@@ -199,7 +199,7 @@ ${queryPoints ? `    if (${pendingQuery}.pending) { continue; }\n` : ''}    // R
     if (${interaction}.hit && (${material}.materialType == STANDARD || ${material}.materialType == UNLIT)) {
       primaryDenoisingGuides(&${interaction}, &${material}, outAux);${viewport ? `
       primaryGuideAlpha = ${material}.alpha;` : ''}${pairGuides ? `
-      (*outAux).pair.eligible = !SPECTRAL && rtUniform.reflectedMetalGuides != 0u &&
+      (*outAux).pair.eligible = !SPECTRAL && ${splitGuide ? 'splitGuidesActive()' : 'rtUniform.reflectedMetalGuides != 0u'} &&
         ${material}.alpha >= 1.0 && isClearGuideDielectric(&${material});${viewport ? `
       if ((*outAux).pair.eligible) { captureDielectricGuide(&${interaction}, &${material}); }` : ''}` : ''}
     }
@@ -237,7 +237,7 @@ ${envMapWgsl}
 
 ${samplingWgsl}${indexedJitter ? haltonWgsl : ''}
 ${spectrumWgsl}
-${createOpenPbrBsdfWgsl(hasAnisotropyDirections, hasCoatNormals, materialHooks, radianceInstrumentation, pairGuides)}
+${createOpenPbrBsdfWgsl(hasAnisotropyDirections, hasCoatNormals, materialHooks, radianceInstrumentation, pairGuides, splitGuide)}
 ${createSampleLightWgsl(options.emissiveInstanceIndices, !!materialHooks.graph?.emission, materialHooks.graph?.precomputed !== undefined, options.lightTree, !!materialHooks.environment)}${inputHooks?.declarations ?? ''}
 
 // Index of the path vertex currently being shaded.
@@ -1125,7 +1125,7 @@ ${materialHooks.deferred ? tail.graphCoordinates(workgroupSize, materialHooks.qu
     return;
   }
   let idx = coord.x + coord.y * u32(outputSize.x);
-${splitGuide ? '  clearTask(slotId); deferGuide = false;' : ''}
+${splitGuide ? '  if (splitGuidesActive()) { clearTask(slotId); } deferGuide = false;' : ''}
   if (
     rtUniform.adaptiveSampling ${options.offlineSampling ? '== 1' : '!= 0'} &&
     outNormal[idx].a >= textureLoad(

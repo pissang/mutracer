@@ -2,7 +2,6 @@ import type {TileRow} from './traceTiles.js';
 import {getWebGPUErrorMessage, joinWebGPUErrors, isWebGPUPipelineSpecializationFailure,
   editingStructure, editingShaderCapabilities, type TraceInputs, sameTraceInputs, type TraceRequest, type TraceVariant, deviceCompileProfile, shaderCompilationNow, traceDiagnostics, requestTracePipelines, requestMaterialPipelines, traceQueryStage} from './traceCompilation.js';
 export {getWebGPUErrorMessage, isWebGPUPipelineSpecializationFailure} from './traceCompilation.js';
-import {samplingPatternCode} from './sampling.js';
 import {guideOutputBytes, viewportGuideRule} from './guideLayout.js';
 import {GuideTiles, guideBytes, canStoreGuides, guideRecordBinding} from './guideTiles.js';
 import {tileDispatch, type AdaptiveTargets} from './activeTiles.js';
@@ -50,8 +49,8 @@ import {
   traceSampling,
   writeTraceSampling
 } from './sceneAssembly.js';
-import {reflectionCaptureStorageBuffers, tracePipelineLayout} from './tracePipelineLayout.js';
-import {CONTINUATION_BINDING, volumeGuideReplay, materialStages, fitsMaterialQueue, continuationMode, requestedContinuation, ContinuationResources, dispatchTrace, type TraceContinuation} from './volumeContinuation.js';
+import {reflectionCaptureStorageBuffers, supportsSplitGuides, tracePipelineLayout} from './tracePipelineLayout.js';
+import {CONTINUATION_BINDING, materialDispatchState, materialStages, fitsMaterialQueue, continuationMode, requestedContinuation, ContinuationResources, dispatchTrace, type TraceContinuation} from './volumeContinuation.js';
 import {WGPUBindlessMaterialData} from './WGPUBindlessMaterialData.js';
 import {WGPUBindlessTextures} from './WGPUBindlessTextures.js';
 import {bindlessShaderSource} from './wgpuBindlessSource.js';
@@ -62,7 +61,7 @@ import {
   type MaterialTextureSelection
 } from './wgpuBindless.js';
 import {wgpuMaterialConstants} from './wgpuMaterialConstants.js';
-import {shaderSourceFingerprint, shaderSourceLineCount, requireViewportGuides, materialQueueOptions, wgpuShaderSource, wgpuPipelineConstantKeys, WGPU_SHADER_DEFINE_KEYS} from './wgpuShaderSource.js';
+import {shaderSourceFingerprint, shaderSourceLineCount, requireViewportGuides, allowTransmissionEdits, materialQueueOptions, wgpuShaderSource, wgpuPipelineConstantKeys, WGPU_SHADER_DEFINE_KEYS} from './wgpuShaderSource.js';
 import {packWgpuVertexLayout} from './wgpuVertexLayout.js';
 import {makeRayTraceUniform, withSceneVolumes, WGPU_SCENE_BUFFER_MIN_BYTES} from './wgpuSceneUniform.js';
 import {MATERIAL_FLOAT_COUNT} from './materialLayoutSchema.js';
@@ -97,7 +96,7 @@ import {MaterialChangeTracker} from './materialChanges.js';
 import {WGPUEnvMapDistribution} from './WGPUEnvMapDistribution.js';
 import {WGPUShaderCache, retainedShaderCapacity} from './WGPUShaderCache.js';
 import {WGPUShaderCapabilities} from './WGPUShaderCapabilities.js';
-import {samplingFlags, wgpuSceneFeatureFlags} from './WGPUSceneFeatures.js';
+import {samplingFlags} from './WGPUSceneFeatures.js';
 import {
   lightShaderCapabilities,
   retainedShaderCapabilities,
@@ -455,10 +454,9 @@ class WGPURayTracePass {
   // Fold scene invariants before backend inlining; runtime edits use uniforms.
   private _bakePipelineConstants = true;
   private _materialRejected = false;
-  private _volumeReplay = false;
-  get materialQueue() {
-    return this._activeVariant?.material ? this._queues?.current?.buffer : undefined;
-  }
+  private _dispatchState = materialDispatchState({});
+  get materialQueue() { return this._activeVariant?.material ? this._queues?.current?.buffer : undefined; }
+  get materialTransmission() { return !!this._activeVariant?.material && this._dispatchState.transmission; }
   get materialStages() { return this._activeVariant?.material; }
   // Request the replay before another target can observe an empty active variant.
   rejectMaterialQueue() {
@@ -730,8 +728,8 @@ class WGPURayTracePass {
         this._maintainShaderPrefetch();
         return;
       }
-      this._rtUniform.views.sceneFeatureFlags[0] = wgpuSceneFeatureFlags(graphConstants);
-      this._volumeReplay = volumeGuideReplay(graphConstants);
+      this._dispatchState = materialDispatchState(graphConstants);
+      this._rtUniform.views.sceneFeatureFlags[0] = this._dispatchState.flags;
       const lean = request(false, graphPlan);
       let chosen = lean;
       if (this.shaderPrefetch === 'editing') {
@@ -846,6 +844,9 @@ class WGPURayTracePass {
     // Prefer an existing compatible pipeline, including an earlier lean
     // variant. Only grow the current variant when it cannot cover an edit;
     // do not carry unused capabilities across different transport/layouts.
+    if (!editing && !this._causticKey && !this._transport && !this._bindless && !this._localContinuation) {
+      allowTransmissionEdits(planConstants, !plan.key && supportsSplitGuides(this._device.limits, planConstants));
+    }
     const capabilities = canonical ? requiredCapabilities : editing ? editingShaderCapabilities(requiredCapabilities, universalGraph) :
       this._shaderCapabilities.find(structureKey, requiredCapabilities) ??
       retainedShaderCapabilities(
@@ -983,9 +984,8 @@ class WGPURayTracePass {
       });
       const materialHooks = hooks(!this._materialRejected);
       const splitGuide = !materialHooks.deferred && !!(Number(constants.MATERIAL_CAPABILITIES) & MATERIAL_SHADER_CAPABILITIES.transmission) &&
-        !constants.HAS_VOLUMES && !constants.SPECTRAL && !continuation && !bindless &&
-        !photonMapping && !lightTracing && !hasAlpha && !transport && constants.SAMPLING_PATTERN === samplingPatternCode('sobol') &&
-        canStoreGuides(this._device.limits) && this._device.limits.maxStorageBuffersPerShaderStage >= reflectionCaptureStorageBuffers(false);
+        !continuation && !bindless && !photonMapping && !lightTracing && !hasAlpha && !transport &&
+        supportsSplitGuides(this._device.limits, constants);
       if (splitGuide || materialHooks.queuedPair === 'split') variant.diagnostics = traceDiagnostics(true);
       const emitterSource = (mode: 'lightTracing' | 'photonMapping') => {
         let code = getCausticsRuntime()!.causticLightCompute(constants, blasLayoutMask, hasDisplacement, mode, '',
@@ -1618,7 +1618,7 @@ class WGPURayTracePass {
     if (!this._rayTracePipeline || !this._rayTraceBindGroups) {
       throw new Error('WebGPU ray tracing pass was submitted before it was ready.');
     }
-    if (this._activeVariant?.guidePipeline) {
+    if (this._activeVariant?.guidePipeline && this._dispatchState.transmission && this._rtUniform.views.reflectedMetalGuides[0]) {
       this._targetOutputs.get(this._activeTarget)!.guide!.dispatch(pass, this._rayTracePipeline,
         this._activeVariant.guidePipeline, this._rayTraceBindGroups, dispatchWidth, dispatchHeight);
     } else {
@@ -1626,7 +1626,7 @@ class WGPURayTracePass {
       dispatchTrace(pass, this._rayTracePipeline, this._rayTraceBindGroups, dispatchWidth, dispatchHeight,
         this._transport?.workgroupSize ?? WORKGROUP_SIZE, this._queues?.current, this,
         material && {...material, bounces: this._rtUniform.views.bounces[0], volume: !!this._constants.HAS_VOLUMES,
-          waveBudget, replay: this._volumeReplay, guides: !!this._rtUniform.views.reflectedMetalGuides[0]});
+          waveBudget, ...this._dispatchState, guides: !!this._rtUniform.views.reflectedMetalGuides[0]});
     }
     pass.end();
     if (this._lightTracing && this._causticLight) {
