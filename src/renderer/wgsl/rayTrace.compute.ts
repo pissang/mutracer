@@ -232,7 +232,7 @@ ${createMaterialBufferWgsl({ materialHooks, independentTextures: options.indepen
 
 ${createIntersectionWgsl({ materialHooks, compactVertices, perInstanceBounds: options.perInstanceBounds, hasDisplacement, blasLayoutMask, hasAnisotropyDirections, hasCoatNormals, sceneIntersections: sceneIntersections?.(transparentShadows), queryPoints, transparentShadows })}
 ${randWgsl}
-${raySamplingWgsl(!!rasterWindow, directSobol)}
+${raySamplingWgsl(rasterWindow, directSobol, splitGuide)}
 ${envMapWgsl}
 
 ${samplingWgsl}${indexedJitter ? haltonWgsl : ''}

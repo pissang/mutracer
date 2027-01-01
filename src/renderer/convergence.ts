@@ -44,3 +44,27 @@ export function waitForTraceProgress(checks: Promise<unknown> | undefined, deadl
     checks.then(wake, error => { cleanup(); reject(error); });
   });
 }
+
+// Submission and publication can be separate calls when a material queue
+// needs a GPU receipt. Shader waits before submission do not count.
+export class OfflineBatch {
+  private submittedAt?: number;
+  size: number;
+
+  constructor(private limit: number, cap: number, private targetMs?: number) {
+    this.size = targetMs ? 1 : Math.min(limit, cap);
+  }
+
+  submitted(start: number, checks?: Promise<unknown>) {
+    if (checks) this.submittedAt ??= start;
+    return checks;
+  }
+
+  complete(start: number, count: number) {
+    if (!this.targetMs) return;
+    const elapsed = Math.max(1, performance.now() - (this.submittedAt ?? start));
+    this.submittedAt = undefined;
+    const desired = Math.round(this.targetMs * count / elapsed);
+    this.size = Math.max(1, Math.min(this.limit, this.size * 2, desired));
+  }
+}

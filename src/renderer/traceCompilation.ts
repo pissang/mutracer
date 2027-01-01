@@ -115,6 +115,7 @@ export function sameTraceInputs(previous: TraceInputs | undefined, next: TraceIn
 
 /** One compiled shader configuration. Its compilation task owns all of these fields. */
 export interface TraceVariant {
+  speculative?: boolean;
   material?: MaterialStages;
   guidePipeline?: GPUComputePipeline;
   continuation?: TraceContinuation;
@@ -173,4 +174,29 @@ export function requestMaterialPipelines(
   const stages = direct ? ['graphPass'] : ['countHits', 'orderHits', 'graphPass'];
   return Promise.all(stages.map(entryPoint =>
     cache.createComputePipelineAsync({label, layout, compute: {entryPoint, module: entryPoint === 'graphPass' ? graph : trace}})));
+}
+
+type CompileRole = import('./shaderCompilePolicy.js').GraphCompileRole;
+export type TraceJob = {variant: TraceVariant; signature: string; role: CompileRole; run: () => Promise<void>; release: () => void};
+const MAX_QUEUED_COMPILES = 4;
+
+export function boundTraceJobs(jobs: TraceJob[], variants: Map<string, TraceVariant>) {
+  if (jobs.length > MAX_QUEUED_COMPILES) {
+    // A dropped variant stays pending, because a render that still wants it
+    // replaces it with a new request on its next frame. Background work goes first.
+    const background = jobs.findIndex((job) => job.role !== 'edit');
+    const obsolete = jobs.splice(background >= 0 ? background : 0, 1)[0];
+    if (variants.get(obsolete.signature) === obsolete.variant) variants.delete(obsolete.signature);
+    obsolete.release();
+  }
+}
+
+/** Moves a queued variant to the front of its class; a background variant an edit now needs becomes an edit. */
+export function prioritizeTraceJob(jobs: TraceJob[], variant: TraceVariant, role: CompileRole) {
+  const index = jobs.findIndex((job) => job.variant === variant);
+  if (index < 0) return false;
+  const [job] = jobs.splice(index, 1);
+  if (role === 'edit') job.role = 'edit';
+  jobs.push(job);
+  return true;
 }

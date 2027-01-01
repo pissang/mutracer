@@ -1,0 +1,126 @@
+import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest';
+import {materialEdits, MaterialPrefetch, trimTraceVariants} from '../../src/renderer/materialPrefetch';
+import type {TraceRequest, TraceVariant} from '../../src/renderer/traceCompilation';
+import {compactVertexLayout} from '../../src/renderer/compactVertices';
+import {createPlaneGeometry} from '../../src/util/commonGeometry';
+import {MATERIAL_SHADER_CAPABILITIES} from '../../src/renderer/shaderCapabilities';
+
+function preparation() {
+  const variants = new Map<string, TraceVariant>();
+  const finish: (() => void)[] = [];
+  const drain = vi.fn(async () => {});
+  const start = vi.fn(({signature}: TraceRequest) => {
+    const variant = {status: 'pending', settled: new Promise<void>(resolve => finish.push(resolve))} as TraceVariant;
+    variants.set(signature, variant);
+    return variant;
+  });
+  return {
+    job: {
+      queue: {onSubmittedWorkDone: drain} as unknown as GPUQueue, ready: () => true,
+      candidates: [1, 1, 2, 3].map(id => ({id})), variants, failed: new Set(['2']),
+      request: ({id}: Record<string, boolean | number>) => ({signature: String(id)}) as TraceRequest, start
+    }, start, drain, finish, variants
+  };
+}
+
+describe('idle material pipelines', () => {
+  beforeEach(() => { vi.useFakeTimers({toFake: ['setTimeout', 'clearTimeout', 'performance']}); });
+  afterEach(() => { vi.useRealTimers(); });
+
+  it('waits for a frame, a quiet period and an idle device, then submits one distinct request at a time', async () => {
+    const scheduler = new MaterialPrefetch();
+    const {job, drain, start, finish, variants} = preparation();
+    let busy = true;
+    scheduler.prepare({...job, ready: () => !busy});
+    await vi.advanceTimersByTimeAsync(7000);
+    expect(drain).not.toHaveBeenCalled();
+    scheduler.frame();
+    await vi.advanceTimersByTimeAsync(3000);
+    expect(drain).not.toHaveBeenCalled();
+    busy = false;
+    scheduler.frame();
+    await vi.advanceTimersByTimeAsync(1100);
+    expect(start).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(7000);
+    expect(start).toHaveBeenCalledTimes(1);
+    expect(variants.get('1')?.speculative).toBe(true);
+    scheduler.frame();
+    finish.shift()!();
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(start).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(4500);
+    expect([...variants.keys()]).toEqual(['1', '3']);
+    scheduler.stop();
+    finish.shift()!();
+    await vi.runAllTimersAsync();
+    expect(drain).toHaveBeenCalledTimes(4);
+  });
+
+  it('does not mistake a long GPU batch for an idle renderer', async () => {
+    const scheduler = new MaterialPrefetch();
+    const {job, start, drain} = preparation();
+    let done!: () => void;
+    drain.mockImplementationOnce(() => new Promise<void>(resolve => { done = resolve; }));
+    scheduler.prepare(job);
+    scheduler.frame();
+    await vi.advanceTimersByTimeAsync(8000);
+    done();
+    await vi.advanceTimersByTimeAsync(500);
+    scheduler.frame();
+    await vi.advanceTimersByTimeAsync(3000);
+    expect(start).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(3000);
+    expect(start).toHaveBeenCalledTimes(1);
+    scheduler.stop();
+  });
+
+  it('ignores a superseded GPU fence even when it fails after the next frame', async () => {
+    const scheduler = new MaterialPrefetch();
+    const old = preparation(), next = preparation();
+    let reject!: () => void;
+    old.drain.mockImplementation(() => new Promise<void>((_, fail) => { reject = fail; }));
+    scheduler.prepare(old.job);
+    scheduler.frame();
+    await vi.advanceTimersByTimeAsync(3000);
+    scheduler.prepare(next.job);
+    scheduler.frame();
+    reject();
+    await vi.advanceTimersByTimeAsync(5500);
+    expect(old.start).not.toHaveBeenCalled();
+    expect(next.start).toHaveBeenCalledTimes(1);
+    scheduler.stop();
+  });
+
+  it('reserves the entire cache for demanded variants when necessary', async () => {
+    const scheduler = new MaterialPrefetch();
+    const {job, variants, start} = preparation();
+    for (let i = 0; i < 64; i++) variants.set('used' + i, {status: 'ready'} as TraceVariant);
+    trimTraceVariants(variants);
+    const used = [...variants.keys()];
+    variants.set('unused', {status: 'ready', speculative: true} as TraceVariant);
+    trimTraceVariants(variants);
+    expect([...variants.keys()]).toEqual(used);
+    scheduler.prepare(job);
+    scheduler.frame();
+    await vi.runAllTimersAsync();
+    expect(start).not.toHaveBeenCalled();
+    expect([...variants.keys()]).toEqual(used);
+  });
+
+  it('predicts both installed tangent layouts without changing the active features or packing any vertices', () => {
+    const plane = createPlaneGeometry();
+    const {constants, stride} = compactVertexLayout([plane]);
+    const scene = {...constants, MATERIALINDEX_OFF: plane.vertexCount * stride, MATERIAL_CAPABILITIES: 0};
+    const edits = [...materialEdits(scene)];
+    for (const flag of ['HAS_COAT', 'HAS_FUZZ', 'SPECTRAL', 'HAS_ALPHA_BLEND', 'HAS_THIN_FILM', 'HAS_SUBSURFACE']) {
+      expect(edits.some(edit => edit[flag])).toBe(true);
+    }
+    expect(edits).toContainEqual(expect.objectContaining({SPECTRAL: true, MATERIAL_CAPABILITIES: MATERIAL_SHADER_CAPABILITIES.transmission}));
+    for (const USE_TANGENT of [true, false]) {
+      expect(edits).toContainEqual(expect.objectContaining({USE_TANGENT, HAS_VERTEX_TANGENT: true,
+        ATTR_STRIDE: stride + 1, MATERIALINDEX_OFF: plane.vertexCount * (stride + 1)}));
+    }
+    expect(scene).toEqual({...constants, MATERIALINDEX_OFF: plane.vertexCount * stride, MATERIAL_CAPABILITIES: 0});
+    expect(plane.tangent).toBeFalsy();
+  });
+});

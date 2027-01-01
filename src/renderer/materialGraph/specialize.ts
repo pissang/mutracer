@@ -121,7 +121,7 @@ export function materialGraphShaderIR(structures: GraphIR[], frames = true, inte
     declarations += matrices;
     if (interpreter) {
         const runners: Record<string, GraphInterpreterRunner> = {};
-        if (interpreter.emission && !shareInterpreter) runners.emission = {fields: emission.filter(field => used.includes(field)), families: interpreter.emission};
+        if (interpreter.emission && !shareInterpreter && !useQueue) runners.emission = {fields: emission.filter(field => used.includes(field)), families: interpreter.emission};
         if (interpreter.opacity && used.includes('opacity')) runners.opacity = {fields: used.filter(t => t === 'opacity' || t === 'shadowOpacity'), families: interpreter.opacity};
         const options = {
             extended, operandLoop: interpreter.operandLoop, sharedOpacity, indexedResults,
@@ -246,7 +246,19 @@ ${surfaceField(field) ? assignment(field) : ''}      }\n`;
     let separate = shadow && shadowCount > 0;
     let count = select(i32(mx_header.y), shadowCount, separate);
     if(count > 0) { mx_run_opacity((mx_program + 1) * ${LANES} + i32(mx_header.x) + select(0, i32(mx_header.y + mx_header.z), separate), count, ${parameterBase} + 2, MXContext(uv, uv1, position, instanceIndex, ${v(3)}(0.0,0.0,1.0), ${v(3)}(1.0,0.0,0.0), ${v(3)}(0.0,1.0,0.0)), &result); ${shadowOpacity ? `if(shadow && ((${mask}) & ${bit('shadowOpacity')}) != 0u) { return clamp(${resultRead('result','shadowOpacity')},0.0,1.0); }` : ''} } }\n`;
-        structures.forEach((g,i)=>{if(i < programOffset && (hasTerminal(g, 'opacity') || hasTerminal(g, 'shadowOpacity')))helper+=`  if(${materialId} == ${i+1}) { result=mx_eval_${i+1}(${parameterBase}+2,uv,uv1,position,${v(3)}(0.0,0.0,1.0),${v(3)}(1.0,0.0,0.0),${v(3)}(0.0,1.0,0.0),mx_w2l(instanceIndex),mx_l2w(instanceIndex),result); ${hasTerminal(g, 'shadowOpacity') ? `if(shadow) { return clamp(${resultRead('result','shadowOpacity')},0.0,1.0); }` : ''} }\n`;});
+        structures.forEach((g,i)=>{
+            if (i >= programOffset || !(hasTerminal(g, 'opacity') || hasTerminal(g, 'shadowOpacity'))) return;
+            helper += `  if(${materialId} == ${i+1}) {`;
+            if (useQueue) {
+                const value = hasTerminal(g, 'opacity') ? `${graphSlot('graphLast - 1u')}.out_opacity` : 'fallback';
+                helper += `
+    if (!shadow) {
+      if (graphMiss || graphLast == 0u) { return clamp(fallback, 0.0, 1.0); }
+      return clamp(${value}, 0.0, 1.0);
+    }
+    `;
+            }
+            helper += `result=mx_eval_${i+1}(${parameterBase}+2,uv,uv1,position,${v(3)}(0.0,0.0,1.0),${v(3)}(1.0,0.0,0.0),${v(3)}(0.0,1.0,0.0),mx_w2l(instanceIndex),mx_l2w(instanceIndex),result); ${hasTerminal(g, 'shadowOpacity') ? `if(shadow) { return clamp(${resultRead('result','shadowOpacity')},0.0,1.0); }` : ''} }\n`;});
         helper+=`  return clamp(${resultRead('result','opacity')},0.0,1.0);\n}\n`;
         const uv=(secondary:boolean)=>`(bary.x * ${secondary?'vertexUv1':'vertexUv'}(index.x) + bary.y * ${secondary?'vertexUv1':'vertexUv'}(index.y) + bary.z * ${secondary?'vertexUv1':'vertexUv'}(index.z)) * materialsBuffer[materialIndex].uvScale`;
         helper+=`fn mx_shadow_opacity(materialIndex:i32,index:vec3i,bary:vec3f,position:vec3f,instanceIndex:i32,fallback:f32) -> f32 { return mx_opacity(materialIndex,${uv(false)},${uv(true)},(mx_l2w(instanceIndex)*vec4f(position,1.0)).xyz,instanceIndex,fallback,true); }\n`;
@@ -259,7 +271,7 @@ ${surfaceField(field) ? assignment(field) : ''}      }\n`;
         declarations+=`fn mx_emission(materialIndex:i32,uv:vec2f,uv1:vec2f,position:vec3f,instanceIndex:i32,normal:vec3f,fallback:vec3f) -> vec3f {
   let data=materialsBuffer[materialIndex];
   let id=i32(data._padding1); let base=i32(data._padding2);${useQueue ? `
-  if (id == 0${queue?.volume ? ' || samplingBounce != bounceIndex' : ''}) { return fallback; }` : ''}
+  if (id == 0) { return fallback; }` : ''}
   var coatWeight=data.coatWeight;
   if(USE_COAT_WEIGHT_MAPS && data.coatWeightMapIndex>=0.0) { let index=i32(data.coatWeightMapIndex); coatWeight*=sampleMap(index,getMapUvSet(index,uv,uv1)).r; }
   var result:MXResult;
@@ -383,9 +395,11 @@ fn mx_nee_random(candidate:u32) -> vec3f {
         if (layout.volume && frames && structures.length > 1) hooks.sharedVolumeQuery = true;
         hooks.graphStride = graphRecordBytes(frames, layout.fields, layout);
         const maps = layout.maps;
-        const sample = maps && structures.some(g => hasCategory(g, ['image','tiledimage','gltf_image','gltf_colorimage','gltf_normalmap']))
-            ? `const NUM_MAPS = ${maps.count}; const USE_UDIM_MAPS = ${maps.udim};\n` +
-              mapBindings(maps.independent) + mapSampling(maps.independent) + image : '';
+        const images = structures.some(g => hasCategory(g, ['image','tiledimage','gltf_image','gltf_colorimage','gltf_normalmap']));
+        const sample = !images ? '' : !maps
+            ? 'fn mx_image(index: i32, uv: vec2f, fallback: vec4f, color: bool) -> vec4f { return fallback; }\n'
+            : `const NUM_MAPS = ${maps.count}; const USE_UDIM_MAPS = ${maps.udim};\n` +
+              mapBindings(maps.independent) + mapSampling(maps.independent) + image;
         const enable = sample && maps?.independent ? 'enable wgpu_binding_array;\n' : '';
         hooks.deferred = enable + deferredModule(sample + graphId(programOffset) + parameter + (programs ? surfaceScalarShader : '') +
             matrices + record + graphMathShaderIR(structures, false, undefined, false, perlin),

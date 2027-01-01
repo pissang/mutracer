@@ -487,6 +487,18 @@ describe('converge batches', () => {
     expect(targets[0].drawPostProcess).toHaveBeenCalledTimes(resolves);
     expect(targets[0].present).not.toHaveBeenCalled(); engine.dispose();
   });
+  it('includes the GPU receipt wait in the offline batch time', async () => {
+    let clock = 0;
+    vi.spyOn(performance, 'now').mockImplementation(() => clock);
+    const {engine, targets} = renderFixture({tiles: 2});
+    const render = new Render(engine);
+    render.refine();
+    const target = targets[0];
+    target.pendingTraceChecks = () => Promise.resolve().then(() => {clock += 80;});
+    await render.converge({samples: 3, samplesPerBatch: 8, targetBatchTimeMs: 30});
+    expect(vi.mocked(target.setOfflineRenderOptions).mock.calls.map(([o]) => o.samplesPerBatch)).toEqual([1,1,1,1,1,1,0]);
+    engine.dispose();
+  });
   it('adapts WebGPU batch size from measured queue completion time', async () => {
     let clock = 0; vi.spyOn(performance, 'now').mockImplementation(() => clock);
     const {engine, targets} = renderFixture(); const render = new Render(engine);

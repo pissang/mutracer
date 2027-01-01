@@ -62,7 +62,7 @@ export class MaterialReadbacks {
   private partialPeak = 0;
   private replayable = false;
   private sparseSlots = 0;
-  private parts = 1;
+  private scale = 1;
   private transmission = false;
 
   beginBatch(samples: number, varyingPairs = false, transmission = false) {
@@ -89,9 +89,16 @@ export class MaterialReadbacks {
     const parts = materialTileParts(width, height, columns, rows, slots);
     // A partially covered image may still need several full queues. Use
     // the busiest tile to size the grid, just as for a single sparse tile.
-    this.parts = this.replayable && this.peak ? Math.min(parts, Math.ceil(this.peak / slots)) : parts;
-    this.sparseSlots = this.parts < parts ? slots : 0;
-    return this.parts;
+    const tiles = columns * rows;
+    const selected = this.replayable && this.peak ? Math.min(parts, Math.ceil(this.peak / (slots * tiles))) : parts;
+    const sparseSlots = selected < parts ? slots : 0;
+    const scale = selected * tiles;
+    // Each previous tile was submitted before the next tile's grid is
+    // selected. Only share a mapping between compatible receipt headers.
+    if (this.scale !== scale || this.sparseSlots !== sparseSlots) this.submitted();
+    this.scale = scale;
+    this.sparseSlots = sparseSlots;
+    return selected;
   }
 
   get waveBudget() { return this.budget; }
@@ -163,7 +170,7 @@ export class MaterialReadbacks {
   submitted() {
     const copy = this.active;
     if (!copy) return;
-    const {count, completed, budget, sparseSlots, parts} = this;
+    const {count, completed, budget, sparseSlots, scale} = this;
     this.active = undefined;
     this.count = this.completed = 0;
     const ready = copy.mapAsync(GPUMapMode.READ, 0, count * graphReceiptBytes).then(() => {
@@ -176,7 +183,7 @@ export class MaterialReadbacks {
         receipt.waves = Math.max(receipt.waves ?? 0, header[1]);
         // Repeats reuse the first slot. An overflow invalidates the coverage
         // estimate even when a different tile also needs more waves.
-        peak = tile === MaterialStatus.Overflow ? Infinity : Math.max(peak, (header[0] - header[7]) * parts);
+        peak = tile === MaterialStatus.Overflow ? Infinity : Math.max(peak, (header[0] - header[7]) * scale);
       }
       receipt.peak = peak;
       receipt.status = status;

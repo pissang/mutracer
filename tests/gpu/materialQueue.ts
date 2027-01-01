@@ -4,6 +4,7 @@ import {TemporalDenoiser} from '../../src/temporal.js';
 export async function run() {
   const surface = await checkPipelines(() => checkTransmission(false), {mains: 1, graphs: 0, guides: 1, orders: 0});
   const volume = await checkPipelines(() => checkTransmission(true));
+  const emission = await checkPipelines(checkFogEmission);
   const edits = await checkPipelines(checkScalarEdits);
   const outputs = await checkPipelines(checkWeightOutputs, {mains: 1, guides: 0, orders: 0, graphs: 3});
   const region = await checkPipelines(checkRegion);
@@ -17,7 +18,7 @@ export async function run() {
   const targetSwitch = await checkPipelines(checkTargetSwitch);
   const guides = await checkPipelines(() => checkQueuedGuides(false), {mains: 2, guides: 2, orders: 0});
   const sortedGuides = await checkPipelines(() => checkQueuedGuides(true), {mains: 1, guides: 1, orders: 1});
-  return {surface, volume, edits, outputs, region, replay, layers, framedLayers, coincident, tangents, coatNormal, normalEdit, targetSwitch, guides, sortedGuides};
+  return {surface, volume, emission, edits, outputs, region, replay, layers, framedLayers, coincident, tangents, coatNormal, normalEdit, targetSwitch, guides, sortedGuides};
 }
 
 function planeScene(material: OpenPBRMaterial) {
@@ -41,6 +42,31 @@ async function capturePlane(engine: Engine, render: Render, samples = 1) {
   const {data} = await render.readPixels('hdr');
   if (!data.every(Number.isFinite)) throw Error('Nonfinite plane HDR');
   return data.slice();
+}
+
+// Every direct lighting draw in the fog must evaluate the red emitter.
+// Falling back to its white slot on additional draws leaks green and blue.
+async function checkFogEmission() {
+  const graph = new MaterialGraph({
+    nodes: [{id: 'red', category: 'constant', type: 'color3', inputs: {value: {value: [1, 0, 0]}}}],
+    terminal: {emissionColor: {node: 'red'}}
+  });
+  const engine = planeScene(new OpenPBRMaterial({graph, emissionColor: [1, 1, 1], emissionLuminance: 1}));
+  engine.scene!.lights = [];
+  engine.scene!.volumes = [{bounds: {min: [-2, -2, -2], max: [2, 2, 2]}, density: .5}];
+  const render = new Render(engine, {...planeOptions, volumeLightSamples: 4});
+  try {
+    await engine.init();
+    const hdr = await capturePlane(engine, render, 4);
+    if (!hdr.some((v, i) => i % 4 === 0 && v > 0)) throw Error('Missing fog emitter');
+    for (let i = 0; i < hdr.length; i += 4) {
+      if (hdr[i + 1] !== 0 || hdr[i + 2] !== 0) throw Error(`Wrong fog emission at ${i / 4}: ${hdr.slice(i, i + 3)}`);
+    }
+    return {pixels: hdr.length / 4};
+  } finally {
+    render.dispose();
+    engine.dispose();
+  }
 }
 
 // Start opaque so a cached glass pipeline cannot hide a first-edit compile.

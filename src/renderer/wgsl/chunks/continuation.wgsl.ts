@@ -244,9 +244,13 @@ export function surfaceMaterial(hooks: MaterialShaderHooks, lightTree: boolean, 
 `;
 }
 
+function graphFlags(surface: boolean) {
+  return pathFlags(surface).concat(surface ? ['sampleIgnored'] : ['resample', 'previewLighting']);
+}
+
 export function graphRestore(surface: boolean, lightTree: boolean, viewport = false, paired = false) {
-  const flags = pathFlags(surface);
-  if (surface) flags.push('sampleIgnored');
+  const flags = graphFlags(surface);
+  const unpack = (name: string) => `${name} = (p.flags & ${1 << flags.indexOf(name)}u) != 0u;`;
   return /* wgsl */ `
   if (graphFast) {
     let h = &${graphSlot('graphLast-1u')};
@@ -258,14 +262,14 @@ export function graphRestore(surface: boolean, lightTree: boolean, viewport = fa
     path.ray = Ray(p.origin, p.near, p.direction, p.order);
     path.li = p.li; path.alpha = p.alpha; path.beta = p.beta; path.scatteringPdf = p.pdf;
 ${lightTree ? '    path.lightTreeOrigin = (*tail).origin;' : ''}
-    ${flags.map((v,i) => `${v} = (p.flags & ${1 << i}u) != 0u;`).join('\n    ')}
+    ${(surface ? flags : pathFlags(false)).map(unpack).join('\n    ')}
     samplingBounce = (*tail).sampling; bounceIndex = (*tail).bounce;
     depth = -2 - (*h).layer;
     ${surface ? `(*outAux).albedo = p.albedo; (*outAux).normal = p.normal;
     startEvent = i32(p.flags >> 16u);
-    ${guideState(false, viewport, paired)}` : `resample = (p.flags & 1024u) != 0u;
+    ${guideState(false, viewport, paired)}` : `${unpack('resample')}
     first = false; query = true; event = i32(p.flags >> 16u);
-    previewLighting = (p.flags & 2048u) != 0u;
+    ${unpack('previewLighting')}
     ${guideState(false, false, false)}`}${surface ? '\n    }' : ''}
   }
 `;
@@ -274,9 +278,7 @@ ${lightTree ? '    path.lightTreeOrigin = (*tail).origin;' : ''}
 export function graphQuery(kind: 'surface' | 'volume' | 'secondary', lightTree: boolean, viewport = false, paired = false) {
   const surface = kind === 'surface';
   const camera = kind === 'volume';
-  const flags = pathFlags(surface);
-  if (surface) flags.push('sampleIgnored');
-  else flags.push('resample', 'previewLighting');
+  const flags = graphFlags(surface);
   return /* wgsl */ `if (graphReady) {${!camera ? '' : `
         if (first) { layer = ${graphSlot('graphLast-1u')}.layer; }`}
         restoreSurface(&si);

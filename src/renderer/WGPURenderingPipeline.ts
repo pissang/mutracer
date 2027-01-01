@@ -55,7 +55,7 @@ export interface WGPURenderingPipelineOptions {
   presentationFormat?: GPUTextureFormat;
   materialTextures?: MaterialTextureSelection;
   pathCompaction?: boolean; lightSampling?: import('./lightConstants.js').LightSamplingMode;
-  shaderPrefetch?: 'off' | 'editing';
+  shaderPrefetch?: WGPURayTracePass['shaderPrefetch'];
 }
 
 function makeWGPUAccumulationTarget(
@@ -781,7 +781,7 @@ label: 'Render complete image', size: { width, height }, format: displayTexture.
       const completed = readbacks.consume();
       if (completed === 'pending') return true;
       if (typeof completed !== 'number') {
-        if (completed === 'invalid') rayTracePass.rejectMaterialQueue();
+        if (completed === 'invalid') rayTracePass.rejectMaterialQueue(offlineSamplesPerBatch > 0);
         isFirstFrame = true;
         return true;
       }

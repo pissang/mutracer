@@ -1,6 +1,7 @@
 import {claimTicket, graphSlot} from '../../continuationLayout.js';
 
 const captureShift = 4;
+const opaqueShift = 5;
 const branchShift = 2;
 
 // The beauty path and its complementary guide use the same ticket, never
@@ -50,7 +51,8 @@ fn saveGuideState(aux: ptr<function, RayTraceAuxiliary>) {
   // A sharp sheet can replay both lobes even at a zero blend weight.
   let hasTask = deferGuide || pending.weight != 0.;
   (*g).flags = u32(deferGuide) | (u32(hasTask) << 1u) |
-    (guideBranch << ${branchShift}u) | (u32((*aux).pair.eligible) << 3u)${viewport ? ` | (u32(captureGuide) << ${captureShift}u)` : ''};
+    (guideBranch << ${branchShift}u) | (u32((*aux).pair.eligible) << 3u)${viewport ? ` | (u32(captureGuide) << ${captureShift}u) |
+    (u32(primaryGuideAlpha >= 1.0) << ${opaqueShift}u)` : ''};
   if (hasTask) { (*g).task = pending; }
   (*g).tint = (*aux).guideTint; (*g).remain = (*aux).guideRemain;
   (*g).blendAlbedo = (*aux).guideBlendAlbedo; (*g).blendNormal = (*aux).guideBlendNormal;
@@ -71,6 +73,7 @@ fn loadGuideState(aux: ptr<function, RayTraceAuxiliary>) {
   (*aux).guideBlendAlbedo = (*g).blendAlbedo; (*aux).guideBlendNormal = (*g).blendNormal;
   (*aux).guideOwnNormal = (*g).ownNormal;
 ${viewport ? `  captureGuide = ((*g).flags & ${1 << captureShift}u) != 0u;
+  primaryGuideAlpha = f32(((*g).flags >> ${opaqueShift}u) & 1u);
   if (captureGuide) {
     guideMaterial = readReflectance((*g).current);
     projectInterface = (*g).interfaceId;

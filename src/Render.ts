@@ -16,7 +16,7 @@ import {acquireOIDN, type OwnedDenoiser} from './renderer/ownedDenoiser.js';
 import {OIDN_OPTION_KEYS, oidnDenoiserKey, snapshotOIDNOptions, validateOIDNOptions, type OIDNFilterOptions} from './oidnOptions.js';
 import { DEFAULT_JNLM_OPTIONS, createJNLMDenoiser, type JNLMOptions } from './renderer/jnlm.js';
 import {commonSamples, fixedTargets, maximumCount} from './renderer/fixedBudget.js';
-import {waitForTraceProgress, type ConvergeOptions, type ConvergeResult} from './renderer/convergence.js';
+import {OfflineBatch, waitForTraceProgress, type ConvergeOptions, type ConvergeResult} from './renderer/convergence.js';
 import {expandOfflineSampleTiles, type OfflineSampleTiles} from './renderer/OfflineAdaptiveSampling.js';
 import { PreviewScaleHistory } from './renderer/previewScaleHistory.js';
 import {nextProgressiveDenoiseTarget} from './renderer/progressiveScheduler.js';
@@ -968,11 +968,11 @@ export default class Render {
       const stage = async (cap: number, name: 'pilot' | 'final', offset: number, resume = false) => {
         check(); this._cancelDenoise(); target!.activate(); if (!resume) target!.restartSamples();
         target!.configure({...this._settings(fixed ? maximumCount(samples) : cap), batchSamples: true});
-        let batch = options.targetBatchTimeMs && this._engine.device ? 1 : Math.min(batchLimit, cap);
+        const batch = new OfflineBatch(batchLimit, cap, this._engine.device ? options.targetBatchTimeMs : undefined);
         let previous = -1, lastPreview = performance.now(); const started = performance.now();
         for (;;) {
           check(); if (performance.now() - started > timeout) throw new Error(`Timed out rendering the offline ${name} pass.`);
-          target!.activate(); target!.setOfflineRenderOptions({samplesPerBatch: batch, deferPostProcess: true, sampleSequenceOffset: offset,
+          target!.activate(); target!.setOfflineRenderOptions({samplesPerBatch: batch.size, deferPostProcess: true, sampleSequenceOffset: offset,
             ...(options.roulette === 'sqrt' && this._engine.device ? {sqrtRoulette: true} : {}),
             ...(jitter && (fixed || name === 'final' ? {previewJitter: jitter} : {skipAovs: true}))});
           const before = target!.getTotalSamplesRendered(), batchStarted = performance.now();
@@ -984,11 +984,8 @@ export default class Render {
           }
           if (count >= cap) break;
           if (count > before && this._engine.device) await this._engine._awaitDevice(this._engine.device.queue.onSubmittedWorkDone());
-          else await waitForTraceProgress(target!.pendingTraceChecks?.(), started + timeout, options.signal);
-          if (options.targetBatchTimeMs && this._engine.device && count > before) {
-            const desired = Math.max(1, Math.min(batchLimit, Math.round(options.targetBatchTimeMs * (count - before) / Math.max(1, performance.now() - batchStarted))));
-            batch = desired > batch ? Math.min(desired, batch * 2) : desired;
-          }
+          else await waitForTraceProgress(batch.submitted(batchStarted, target!.pendingTraceChecks?.()), started + timeout, options.signal);
+          if (count > before) batch.complete(batchStarted, count - before);
         }
         // Temporal capture is submitted to this queue after the final trace.
         if (waitForCompletion) await this._engine._awaitDevice(Promise.resolve(this._engine.device?.queue.onSubmittedWorkDone()));

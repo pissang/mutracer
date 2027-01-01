@@ -434,6 +434,29 @@ it('sizes the next replayable batch from the busiest wave and retries only unfin
   }
 });
 
+it('preserves first-wave overflow eligibility across tile grid changes in one batch', async () => {
+  vi.stubGlobal('GPUBufferUsage', {COPY_DST: 1, MAP_READ: 2});
+  vi.stubGlobal('GPUMapMode', {READ: 1});
+  try {
+    const slots = graphBlock, bytes = graphHeader + slots * graphStride;
+    const rows = [[1,1,1,1,0,1,1,0,1,0,0,0], [slots+1,1,0,0,1,0,0,0,0,0,0,0], [0,1,0,0,0,0,0,0,0,0,0,0]];
+    const device = {createBuffer: () => ({
+      mapAsync: async () => {}, getMappedRange: () => new Uint32Array(rows.shift()!).buffer, unmap() {}
+    })} as unknown as GPUDevice;
+    const batch = new MaterialReadbacks(new GPUReadbackPool(device, materialReadbackBytes));
+    const capture = () => batch.capture({copyBufferToBuffer() {}} as unknown as GPUCommandEncoder, {} as GPUBuffer, true);
+    batch.beginBatch(0);
+    capture(); batch.submitted(); await pendingMaterialChecks(batch.receipts);
+    expect(batch.consume()).toBe(1);
+    batch.beginBatch(0);
+    expect(batch.tileParts(32, 32, 1, 1, graphStride, bytes)).toBe(1);
+    capture();
+    expect(batch.tileParts(32, 32, 4, 4, graphStride, bytes)).toBe(1);
+    capture(); batch.submitted(); await pendingMaterialChecks(batch.receipts);
+    expect(batch.consume()).toBe('retry');
+  } finally { vi.unstubAllGlobals(); }
+});
+
 it('submits the final copies before mapping a full receipt buffer', async () => {
   vi.stubGlobal('GPUBufferUsage', {COPY_DST: 1, MAP_READ: 2});
   vi.stubGlobal('GPUMapMode', {READ: 1});

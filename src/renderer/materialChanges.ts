@@ -31,7 +31,7 @@ function snapshot(material: OpenPBRMaterial): MaterialSnapshot {
   const graph=material.graph && Object.keys(material.graph.terminal).some(p=>p==='emissionColor'||p==='emissionLuminance'||material.emissionLuminance>0&&(p==='coatWeight'||p==='coatColor')) ? material.graph : undefined;
   return {
     graph, graphRevision: graph?.revision,
-    slots: material.graph ? JSON.stringify(materialSlotPlan(material)?.plan.maps) : undefined,
+    slots: material.graph ? JSON.stringify(materialSlotPlan(material, true)?.plan.maps) : undefined,
     paramKey: key(material, materialParamKeys),
     textureKey: (material.graph?.nodes.flatMap(node => Object.values(node.inputs ?? {}).map(input => input.value instanceof Texture ? textureKey(input.value) : '')).join('|') ?? '') + '|' + materialTextureKeys.map(k => { const value = material[k]; return typeof value === 'number' ? String(value) : textureKey(value); }).join('|'),
     // Height maps affect projective BLAS bounds.

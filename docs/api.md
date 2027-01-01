@@ -22,7 +22,7 @@ scene. `scene` and `camera` default to undefined. Assign them and call
 | `lightSampling` | `'auto'` | WebGPU uses spatial selection (`'tree'`) at 32 or more positive-power analytic lights and power sampling (`'alias'`) below that. Environment and emissive meshes do not count. |
 | `pathCompaction` | `false` | Try `true` for scenes with many long paths. Uses up to 64 MiB extra per engine and can slow simpler scenes. Requires WebGPU, full-frame RGB Sobol sampling and at least six bounces. Unsupported settings such as volumes, spatial light sampling, bindless textures, caustics and separate reflection capture fall back to ordinary tracing. |
 | `textureBinding` | `'atlas'` | Constructor-only; `'auto'` tries experimental WebGPU bindless textures, with atlas fallback; see [texture bindings](#texture-bindings) |
-| `shaderPrefetch` | `'off'` | Constructor-only; `'editing'` prepares material/graph editing shaders in the background, starting at device initialization where supported; see [editing prefetch](./updates.md#editing-prefetch) for reuse, capacities and costs |
+| `shaderPrefetch` | `'idle'` | WebGPU only, fixed at construction. Prepares common material edits while idle. Use `'off'` to save resources or `'editing'` for broader coverage. See [editing prefetch](./updates.md#editing-prefetch) |
 | `bvhBuilder` | `'builtin'` | JavaScript or `'tinybvh'` WebAssembly |
 | `bvhWorkerCount` | `'auto'` | Hardware concurrency minus one, clamped 1–4; or positive integer |
 | `bvhLayout` | `'bvh2'` | Static TinyBVH layout; see [BVH](./bvh.md) |

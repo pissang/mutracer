@@ -25,7 +25,7 @@ export function materialGraphConstants(constants:Record<string,boolean|number>,p
         (plan.materials??[]).some((m,i)=>plan.graphs[i]&&(m.specularAnisotropy>0||m.coatAnisotropy>0));
     if(frames){
         result.USE_ANISOTROPY_DIRECTIONS=true;
-        result.USE_TANGENT=geometry?.tangent!=null;
+        result.USE_TANGENT=Boolean(constants.HAS_VERTEX_TANGENT ?? (geometry?.tangent!=null));
     }
     if(terminal('normal','coatNormal') || plan.interpreterTerminals?.includes('coatNormal'))result.USE_COAT_NORMAL_FRAMES=true;
     // A program can acquire a texcoord node without changing the trace

@@ -244,33 +244,32 @@ engine releases them.
 
 ### Editing prefetch
 
-To compile shaders behind a loading screen, `await render.converge({samples: 1})`
-before showing the image: it waits for the shaders the committed scene needs.
+On WebGPU, choose `shaderPrefetch` when constructing the engine.
 
-Material editors can construct the engine with `shaderPrefetch: 'editing'`
-(WebGPU) and call `engine.init()` before loading a model. On D3D12 and Metal,
-a shared editing variant starts compiling once the device is ready, while the
-model downloads and parses. Other WebGPU backends prefetch from the committed scene.
+- `'idle'` (default) prepares common edits such as enabling coat, dispersion
+  or transparency after rendering pauses for at least five seconds. Rendering
+  resumes with the scene's usual shader. Continuous rendering can postpone
+  preparation indefinitely.
+- `'off'` skips this background work to save memory and power.
+- `'editing'` also prepares a shared shader for interactive material and graph
+  edits. Call `engine.init()` before loading the model to overlap preparation
+  with loading on D3D12 and Metal. Other WebGPU backends start with the
+  committed scene. Sampling can be slower until the scene has been stable
+  for about two seconds and its specialized shader is ready.
 
-The editing variant supports every material lobe, media, transparency, texture
-slot, analytic-light type, anisotropy and coat-normal frames, UV1 textures,
-displacement and material graph replacements. Once ready, it serves compatible
-material and graph edits without waiting for compilation, and later scenes reuse
-it when their capacities and settings fit. After about two seconds of stable
-rendering, the scene's own leaner variant replaces it without restarting
-accumulation; until then sampling is slower.
+The shared editing shader supports up to 250 atlas entries with the default
+BVH2 layout. Larger atlases, other BVH layouts, bevel, dispersion, caustics,
+different sampling or transparency settings and some graph structures can
+require separate shaders.
 
-The shared variant covers up to 250 atlas entries, shadow catchers and the
-default BVH2 layout. More atlas entries, other BVH layouts, material bevel,
-dispersion, caustics, sampling pattern, bevel sample count, alpha-blend strategy
-or a texture-binding fallback select another variant, compiled in the
-background; returning to a prepared combination reuses it. Geometry preparation,
-texture uploads and BVH construction still take their usual time.
+Background compilation can take tens of seconds on a cold device. A compiler
+job already running can compete with new work. Edits reuse prepared shaders
+while cached. An early edit or a new combination of features can still trigger
+compilation. Geometry preparation, texture uploads and BVH construction still
+take their usual time.
 
-Prefetch uses background compilation and can compete with the scene's own
-shaders. A cold start can take seconds to tens of seconds; browser and driver
-caches make later visits much faster. Graph structures the editing variant cannot
-represent compile as usual.
+To show the first image after the committed scene is ready, call
+`await render.converge({samples: 1})`. This does not wait for future edits.
 
 ## Geometry
 

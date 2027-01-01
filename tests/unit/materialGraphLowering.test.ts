@@ -4,6 +4,7 @@ import OpenPBRMaterial from '../../src/scene/OpenPBRMaterial.js';
 import Texture from '../../src/scene/Texture.js';
 import {SlotTextures,materialSlotPlan,slotTextureSource,slotTextureSources} from '../../src/renderer/materialGraph/slotTextures.js';
 import {MaterialGraphState} from '../../src/renderer/materialGraph/state.js';
+import {loadMaterialGraphRuntime} from '../../src/renderer/materialGraph/lazy';
 import {MaterialChangeTracker} from '../../src/renderer/materialChanges.js';
 import {planIndependentTextures} from '../../src/renderer/WGPUBindlessTextures.js';
 import {materialLayoutFields} from '../../src/renderer/materialLayoutSchema.js';
@@ -57,6 +58,19 @@ describe('library graph slot lowering',()=>{
         graph.setInput('gain','in2',{type:'float',value:.5});
         state.request([material]);
         expect(state.diagnosticsState).toMatchObject({status:'compiling',topologyCount:1});
+    });
+    it('rebuilds the texture table in both directions when a graph becomes a smooth caster', async () => {
+        await loadMaterialGraphRuntime();
+        const {material,graph}=fixture(), tracker=new MaterialChangeTracker();
+        material.baseMetalness=1;
+        tracker.capture([material]);
+        for(const weight of [.05,.5]) {
+            graph.setInput('gain','in2',{type:'float',value:weight});
+            expect(tracker.classify([material]).level).toBe('textures');
+            tracker.capture([material]);
+        }
+        graph.setInput('gain','in2',{type:'float',value:.4});
+        expect(tracker.classify([material]).level).toBe('params');
     });
     it('updates lowerable gain edits without scheduling graph compilation or texture rebuilds',()=>{
         const {material,graph}=fixture(),state=new MaterialGraphState(),tracker=new MaterialChangeTracker();
