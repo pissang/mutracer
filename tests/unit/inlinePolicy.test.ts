@@ -1,5 +1,6 @@
 import {describe, expect, it} from 'vitest';
-import {canInlineGraphPlan, shouldInlineMaterialGraphs} from '../../src/renderer/materialGraph/inlinePolicy';
+import {shouldInlineMaterialGraphs} from '../../src/renderer/materialGraph/inlineGraph';
+import {canInlineGraphPlan} from '../../src/renderer/materialGraph/inlinePolicy';
 import {emptyGraphIR, graphCategories} from '../../src/renderer/materialGraph/ir';
 import {MaterialGraphState} from '../../src/renderer/materialGraph/state';
 import MaterialGraph from '../../src/scene/MaterialGraph';

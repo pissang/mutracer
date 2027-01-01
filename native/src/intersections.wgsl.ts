@@ -204,6 +204,9 @@ fn mtComplete(ray: Ray, si: ptr<function, SurfaceInteraction>, hit: MtHit, resol
   let w2l = mtWorldToLocal(hit.instance);
   let o = (w2l * vec4f(ray.o, 1.0)).xyz;
   let d = (w2l * vec4f(ray.d, 0.0)).xyz;
+  mtCompleteAt(si, hit, o + hit.t * d, resolvedMaterial);
+}
+fn mtCompleteAt(si: ptr<function, SurfaceInteraction>, hit: MtHit, localPos: vec3f, resolvedMaterial: i32) {
   let index = mtIndices(hit.instance, hit.record);
   (*si).triangleIndex = hit.record;
   (*si).rayT = hit.t;
@@ -211,7 +214,7 @@ fn mtComplete(ray: Ray, si: ptr<function, SurfaceInteraction>, hit: MtHit, resol
   let tri = mtTriangle(index);
   let normal = ${flat ? 'mtTriangleNormal(tri)' : 'hit.normal'};
   completeSurfaceInteraction(si, tri, hit.barycentric, index, hit.micro,
-    hit.instance, normal, o + hit.t * d, resolvedMaterial);
+    hit.instance, normal, localPos, resolvedMaterial);
 }
 fn intersectScene(ray: Ray, si: ptr<function, SurfaceInteraction>, bounces: i32, doubleSided: bool, isRefractionRay: bool, resolveCoincident: bool) {
 ${features.materialHooks?.compactHit && flat ? `  var hit: MtHit;
@@ -219,8 +222,9 @@ ${features.materialHooks?.compactHit && flat ? `  var hit: MtHit;
   if (graphReady) {
     let h = &${graphSlot('graphLast-1u')};
     hit.kind = 1u; hit.t = (*h).distance; hit.instance = (*h).instance; hit.record = (*h).triangle;
-    hit.barycentric = vec3f((*h).bx, (*h).by, 1.0 - (*h).bx - (*h).by); hit.micro = false;
-    resolvedMat = (*h).material;
+    hit.barycentric = vec3f((*h).bx, (*h).by, (*h).bz); hit.micro = false;
+    mtCompleteAt(si, hit, (*h).position, (*h).material);
+    return;
   } else {
     hit = mtClosest(ray, RAY_MAX_DISTANCE, -1, (*si).triangleIndex, (*si).instanceIndex, doubleSided, isRefractionRay, resolveCoincident);
 ${pathDiagnostic ? `    mtPathRecord(ray, (*si).albedoSampled, hit.kind != 0u, hit.instance, hit.record, hit.t, hit.barycentric, bounces, doubleSided, isRefractionRay, (*si).triangleIndex);` : ''}
@@ -229,13 +233,12 @@ ${pathDiagnostic ? `    mtPathRecord(ray, (*si).albedoSampled, hit.kind != 0u, h
       let matIdx = triangleMaterial(fallback, hit.record);
       if (materialsBuffer[matIdx]._padding1 != 0.0) {
         let w2l = mtWorldToLocal(hit.instance);
-        let l2w = mat4x4f(instancesBuffer[hit.instance * 10 + 5], instancesBuffer[hit.instance * 10 + 6],
-          instancesBuffer[hit.instance * 10 + 7], instancesBuffer[hit.instance * 10 + 8]);
         let localPos = (w2l * vec4f(ray.o, 1.0)).xyz + hit.t * (w2l * vec4f(ray.d, 0.0)).xyz;
         (*si).hit = true; (*si).triangleIndex = hit.record; (*si).rayT = hit.t;
         (*si).sourceOrder = hit.instance; (*si).instanceIndex = hit.instance;
         (*si).materialIndex = matIdx; (*si).barycentrics = hit.barycentric.xy;
-        (*si).position = (l2w * vec4f(localPos, 1.0)).xyz;
+        // Preserve the ray query's third weight and the unprojected local hit.
+        (*si).barycentricZ = hit.barycentric.z; (*si).position = localPos;
         return;
       }
       resolvedMat = matIdx;

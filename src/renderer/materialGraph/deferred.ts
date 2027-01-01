@@ -180,7 +180,7 @@ ${layout.compactHit ? `  ${layout.medium ? `(*tail).mediumType = (*si).mediumTyp
   (*h).material = material;
   (*h).position = (*si).position;
   (*h).bx = (*si).barycentrics.x; (*h).by = (*si).barycentrics.y;
-  (*h).bz = ${layout.compactVertex?.hwrtIndexed ? '1.0 - (*si).barycentrics.x - (*si).barycentrics.y' : '(*si).barycentricZ'};
+  (*h).bz = (*si).barycentricZ;
   (*h).distance = (*si).rayT; (*h).source = (*si).sourceOrder;` : `  ${layout.shading ? 'if (USE_NORMAL_MAPS) { (*h).shading = (*si).normal; }' : ''}${coat ? `
   ${layout.coatNormal ? 'if (USE_COAT_NORMAL_MAPS) { (*h).extra = (*si).coatNormal; }' : ''}` : ''}
   // Reject a hit if a compact frame or medium cannot be reconstructed exactly.
@@ -267,7 +267,7 @@ export function deferredModule(helpers: string, functions: string, structures: G
     const compact = !!layout.compactHit;
     const allNeeds = compact ? graphGeometryNeeds(structures, frames) : undefined;
     const compactDecls = compact && allNeeds ? compactGraphPassDecls(allNeeds, layout.compactVertex ?? {compactVertices: true}, frames) : '';
-    const position = compact && !layout.compactVertex?.hwrtIndexed
+    const position = compact
         ? '(mx_l2w(instance) * vec4f((*h).position, 1.0)).xyz' : '(*h).position';
     const tangents = compact ? 'mx_gt,mx_gb' : frames ? 'normalize((*h).geomT),normalize((*h).geomB)' : 'vec3f(1,0,0),vec3f(0,1,0)';
     return /* wgsl */ `

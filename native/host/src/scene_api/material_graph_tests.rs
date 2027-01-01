@@ -316,7 +316,36 @@ fn software_and_hwrt_material_graph_sources_validate_through_aot() {
     use crate::layout::continuation::MATERIAL;
 
     let (mut scene, material) = scene();
-    for graph in [graph(), coverage_graph()] {
+    // Keep the UV dependency live beyond the small-graph limit.
+    let mut large = coverage_graph();
+    for i in 3..17 {
+        large.nodes.push(GraphNode {
+            category: category::MULTIPLY,
+            implementation: 1,
+            port_type: port_type::FLOAT,
+            first_input: large.inputs.len() as u32,
+            input_count: 2,
+        });
+        large.inputs.extend([
+            GraphInput {
+                port: port::IN1,
+                port_type: port_type::FLOAT,
+                source_kind: source::NODE,
+                source: large.terminals[1].node,
+                output: output::OUT,
+            },
+            GraphInput {
+                port: port::IN2,
+                port_type: port_type::FLOAT,
+                source_kind: source::PARAMETER,
+                source: 3,
+                output: output::OUT,
+            },
+        ]);
+        large.terminals[1].node = i;
+        large.author_ids.push(format!("scale{i}"));
+    }
+    for (graph, deferred) in [(graph(), false), (coverage_graph(), false), (large, true)] {
         scene.material_mut(material).unwrap().graph = Some(graph);
         let descriptor = scene.descriptor().unwrap();
         for hardware in [false, true] {
@@ -332,7 +361,10 @@ fn software_and_hwrt_material_graph_sources_validate_through_aot() {
             );
             validate_entry(std::str::from_utf8(&assets[&scene.shader]).unwrap(), "main");
 
-            // The target supplies the compiled surface evaluator separately.
+            assert_eq!(
+                scene.native_layout.as_ref().unwrap().deferred_materials,
+                deferred
+            );
             let window = crate::api::RenderRegion {
                 x: 265,
                 y: 197,
@@ -357,6 +389,14 @@ fn software_and_hwrt_material_graph_sources_validate_through_aot() {
                         MATERIAL,
                     )
                     .unwrap();
+                if !deferred {
+                    assert_eq!(
+                        (packet.volume, packet.graph_stride, packet.graph_waves),
+                        (0, 0, 0)
+                    );
+                    validate_entry(packet.shader.as_deref().unwrap(), "main");
+                    continue;
+                }
                 assert_eq!(packet.volume, MATERIAL);
                 assert!(packet.graph_stride < crate::layout::continuation::GRAPH_STRIDE);
                 let (trace, graph) = packet.shader.as_deref().unwrap().split_once('\0').unwrap();

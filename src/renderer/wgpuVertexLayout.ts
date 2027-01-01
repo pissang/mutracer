@@ -6,7 +6,12 @@ export const WGPU_RUNTIME_VERTEX_CONSTANTS = [...offsets, ...flags, 'USE_UV', 'U
 
 export function packWgpuVertexLayout(constants: Record<string, boolean | number>, output: Int32Array) {
   offsets.forEach((name, i) => {output[i] = Number(constants[name] ?? 0);});
-  output[7] = flags.reduce((bits, name, i) => bits | (constants[name] ? 1 << i : 0), 0);
+  let bits = 0, bit = 1;
+  for (const name of flags) {
+    if (constants[name]) bits |= bit;
+    bit <<= 1;
+  }
+  output[7] = bits;
 }
 
 export function runtimeVertexFlag(name: typeof flags[number]) {
@@ -16,7 +21,7 @@ export function runtimeVertexFlag(name: typeof flags[number]) {
 export function runtimeVertexLayoutSource(source: string) {
   const expressions: Record<string, string> = {};
   offsets.forEach((name, i) => {expressions[name] = /* wgsl */ `rtUniform.${i < 4 ? 'vertexLayout0' : 'vertexLayout1'}.${'xyzw'[i % 4]}`;});
-  flags.forEach(name => {expressions[name] = runtimeVertexFlag(name);});
+  for (const name of flags) {expressions[name] = runtimeVertexFlag(name);}
   expressions.USE_UV = expressions.HAS_VERTEX_UV;
   expressions.USE_TANGENT = expressions.HAS_VERTEX_TANGENT;
   return source.replace(new RegExp(`\\b(?:${WGPU_RUNTIME_VERTEX_CONSTANTS.join('|')})\\b`, 'g'), name => expressions[name]);

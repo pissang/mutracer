@@ -217,10 +217,10 @@ export function sceneTargetParameters(bytes: Uint8Array, token: number): Uint8Ar
     const frameInputs = !!(configuration.variants & 16), viewport = !!(configuration.variants & VIEWPORT.CAPTURE_VARIANT);
     const radianceOutputs = u[6] === 1;
     const centerMaterialAov = u[7] === 1;
-    const split = !!(configuration.variants & CONTINUATION.MATERIAL) && (!frameInputs || viewport) &&
+    const split = state.shader.graphs?.deferred && !!(configuration.variants & CONTINUATION.MATERIAL) && (!frameInputs || viewport) &&
       !configuration.causticFlags && !radianceOutputs && !centerMaterialAov ?
       materialQueueOptions(constants, configuration.sampling.code, hasAlpha, {independent: state.shader.features.independentTextures, opaque: state.shader.graphs?.opaque, viewport, lightTree: !!state.shader.features.lightTree, compactHit: !state.shader.features.hasDisplacement && !!state.shader.features.compactVertices, hwrtIndexed: shaderId === RESOURCE.HWRT_SHADER}) : undefined;
-    let frameFeatures = nativeGraphFeatures({...state.shader.features, hasAlpha,
+    let frameFeatures = nativeGraphFeatures({...state.shader.features, hasAlpha, viewportCapture: viewport && !constants.HAS_VOLUMES,
       shareSpectralPrefix: Boolean(constants.SPECTRAL) && !!(qualityFlags & 2)}, state.shader.graphs, split);
     if (raster) frameFeatures.rasterWindow = true;
     if (radianceOutputs) frameFeatures.radianceOutputs = true;
@@ -245,11 +245,11 @@ export function sceneTargetParameters(bytes: Uint8Array, token: number): Uint8Ar
     }
     const volume = volumeTarget(configuration.variants, targetConstants, frameFeatures,
       configuration.bounces, state.shader.singleBox, shaderId === RESOURCE.HWRT_SHADER && (!frameInputs || viewport) && !configuration.causticFlags && !raster && !radianceOutputs && !centerMaterialAov);
-    // Keep the scene shader available for transmission edits. Both ordinary
+    // A viewport target needs its own capture shader even without material specialization.
     const targetCapabilities = state.shader.graphs?.targetCapabilities;
     if (targetCapabilities !== undefined) targetConstants.MATERIAL_CAPABILITIES = targetCapabilities;
     if (viewport && split) targetConstants.MATERIAL_CAPABILITIES = Number(targetConstants.MATERIAL_CAPABILITIES) | QUEUED_VIEWPORT_GUIDES;
-    const variant=targetCapabilities!==undefined||!!volume||!!raster||radianceOutputs||centerMaterialAov||!!caustics||frameFeatures.shareSpectralPrefix!==state.shader.features.shareSpectralPrefix||constants.SAMPLING_PATTERN!==configuration.sampling.code||constants.BEVEL_SAMPLES!==configuration.bevelSamples||hasAlpha!==state.shader.features.hasAlpha;
+    const variant=frameFeatures.viewportCapture||targetCapabilities!==undefined||!!volume||!!raster||radianceOutputs||centerMaterialAov||!!caustics||frameFeatures.shareSpectralPrefix!==state.shader.features.shareSpectralPrefix||constants.SAMPLING_PATTERN!==configuration.sampling.code||constants.BEVEL_SAMPLES!==configuration.bevelSamples||hasAlpha!==state.shader.features.hasAlpha;
     const frameShader=()=>nativeShaderVariant(shaderId===RESOURCE.HWRT_SHADER?RESOURCE.HWRT_FRAME_SHADER:RESOURCE.SOFTWARE_FRAME_SHADER,targetConstants,nativeFrameFeatures(frameFeatures,shaderId===RESOURCE.HWRT_SHADER),configuration.variants,()=>
       (shaderId===RESOURCE.HWRT_SHADER?'enable wgpu_ray_query;\n':'')+wgpuShaderSource(targetConstants,nativeFrameFeatures(frameFeatures,shaderId===RESOURCE.HWRT_SHADER),true,
         shaderId===RESOURCE.HWRT_SHADER ? transparentShadows => nativeIntersections({...frameFeatures, transparentShadows},state.shader.isEmpty,false,false,true,state.shader.opaqueClosest) : undefined,false,nativeFrameInputHooks()),state.shader.graphs?.key??'');
@@ -647,7 +647,7 @@ function composeScene(input: DecodedScene, prepared: PreparedScene, tlas: Flatte
     // part of nativeShaderVariant's key and the host caches the resulting WGSL.
     channelIndependentRis: Boolean(constants.SPECTRAL),
     shareSpectralPrefix: Boolean(constants.SPECTRAL) && !!(qualityFlags & 2),
-    hasAlpha: false, hasSceneAlpha: Boolean(constants.HAS_ALPHA),
+    viewportCapture: false, hasAlpha: false, hasSceneAlpha: Boolean(constants.HAS_ALPHA),
     hasAnisotropyDirections: Boolean(constants.USE_ANISOTROPY_DIRECTIONS),
     hasCoatNormals: Boolean(constants.USE_COAT_NORMAL_FRAMES), blasLayoutMask: 1};
   const mapInfo = packMapInfo(table, Number(constants.NUM_MAPS));
@@ -657,10 +657,10 @@ function composeScene(input: DecodedScene, prepared: PreparedScene, tlas: Flatte
   const rt = sceneTraceUniform(input.volumes, constants);
   // Deformation can activate degenerate emitters. Keep them available even
   // when specializing analytic lights for expensive queued material shaders.
-  const deferredMaterials = graphPlan.structures.length > 0;
+  const hasGraphs = graphPlan.structures.length > 0;
   rt.views.sceneFeatureFlags[0] = materialDispatchState(constants).flags;
   constants.MATERIAL_CAPABILITIES = ALL_MATERIAL_SHADER_CAPABILITIES;
-  constants.LIGHT_CAPABILITIES = deferredMaterials ? lightShaderCapabilities(lights.map(l => l.type), emissive.length) | LIGHT_SHADER_CAPABILITIES.emissive : ALL_LIGHT_SHADER_CAPABILITIES;
+  constants.LIGHT_CAPABILITIES = hasGraphs ? lightShaderCapabilities(lights.map(l => l.type), emissive.length) | LIGHT_SHADER_CAPABILITIES.emissive : ALL_LIGHT_SHADER_CAPABILITIES;
   updateSceneShaderCapabilities(constants);
   constants.SCENE_CAPABILITIES = retainedShaderCapabilities(constants).SCENE_CAPABILITIES;
   const hitTree = new LightHitTree(configuration.lightSampling);
@@ -720,7 +720,7 @@ function composeScene(input: DecodedScene, prepared: PreparedScene, tlas: Flatte
     instanceCount: meshInstancesLength(prepared.instances), instanceCapacity,
     bvhCapacityBytes, tlasCapacityBytes, attributeCapacityBytes: attributeCapacityWords * WORD_BYTES,
     specializedTarget: graphPlan.targetCapabilities !== undefined || undefined,
-    materialGraphs: graphPlan.diagnostics.length ? graphPlan.diagnostics : undefined, deferredMaterials: deferredMaterials || undefined
+    materialGraphs: graphPlan.diagnostics.length ? graphPlan.diagnostics : undefined, deferredMaterials: graphPlan.deferred || undefined
   };
   add(RESOURCE.METADATA, KIND.METADATA, nativeLayoutBytes(nativeLayout, nativeLayout.blasOffset, nativeLayout.isEmpty), 0, 0, 0, 0);
   features.materialHooks = materialGraphShaderIR(graphPlan.specialized, features.hasAnisotropyDirections || features.hasCoatNormals, graphPlan.interpreter, true, true, features.world);

@@ -313,7 +313,7 @@ fn viewport_and_beauty_share_surface_and_volume_queues() {
                 assert_eq!(actual.trace, plain.trace);
                 assert_eq!(actual.camera, plain.camera);
                 if hardware && if volume { bounces == 6 } else { bounces >= 6 } {
-                    assert!(actual.shader == beauty.shader);
+                    assert_eq!(actual.shader == beauty.shader, volume);
                     assert_eq!(actual.volume, mode);
                     let module =
                         wgpu::naga::front::wgsl::parse_str(actual.shader.as_ref().unwrap())

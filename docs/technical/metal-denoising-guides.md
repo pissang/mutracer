@@ -136,6 +136,11 @@ pipeline signature and shader module key. Deferred graphs also need
 switch can compile a second lean pipeline. Later switches reuse cached
 variants. Volume scenes keep their existing guide path.
 
+Native software and hardware tracing also key the shader by viewport
+capture. The viewport frame producer can reuse the capture variant across
+frames. Switching back to an ordinary render reuses its cached pipeline.
+Independent frame inputs retain their own output bindings.
+
 On compatible glass paths, `pairedGuide` handles the extra walk for the
 complementary lobe. For opaque reflections the sampled walk already
 provides any receiver hit. Keeping that capture in `main` lets it reuse the resolved

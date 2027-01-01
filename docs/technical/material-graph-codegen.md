@@ -75,7 +75,7 @@ The program set stays fixed while its parameters remain editable.
 | One eligible small structure | Emit its evaluator in `main`. | Avoid storing and reloading path state at each graph hit. |
 | Larger graphs or multiple structures | On compatible layouts, suspend at a hit, evaluate the surface in `graphPass` and resume tracing. Some batches also group hits by program. | Extra storage and dispatches keep complex material code out of the trace kernel. |
 
-[The inline policy](../../src/renderer/materialGraph/inlinePolicy.ts) counts
+[The shared inline policy](../../src/renderer/materialGraph/inlineGraph.ts) counts
 reachable nodes in the lowered graph. It accepts one structure with 1–16
 nodes. It excludes `fractal3d` and both 2D and 3D Worley and cell noise. A fixed
 program must supply `queuedSurface`. A fully specialized single structure
@@ -90,8 +90,21 @@ to a numeric input can update the records without generating new code.
 Queue eligibility also depends on the transport, sampling pattern, resource
 layout and device limits. For example, spectral paths and deterministic
 source-over blending bypass the surface queue. A plan that cannot use the
-queue retains its direct or interpreted evaluation path. Native chooses its
-own execution path.
+queue retains its direct or interpreted evaluation path.
+
+### Native trace variants
+
+Native software and hardware tracing use the same small-graph rule. Scene
+preparation counts distinct structures, so many materials with different
+parameters can share one inline evaluator. An inline scene requests no
+material queue or graph scratch buffer. Other continuation queues, such as
+the one for long surface paths, have independent eligibility rules.
+
+The native host selects [viewport capture](./metal-denoising-guides.md#webgpu-trace-and-guide-dispatch)
+per target. Ordinary and spatial renders can reuse a pipeline. The first
+temporal preview of a surface scene can compile a second pipeline. Numeric
+edits retain the graph key. Changing the structure set can compile a new
+native trace shader. The editing prefetch behavior below applies to WebGPU.
 
 ### Structural edits and undo
 
@@ -159,13 +172,12 @@ a new `graphPass` even when the trace is cached.
 
 ## Interpreter tier
 
-WebGPU and native share `planGraphTiers`, the WGSL interpreter and the program
-record layout. Specialized source grows with the number of structures.
-The interpreter depends on the terminals and opcode families in use.
-Native chooses one plan at scene preparation using the default cost model
-and equal weight per material. Browser installations can also use measured
-device performance and surface usage. Native keeps the full set of structures
-and their tier assignments in the variant key.
+WebGPU and native share the WGSL interpreter and program record layout.
+Specialized source grows with the number of structures. Interpreter size
+depends on the terminals and opcode families in use. The browser can use
+measured device performance and surface usage to choose tiers. Native
+builds a fixed plan in structural key order and specializes graphs that
+exceed the bytecode limits.
 
 `buildGraphProgram` lowers validated IR into three dependency-pruned programs
 for surface, coverage and emission. Coverage includes both `opacity` and

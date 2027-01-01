@@ -151,7 +151,7 @@ ${needs.uv ? /* wgsl */ `  var mx_uv0 = vec2f(0.0); var mx_uv1v = vec2f(0.0); va
     }
   }
   if (mx_uvProj > 0) {
-    let mx_localPos = ${vertex?.hwrtIndexed ? '(mx_w2l_m * vec4f((*h).position, 1.0)).xyz' : '(*h).position'};
+    let mx_localPos = (*h).position;
     mx_uv = projectUV(mx_uvProj, mx_localPos, mx_localN);
     mx_uv1 = mx_uv;
   }
