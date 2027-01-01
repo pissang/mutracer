@@ -1,11 +1,121 @@
-import {Camera, DirectionalLight, Engine, GeometryAttribute, MaterialGraph, Mesh, OpenPBRMaterial, Render, createPlaneGeometry} from '../../src/main.js';
+import {Camera, DirectionalLight, Engine, GeometryAttribute, MaterialGraph, Mesh, OpenPBRMaterial, Render, Texture, createPlaneGeometry} from '../../src/main.js';
 
 export async function run() {
   const region = await checkPipelines(checkRegion);
   const replay = await checkPipelines(checkReplay);
   const layers = await checkPipelines(checkLayers);
   const tangents = await checkTangents();
-  return {region, replay, layers, tangents};
+  const coatNormal = await checkPipelines(checkCoatNormal);
+  const normalEdit = await checkNormalEdit();
+  const targetSwitch = await checkPipelines(checkTargetSwitch);
+  return {region, replay, layers, tangents, coatNormal, normalEdit, targetSwitch};
+}
+
+function planeScene(material: OpenPBRMaterial) {
+  const engine = new Engine({backend: 'webgpu', canvas: document.createElement('canvas')});
+  const camera = new Camera({projection: 'orthographic', left: -.45, right: .45, bottom: -.45, top: .45});
+  camera.position = [0, 0, 3];
+  engine.camera = camera;
+  engine.scene = {
+    meshes: [new Mesh(createPlaneGeometry(1, 1, 'vertical'), material)],
+    lights: [new DirectionalLight({intensity: 2})]
+  };
+  return engine;
+}
+
+const planeOptions = {width: 16, height: 16, bounces: 4, samplingPattern: 'sobol'} as const;
+
+async function capturePlane(engine: Engine, render: Render, samples = 1) {
+  engine.update();
+  render.restart();
+  await render.converge({samples, timeoutMs: 15000});
+  const {data} = await render.readPixels('hdr');
+  if (!data.every(Number.isFinite)) throw Error('Nonfinite plane HDR');
+  return data.slice();
+}
+
+async function checkCoatNormal() {
+  const graph = new MaterialGraph({
+    nodes: [
+      {id: 'weight', category: 'constant', type: 'float', inputs: {value: {value: 1}}},
+      {id: 'tilt', category: 'constant', type: 'vector3', inputs: {value: {value: [.6, 0, .8]}}}
+    ],
+    terminal: {coatWeight: {node: 'weight'}, coatNormal: {node: 'tilt'}}
+  });
+  const material = new OpenPBRMaterial({graph, coatWeight: 0, coatRoughness: .2, specularRoughness: .6});
+  const engine = planeScene(material);
+  const render = new Render(engine, planeOptions);
+  try {
+    await engine.init();
+    const first = await capturePlane(engine, render, 4);
+    material.coatWeight = 1;
+    const second = await capturePlane(engine, render, 4);
+    if (!first.every((v, i) => v === second[i])) throw Error('Graph coat normal depends on overridden coat weight');
+    return {pixels: first.length / 4};
+  } finally {
+    render.dispose();
+    engine.dispose();
+  }
+}
+
+async function checkNormalEdit() {
+  const graph = new MaterialGraph({
+    nodes: [{id: 'rough', category: 'constant', type: 'float', inputs: {value: {value: .55}}}],
+    terminal: {specularRoughness: {node: 'rough'}}
+  });
+  const normalMap = new Texture({width: 1, height: 1, data: new Uint8Array([230, 128, 205, 255])});
+  const material = new OpenPBRMaterial({graph, normalMap});
+  const engine = planeScene(material);
+  const render = new Render(engine, planeOptions);
+  try {
+    await engine.init();
+    const first = await capturePlane(engine, render);
+    // Compile a new variant while the previously used map is inactive.
+    material.normalMap = undefined;
+    material.fuzzWeight = .3;
+    const flat = await capturePlane(engine, render);
+    material.normalMap = normalMap;
+    const tilted = await capturePlane(engine, render);
+    if (!flat.some((v, i) => Math.abs(v - tilted[i]) > .1)) throw Error('Restored normal map had no effect');
+    material.fuzzWeight = 0;
+    const restored = await capturePlane(engine, render);
+    if (!first.every((v, i) => v === restored[i])) throw Error('Normal edit changed the original image');
+    return {pixels: first.length / 4};
+  } finally {
+    render.dispose();
+    engine.dispose();
+  }
+}
+
+async function checkTargetSwitch() {
+  const graph = new MaterialGraph({
+    nodes: [{id: 'noise', category: 'noise3d', type: 'float'}],
+    terminal: {specularRoughness: {node: 'noise'}}
+  });
+  const engine = planeScene(new OpenPBRMaterial({graph}));
+  const full = new Render(engine, {...planeOptions, width: 512, height: 128});
+  const small = new Render(engine, planeOptions);
+  const begin = GPUCommandEncoder.prototype.beginComputePass;
+  let passes = 0;
+  GPUCommandEncoder.prototype.beginComputePass = function (descriptor) {
+    if (descriptor?.label === 'Path trace') passes++;
+    return begin.call(this, descriptor);
+  };
+  try {
+    await engine.init();
+    const first = await capturePlane(engine, full);
+    await capturePlane(engine, small);
+    passes = 0;
+    const restored = await capturePlane(engine, full);
+    if (passes !== 1) throw Error(`Returning to full size took ${passes} trace passes`);
+    if (!first.every((v, i) => v === restored[i])) throw Error('Target switch changed the original image');
+    return {pixels: first.length / 4};
+  } finally {
+    GPUCommandEncoder.prototype.beginComputePass = begin;
+    small.dispose();
+    full.dispose();
+    engine.dispose();
+  }
 }
 
 // A +Z plane's fallback tangent points along +X. Off-axis illumination

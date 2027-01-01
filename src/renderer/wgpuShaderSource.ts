@@ -3,7 +3,7 @@ import {samplingPatternCode} from './sampling.js';
 import type {DenoisingGuideFeatures} from './denoisingGuidePolicy.js';
 import {researchTransport} from './researchTransport.js';
 import rayTraceCompute, {type RayTraceInputHooks} from './wgsl/rayTrace.compute.js';
-import { WGPU_SCENE_FEATURE_BITS } from './WGPUSceneFeatures.js';
+import { WGPU_SCENE_FEATURE_BITS, wgpuSceneFeatureFlags } from './WGPUSceneFeatures.js';
 import { MATERIAL_TEXTURE_DEFINES } from './materialTextureSlots.js';
 
 import type {MaterialQueueOptions, MaterialShaderHooks} from './wgsl/materialShaderHooks.js';
@@ -103,8 +103,11 @@ export function materialQueueOptions(constants: Record<string, boolean | number>
   const count = Number(constants.NUM_MAPS);
   const maps = count > 0 ? {count, udim: !!constants.USE_UDIM_MAPS, independent} : undefined;
   const paired = !opaque && !!(Number(constants.MATERIAL_CAPABILITIES) & MATERIAL_SHADER_CAPABILITIES.transmission);
+  // A cached pipeline can reactivate any map covered by its capabilities.
+  const scene = Number(constants.SCENE_CAPABILITIES ?? wgpuSceneFeatureFlags(constants));
   return {volume, coatFrames: !!constants.USE_COAT_NORMAL_FRAMES, maps, medium: !!constants.HAS_MEDIUM,
-    shading: !!constants.USE_NORMAL_MAPS, coatNormal: !!constants.USE_COAT_NORMAL_MAPS,
+    shading: !!(scene & WGPU_SCENE_FEATURE_BITS.USE_NORMAL_MAPS),
+    coatNormal: !!(scene & WGPU_SCENE_FEATURE_BITS.USE_COAT_NORMAL_MAPS),
     // Editing kernels can switch vertex layouts without a new main.
     tangent: runtimeVertexLayout || !!constants.USE_TANGENT,
     vertexColor: runtimeVertexLayout || !!constants.USE_VERTEX_COLOR,

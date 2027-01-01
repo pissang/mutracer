@@ -11,6 +11,7 @@ import {graphRecordBytes} from '../../src/renderer/continuationLayout';
 import {samplingPatternCode} from '../../src/renderer/sampling';
 import {requestMaterialPipelines} from '../../src/renderer/traceCompilation';
 import {WGPUShaderCache} from '../../src/renderer/WGPUShaderCache';
+import {retainedShaderCapabilities} from '../../src/renderer/shaderCapabilities';
 import {materialQueueOptions} from '../../src/renderer/wgpuShaderSource';
 
 function fixture() {
@@ -55,6 +56,19 @@ describe('shared material queue', () => {
     await requestMaterialPipelines(cache, {} as GPUPipelineLayout, trace, 'a');
     expect(created.slice(4)).toEqual(['countHits', 'orderHits', 'graphPass']);
   });
+});
+
+it.each([
+  ['USE_NORMAL_MAPS', 'shading'],
+  ['USE_COAT_NORMAL_MAPS', 'coatNormal']
+])('reserves %s across edits while the map is inactive', (flag, field) => {
+  const sobol = samplingPatternCode('sobol');
+  const active = retainedShaderCapabilities({[flag]: true});
+  const retained = retainedShaderCapabilities({HAS_FUZZ: true}, active);
+  const queue = materialQueueOptions({...retained, [flag]: false}, sobol, false);
+  expect(queue).toMatchObject({[field]: true});
+  expect(queue).toEqual(materialQueueOptions({...retained, [flag]: true}, sobol, false));
+  expect(graphRecordBytes(false, [], queue)).toBe(graphRecordBytes(false, [], materialQueueOptions({}, sobol, false)) + 16);
 });
 
 it('reserves both dynamic vertex attributes across editing layout changes', () => {

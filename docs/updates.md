@@ -216,31 +216,27 @@ textures live in the material atlas.
 
 ### Material graph edits
 
-Changing an input value of a [material graph](./material-graphs.md)
-updates parameters without compiling, as long as the installed graph program or
-texture-slot plan can represent it. Texture references and pixel edits cost the
-same as texture edits above.
+Changing an input value of a [material graph](./material-graphs.md) avoids
+compilation when the current shader or [texture slots](./material-graphs.md#texture-slots)
+can represent the new value. Texture references and pixel edits cost the same
+as texture edits above.
 
-Changing categories, types, connections or terminals, or an edit that no longer
-fits a texture slot, compiles after a short debounce. Compilation can take
-hundreds of milliseconds or longer; materials with the same reachable structure
-share code. Interactive rendering, including `refineUntil()`, can show the
+Changing categories, types, connections or terminals, or losing texture-slot
+eligibility, can trigger compilation after a short debounce. Materials with
+the same reachable structure share code and keep their own parameters.
+Compilation can take hundreds of milliseconds or longer, especially with
+many distinct structures.
+
+Interactive rendering, including `refineUntil()`, can show the
 [graph fallback](./material-graphs.md#waiting-for-graphs) while compilation
 runs, then restarts accumulation when the new graph installs. With [editing
 prefetch](#editing-prefetch), compatible structures can render without that
-wait.
+wait. Use [`converge()`](./api.md#convergeoptions) for fixed-sample offline
+output and frames for temporal denoising.
 
-Use [`converge()`](./api.md#convergeoptions) for fixed-sample offline output
-and frames for temporal denoising.
-
-When a scene has more distinct structures than compile in about a second, the
-less used ones run on a shared WebGPU graph interpreter, which costs more per
-hit. Structures covering the most surface area get specialized code shortly
-after, without restarting accumulation.
-
-Graphs add work at each hit of their materials; opacity graphs also run on
-shadow rays. Each material keeps its own parameters even when it shares code.
-Shader caches grow as new structures are tried; disposing the engine releases them.
+Graphs add work at each hit of their materials. Opacity graphs also run on
+shadow rays. Shader caches grow as you try new structures. Disposing the
+engine releases them.
 
 ### Editing prefetch
 

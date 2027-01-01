@@ -46,6 +46,18 @@ describe('library graph slot lowering',()=>{
         expect(state.renderMaterials([material])[0]).toBe(material);
         expect(state.textures()).toContain(texture);
     });
+    it('excludes a compatible smooth mirror image from the compiled topology count',()=>{
+        const {material,graph}=fixture(),state=new MaterialGraphState();
+        state.interpreterAvailable=true;
+        material.baseMetalness=1;
+        graph.setInput('gain','in2',{type:'float',value:.05});
+        state.request([material]);
+        expect(state.diagnosticsState).toMatchObject({status:'idle',topologyCount:0});
+        expect(state.renderMaterials([material])[0].roughnessMap).toBeDefined();
+        graph.setInput('gain','in2',{type:'float',value:.5});
+        state.request([material]);
+        expect(state.diagnosticsState).toMatchObject({status:'compiling',topologyCount:1});
+    });
     it('updates lowerable gain edits without scheduling graph compilation or texture rebuilds',()=>{
         const {material,graph}=fixture(),state=new MaterialGraphState(),tracker=new MaterialChangeTracker();
         state.request([material]);tracker.capture([material]);const revision=state.revision;

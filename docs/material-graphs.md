@@ -76,31 +76,36 @@ materials. For offline rendering, see [`converge()`](./api.md#convergeoptions).
 
 Read `engine.getDiagnostics()?.materialGraphs` for `status` (`idle`, `compiling`,
 `ready`, `failed`), revisions, topology count, compilation timings and located
-diagnostics (`code`, `message`, `materialId`, `node`, `port`); see
-[fields](./api.md#materialgraph). A scene with only texture-slot graphs reports
-`idle` with topology count zero.
+diagnostics (`code`, `message`, `materialId`, `node`, `port`). See the
+[API reference](./api.md#materialgraph) for details. If every graph uses
+[texture slots](#texture-slots), the status is `idle` and `topologyCount` is zero.
 
 ## GPU memory
 
-Rendering material graphs can use up to 2 GiB of additional GPU memory per
+Rendering material graphs can use up to 2 GiB of additional GPU memory for the
 active render target, subject to device limits. The amount depends on the
 resolution and material features. Reduce the resolution to lower memory use.
 
 ## Texture slots
 
-MuTracer renders compatible image graphs through ordinary texture slots,
-without compiling a graph shader: base color, roughness, metalness, transmission
-weight, coat weight, specular weight and color, fuzz color and roughness, and
-tangent-space normal images, using fixed UV0/UV1 selection, wrapping, channel
-selection, UV scale/offset and gain. Results can differ slightly from graph
-evaluation in floating-point rounding. Reordering channels in DOM images reads
-the image pixels during preparation, which adds time and temporary CPU memory
-for large textures.
+On WebGPU, even a single image connected directly to a material input can
+require [graph compilation](./updates.md#material-graph-edits). Smooth specular
+materials such as mirrors and clear glass can use ordinary texture slots
+without compiling a graph shader. This requires specular roughness of at most
+0.1 and no diffuse, subsurface, fuzz or coat contribution.
 
-The graph path is kept for nonlinear color operations, nonzero output bias,
-scalar sRGB decoding, incompatible shading frames, alpha images that reorder
-channels, transmission-medium and glTF anisotropy contexts where slot evaluation
-would change behavior, and float or integer sources for coat, specular and fuzz.
+All outputs must fit ordinary texture slots. These can include base color,
+roughness, metalness, transmission weight, specular weight and color, fuzz
+color and roughness, and tangent-space normals. Compatible images can use
+fixed UV0 or UV1 coordinates, wrapping, channel selection, UV scale and offset,
+and gain.
+
+Nonlinear color operations, nonzero output bias, scalar sRGB decoding and
+channel reordering on images with transparency require graph evaluation.
+Specular and fuzz slots require 8-bit image data. Shading frames, transmission
+media and glTF anisotropy can also prevent slot use. Results can differ
+slightly due to rounding. Reordering channels in large DOM images takes
+extra preparation time and temporary CPU memory.
 
 ## Supported nodes
 

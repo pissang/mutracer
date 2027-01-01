@@ -55,12 +55,10 @@ export function materialGraphShaderIR(structures: GraphIR[], frames = true, inte
         ? `${base}.values[${graphTerminals.indexOf(field)}] = vec4f(${value}${width(terminalTypes[field]) === 1 ? '' : ',0.0'});` : `${base}.${field} = ${value};`;
     const v = (n: number) => `vec${n}f`;
     const mat = '(*ma)', p = (field: string) => `${mat}.${fields[field] ?? field}`;
-    const used = Object.keys(terminalTypes).filter(field => structures.some(g => hasTerminal(g, field)) || !!interpreter?.terminals.includes(field));
-    // Keep the common color/roughness record and decoder stable across edits.
-    if (useQueue) {
-        for (const field of commonResults) if (!used.includes(field)) used.push(field);
-        used.sort();
-    }
+    // Include shared queue slots in terminal order. Applying a normal reads
+    // the resolved coat weight, including any override from this graph.
+    const used = Object.keys(terminalTypes).filter(field =>
+        (useQueue && commonResults.includes(field)) || structures.some(g => hasTerminal(g, field)) || interpreter?.terminals.includes(field));
     const coatNormal = used.includes('coatNormal');
     const shadowOpacity = used.includes('shadowOpacity');
     if (shadowOpacity && !used.includes('opacity')) used.push('opacity');

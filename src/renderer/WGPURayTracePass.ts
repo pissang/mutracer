@@ -746,11 +746,7 @@ class WGPURayTracePass {
         this._rayTraceBindGroups &&
         !this._needsUpdateBindGroups
       ) {
-        if (this._needsPhotonTargetBindGroups || this._needsUpdateOutputBindGroup) {
-          this._needsPhotonTargetBindGroups = false;
-          this._needsUpdateOutputBindGroup = false;
-          this._updateBindGroups();
-        }
+        this._syncTraceResources();
         this._requestedVariant = this._activeVariant;
         this._maintainShaderPrefetch();
         return;
@@ -796,7 +792,7 @@ class WGPURayTracePass {
       if (variant.status === 'pending') {
         this._requestQueuedCompile(variant, this.graphs.compileRole(chosen.graphPlan));
         if (this._canTraceOldGraph) {
-          if(this._needsUpdateBindGroups) { this._updateBindGroups(); this._needsUpdateBindGroups = false; }
+          this._syncTraceResources();
           return;
         }
         return variant.settled;
@@ -933,9 +929,6 @@ class WGPURayTracePass {
       this._needsUpdateBindGroups = true;
     }
     this._canTraceOldGraph = false;
-    const mode = variant.material ?? variant.continuation;
-    if (mode) this._queues ??= new ContinuationResources();
-    this._queues?.use(this._device, WORKGROUP_SIZE, mode, this._width, this._height);
     if (this._activeVariant !== variant) {
       this._activeVariant = variant;
       this._rayTracePipeline = variant.pipeline;
@@ -959,13 +952,7 @@ class WGPURayTracePass {
       this._photonMap.emission.setDistribution(casters(), emission());
       this._photonMap.emission.use(variant.photonEmitter!);
     }
-    // TODO rebind when lights, materials, bvh changed.
-    if (this._needsUpdateBindGroups || this._needsPhotonTargetBindGroups || this._needsUpdateOutputBindGroup) {
-      this._needsUpdateBindGroups = false;
-      this._needsPhotonTargetBindGroups = false;
-      this._needsUpdateOutputBindGroup = false;
-      this._updateBindGroups();
-    }
+    this._syncTraceResources();
     this._retainedShaderCapabilities = variant.capabilities;
     this._retainedShaderStructure = variant.structureKey;
     this._shaderCapabilities.remember(variant.structureKey, variant.capabilities);
@@ -1408,6 +1395,16 @@ class WGPURayTracePass {
   /** Failure of the latest request. A failed variant does not affect other renders. */
   getPipelineError() {
     return ((this._lightTracing || this._photonMapping) ? this._causticError : undefined) ?? this._skyError ?? this._resourceError ?? (this._canTraceOldGraph ? undefined : this._requestedVariant?.error);
+  }
+
+  private _syncTraceResources() {
+    if (!this._needsUpdateBindGroups && !this._needsPhotonTargetBindGroups && !this._needsUpdateOutputBindGroup) return;
+    // The scratch queue is shared across targets, even when their pipeline is reused.
+    const mode = this._activeVariant?.material ?? this._activeVariant?.continuation;
+    if (mode) this._queues ??= new ContinuationResources();
+    this._queues?.use(this._device, WORKGROUP_SIZE, mode, this._width, this._height);
+    this._updateBindGroups();
+    this._needsUpdateBindGroups = this._needsPhotonTargetBindGroups = this._needsUpdateOutputBindGroup = false;
   }
 
   private _updateBindGroups() {
@@ -2951,6 +2948,8 @@ class WGPURayTracePass {
   setSize(width: number, height: number, targetAspect = width / height, raster?: RasterWindow) {
     this._raster = raster;
     this._targetAspect = raster ? raster.fullWidth / raster.fullHeight : targetAspect;
+    // Equal pixel counts can still need different numbers of padded workgroups.
+    if (this._activeVariant?.material && (width !== this._width || height !== this._height)) this._needsUpdateOutputBindGroup = true;
     this._width = width;
     this._height = height;
 
