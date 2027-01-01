@@ -2,6 +2,7 @@
 // (https://github.com/hoverinc/ray-tracing-renderer).
 // Copyright (c) 2019 HOVER, MIT license; see LICENSES/RayTracingRenderer-MIT.txt.
 import {directBlasLoop, directBlasChildren, nextInstance} from './binaryTraversal.wgsl.js';
+import {compactIntersectDeferWgsl, compactIntersectRestoreWgsl} from '../../materialGraph/compactHit.js';
 import {POINT_LIGHT_HIT_RADIUS} from '../../lightConstants.js';
 import {transparentShadowHit} from './transparentShadow.wgsl.js';
 import {hitOrderWGSL} from './hitOrder.wgsl.js';
@@ -209,7 +210,7 @@ function getBVHTraverseCode(
   skipTriangleCode = '',
   perInstanceBounds = false,
   compactVertices = false,
-  resolveCoincident = 'resolveCoincident', directBvh2 = false
+  resolveCoincident = 'resolveCoincident', directBvh2 = false, outerVars = false
 ) {
   const closest = anyHit !== true;
   const closestCandidate = /* wgsl */ `
@@ -290,16 +291,15 @@ var d = ray.d;
 var o = ray.o;
 let worldInvD = traversalInverse(ray.d);
 var isHitMicroTriangle = false;
-var isHit = false;
+${outerVars ? '' : `var isHit = false;
 var hitPosition: vec3f;
 var hitNormal: vec3f;
 var hitBarycentric: vec3f;
-var hitT = 0.0;
+`}var hitT = 0.0;
 ${closest ? /* wgsl */ `
 let queryLimit = tMax;
 var nearest = queryLimit;
-var hitInsIdx = -1;
-var tieLimit = queryLimit;
+${outerVars ? '' : 'var hitInsIdx = -1;\n'}var tieLimit = queryLimit;
 var tied = false;
 let initialHash = hashedCounter;
 var finalHash = initialHash;
@@ -690,7 +690,16 @@ export function createSceneIntersectionsWgsl({
   perInstanceBounds?: boolean; compactVertices?: boolean; hasDisplacement: boolean; hasAnisotropyDirections?: boolean; hasCoatNormals?: boolean;
   materialHooks?: MaterialShaderHooks; transparentShadows?: boolean; blasLayoutMask?: number; closestName?: string; shadowName?: string; bevelName?: string; closestHitHook?: string;
 }) {
-  const directBvh2 = blasLayoutMask === 1;
+  const directBvh2 = blasLayoutMask === 1, compact = !!(materialHooks.compactHit && !hasDisplacement);
+  const closestTraverse = getBVHTraverseCode(
+    `
+(*si).rayT = hitT; (*si).sourceOrder = sourceInstance;
+(*si).triangleIndex = triangleIndex;
+hitTri = tri;
+hitIndex = index;
+  `,
+    hasDisplacement, false, blasLayoutMask, hasAnisotropyDirections, '', perInstanceBounds, compactVertices, undefined, directBvh2, compact
+  );
   return /* wgsl */ `// Traverse BVH, find closest triangle intersection, and return surface information
 fn ${closestName}(ray: Ray, si: ptr<function, SurfaceInteraction>, bounces: i32, doubleSided: bool, isRefractionRay: bool, resolveCoincident: bool) {
 
@@ -709,18 +718,7 @@ fn ${closestName}(ray: Ray, si: ptr<function, SurfaceInteraction>, bounces: i32,
   var currentTriangleIndex: i32 = (*si).triangleIndex;
   let currentInstanceIndex = (*si).instanceIndex;
 
-  ${getBVHTraverseCode(
-    `
-(*si).rayT = hitT; (*si).sourceOrder = sourceInstance;
-(*si).triangleIndex = triangleIndex;
-hitTri = tri;
-hitIndex = index;
-  `,
-    hasDisplacement,
-    false,
-    blasLayoutMask,
-    hasAnisotropyDirections, '', perInstanceBounds, compactVertices, undefined, directBvh2
-  )}
+${compact ? `${compactIntersectRestoreWgsl()}\n  ${closestTraverse}\n${compactIntersectDeferWgsl(compactVertices)}\n${closestHitHook}  if (isHit) { completeSurfaceInteraction(si, hitTri, hitBarycentric, hitIndex, false, hitInsIdx, hitNormal, hitPosition, resolvedMat); }` : `  ${closestTraverse}
 
 ${closestHitHook}  if (isHit) {
     completeSurfaceInteraction(
@@ -734,7 +732,7 @@ ${closestHitHook}  if (isHit) {
       hitPosition,
       -1
     );
-  }
+  }`}
 }
 
 // Local intersection helper for shader bevel.

@@ -57,7 +57,7 @@ export function materialGraphShaderIR(structures: GraphIR[], frames = true, inte
     const mat = '(*ma)', p = (field: string) => `${mat}.${fields[field] ?? field}`;
     // Include shared queue slots in terminal order. Applying a normal reads
     // the resolved coat weight, including any override from this graph.
-    const slots = useQueue && programs && queue?.editable ? editableResults(structures, frames) : commonResults;
+    const slots = useQueue && programs && queue?.editable ? editableResults(structures, frames, !!queue?.compactHit) : commonResults;
     const used = Object.keys(terminalTypes).filter(field =>
         (useQueue && slots.includes(field)) || structures.some(g => hasTerminal(g, field)) || interpreter?.terminals.includes(field));
     const coatNormal = used.includes('coatNormal');
@@ -394,6 +394,7 @@ fn mx_nee_random(candidate:u32) -> vec3f {
         // and compact hits, where the extra live state costs more than it saves.
         if (layout.volume && frames && structures.length > 1) hooks.sharedVolumeQuery = true;
         hooks.graphStride = graphRecordBytes(frames, layout.fields, layout);
+        if (layout.compactHit) hooks.compactHit = true;
         const maps = layout.maps;
         const images = structures.some(g => hasCategory(g, ['image','tiledimage','gltf_image','gltf_colorimage','gltf_normalmap']));
         const sample = !images ? '' : !maps

@@ -153,7 +153,7 @@ describe('code structure rules (AGENTS.md)', () => {
     'native/src/scene-core.ts': 1986,
     'native/host/src/scene_api/mod.rs': 1778,
     'src/renderer/wgsl/chunks/openPbrBsdf.wgsl.ts': 1647,
-    'src/renderer/wgsl/chunks/intersect.wgsl.ts': 1598,
+    'src/renderer/wgsl/chunks/intersect.wgsl.ts': 1596,
     'native/host/src/hardware.rs': 1545,
     'native/host/src/scene_api/abi.rs': 1536,
     'native/cli/src/materialx.rs': 1506,

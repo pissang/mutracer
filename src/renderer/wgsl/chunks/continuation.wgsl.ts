@@ -281,7 +281,7 @@ export function graphQuery(kind: 'surface' | 'volume' | 'secondary', lightTree: 
   const flags = graphFlags(surface);
   return /* wgsl */ `if (graphReady) {${!camera ? '' : `
         if (first) { layer = ${graphSlot('graphLast-1u')}.layer; }`}
-        restoreSurface(&si);
+        restoreSurface(&si, path.ray);
       } else {
         intersectScene(path.ray, &si, depth, event != 0, path.isNextRefraction, ${surface ? 'event == 0' : camera ? 'first && layer == 0' : 'false'});
         if (saveSurface(&si,${camera ? 'select(-1, layer, first)' : '-1'})) {

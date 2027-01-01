@@ -24,6 +24,7 @@ export interface GraphStateLayout {
     coatNormal?: boolean;
     tangent?: boolean;
     vertexColor?: boolean;
+    compactHit?: boolean;
 }
 
 export function needsTailOriginRow(layout: GraphStateLayout) {
@@ -37,10 +38,12 @@ const indices = ['firstIndex', 'secondIndex', 'sampling', 'bounce'];
 
 export function stateMembers(layout: GraphStateLayout) {
     const vectors: string[] = [];
-    if (layout.shading) vectors.push('shading');
-    if (layout.coatNormal) vectors.push('extra');
-    if (layout.tangent) vectors.push('meshTangent');
-    if (layout.vertexColor) vectors.push('vertexColor');
+    if (!layout.compactHit) {
+        if (layout.shading) vectors.push('shading');
+        if (layout.coatNormal) vectors.push('extra');
+        if (layout.tangent) vectors.push('meshTangent');
+        if (layout.vertexColor) vectors.push('vertexColor');
+    }
     const hitFields = vectors.map(v => `${v}: vec3f,`).join(' ');
     const frame = indices.map(name => `${name}: u32,`).join(' ');
     const additional = vectors.length;

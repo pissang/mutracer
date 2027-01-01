@@ -117,10 +117,10 @@ export function requireViewportGuides(constants: Record<string, boolean | number
 }
 
 // Both RGB integrators can stop between intersection and material evaluation.
-export function materialQueueOptions(constants: Record<string, boolean | number>, sampling: number | boolean, hasAlpha: boolean, options: {independent?: boolean; opaque?: boolean; runtimeVertexLayout?: boolean; viewport?: boolean; lightTree?: boolean} = {}): MaterialQueueOptions | undefined {
+export function materialQueueOptions(constants: Record<string, boolean | number>, sampling: number | boolean, hasAlpha: boolean, options: {independent?: boolean; opaque?: boolean; runtimeVertexLayout?: boolean; viewport?: boolean; lightTree?: boolean; compactHit?: boolean; hwrtIndexed?: boolean} = {}): MaterialQueueOptions | undefined {
   const volume = !!constants.HAS_VOLUMES;
   if (hasAlpha || constants.SPECTRAL || sampling !== samplingPatternCode('sobol')) return;
-  const {independent = false, opaque = false, runtimeVertexLayout = false, lightTree = false} = options;
+  const {independent = false, opaque = false, runtimeVertexLayout = false, lightTree = false, compactHit = false, hwrtIndexed = false} = options;
   const count = Number(constants.NUM_MAPS);
   const maps = count > 0 ? {count, udim: !!constants.USE_UDIM_MAPS, independent} : undefined;
   const materialMask = Number(constants.MATERIAL_CAPABILITIES ?? 0);
@@ -135,7 +135,8 @@ export function materialQueueOptions(constants: Record<string, boolean | number>
     tangent: runtimeVertexLayout || !!constants.USE_TANGENT,
     vertexColor: runtimeVertexLayout || !!constants.USE_VERTEX_COLOR,
     guides: volume ? 'volume' : paired ? 'pair' : 'blend',
-    viewport, lightTree};
+    viewport, lightTree, compactHit,
+    ...(compactHit ? {compactVertex: {compactVertices: true, runtimeVertexLayout, hwrtIndexed, constants}} : {})};
 }
 export function wgpuShaderSource(constants: Record<string, boolean | number>, features: WGPUShaderFeatures, bake = false, sceneIntersections?: (transparentShadows: boolean) => string, pathDiagnostic = false, inputHooks?: RayTraceInputHooks): string {
   if (!constants.HAS_VOLUMES) constants = researchTransport()?.constants(constants, features) ?? constants;

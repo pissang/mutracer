@@ -3,9 +3,11 @@ import {MAX_DENOISING_GUIDE_DEPTH} from '../../src/renderer/denoisingGuidePolicy
 import {expect, it, vi} from 'vitest';
 import {sameTraceInputs, traceQueryStage} from '../../src/renderer/traceCompilation';
 import {makeShaderDataDefinitions} from 'webgpu-utils';
-import {CONTINUATION_BINDING, argsBytes, graphMiB, graphMaxMiB, graphBlock, graphRecordBytes, graphSlotsForStride, graphBytes, graphCapacity, graphHeader, graphReceiptBytes, graphBins, graphStride, framedGraphStride, compactGraphStride,
+import {CONTINUATION_BINDING, argsBytes, graphMiB, graphMaxMiB, graphBlock, graphRecordBytes, graphSlotsForStride, graphBytes, graphCapacity, graphHeader, graphReceiptBytes, graphBins, graphStride, framedGraphStride, compactGraphStride, compactHitGraphStride,
   continuationDispatch, materialWaves, materialWaveLimit, resumeWidth, WORKGROUP_SIZE} from '../../src/renderer/continuationLayout';
 import {deferredModule, deferredTrace} from '../../src/renderer/materialGraph/deferred';
+import {graphGeometryNeeds} from '../../src/renderer/materialGraph/compactHit';
+import {editableResults} from '../../src/renderer/materialGraph/queuedResults';
 import {graphTerminals} from '../../src/renderer/materialGraph/ir';
 import {GPUReadbackPool} from '../../src/renderer/GPUReadbackPool.js';
 import {materialTileParts, materialReadbackBytes, MaterialReadbacks, MaterialStatus, completeMaterialQueue, pendingMaterialChecks} from '../../src/renderer/materialReceipt';
@@ -533,4 +535,29 @@ it('reserves three waves after a single-wave transmissive frame to avoid grazing
     batch.beginBatch(0, false, false);
     expect(batch.waveBudget).toBe(1);
   } finally { vi.unstubAllGlobals(); }
+});
+
+it('packs compact geometry-ID hits into 64 bytes across frame and attribute layouts', () => {
+  vi.stubGlobal('GPUShaderStage', {COMPUTE: 4});
+  try {
+    const attributes = {shading: true, coatNormal: true, tangent: true, vertexColor: true, compactHit: true};
+    for (const frames of [false, true]) {
+      for (const fields of [[], ['specularWeight', 'baseWeight'], ['opacity', 'specularWeight', 'baseWeight']] as const) {
+        for (const guides of [undefined, 'blend', 'pair', 'volume'] as const) {
+          const state = {...attributes, ...(guides ? {guides} : {})};
+          const options = {volume: guides === 'volume', frames, fields: [...fields], ...state};
+          const trace = makeShaderDataDefinitions(deferredTrace(options, frames)).structs;
+          const evalMod = makeShaderDataDefinitions(deferredModule('', '', [], options, true)).structs;
+          expect(evalMod.GraphBlock).toEqual(trace.GraphBlock);
+          expect(trace.GraphHit.size).toBe(64);
+          expect(trace.GraphBlock.size).toBe(graphBlock * graphRecordBytes(frames, [...fields], state));
+        }
+      }
+    }
+    expect(graphRecordBytes(true, [], {compactHit: true})).toBe(compactHitGraphStride);
+    expect(editableResults([], true, true)).toEqual(['baseColor', 'specularRoughness', 'specularWeight', 'baseWeight']);
+    expect(graphGeometryNeeds([], true)).toEqual({uv: false, normal: false, frame: false});
+  } finally {
+    vi.unstubAllGlobals();
+  }
 });

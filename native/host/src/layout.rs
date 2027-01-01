@@ -433,7 +433,7 @@ pub(crate) mod continuation {
     pub const GRAPH_HEADER: usize = 176;
     pub const GRAPH_RECEIPT: usize = 48;
     pub const GRAPH_STRIDE: usize = 816;
-    pub const GRAPH_MIN_STRIDE: usize = 240;
+    pub const GRAPH_MIN_STRIDE: usize = 192;
     pub const GRAPH_BLOCK: usize = 64;
     pub const GRAPH_WAVES: usize = 211;
     pub const PROBE_GROUPS: usize = 2048;

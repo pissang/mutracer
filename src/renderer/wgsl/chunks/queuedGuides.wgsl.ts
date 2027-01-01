@@ -143,7 +143,7 @@ export function queueIntegration() {
 export const guideIntersection = /* wgsl */ `
     if (graphReady) {
       layer = guideLayer;
-      restoreSurface(si);
+      restoreSurface(si, ray);
       let h = &${graphSlot('graphLast-1u')};
       hashedCounter = (*h).counter;
     } else {

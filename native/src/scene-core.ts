@@ -219,7 +219,7 @@ export function sceneTargetParameters(bytes: Uint8Array, token: number): Uint8Ar
     const centerMaterialAov = u[7] === 1;
     const split = !!(configuration.variants & CONTINUATION.MATERIAL) && (!frameInputs || viewport) &&
       !configuration.causticFlags && !radianceOutputs && !centerMaterialAov ?
-      materialQueueOptions(constants, configuration.sampling.code, hasAlpha, {independent: state.shader.features.independentTextures, opaque: state.shader.graphs?.opaque, viewport, lightTree: !!state.shader.features.lightTree}) : undefined;
+      materialQueueOptions(constants, configuration.sampling.code, hasAlpha, {independent: state.shader.features.independentTextures, opaque: state.shader.graphs?.opaque, viewport, lightTree: !!state.shader.features.lightTree, compactHit: !state.shader.features.hasDisplacement && !!state.shader.features.compactVertices, hwrtIndexed: shaderId === RESOURCE.HWRT_SHADER}) : undefined;
     let frameFeatures = nativeGraphFeatures({...state.shader.features, hasAlpha,
       shareSpectralPrefix: Boolean(constants.SPECTRAL) && !!(qualityFlags & 2)}, state.shader.graphs, split);
     if (raster) frameFeatures.rasterWindow = true;
