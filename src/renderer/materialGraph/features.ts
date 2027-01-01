@@ -1,6 +1,16 @@
 import {LIGHT_SHADER_CAPABILITIES, MATERIAL_SHADER_CAPABILITIES} from '../shaderCapabilities.js';
 import type Geometry from '../../scene/Geometry.js';
+import type OpenPBRMaterial from '../../scene/OpenPBRMaterial.js';
+import type {NormalizedGraph} from './normalize.js';
 import type {GraphPlan} from './state.js';
+
+export function graphAffectsEmission(material: OpenPBRMaterial, graph: NormalizedGraph) {
+    const ports = graph.terminal;
+    return !material.unlit && !material.shadowCatcher && (
+        'emissionColor' in ports || 'emissionLuminance' in ports ||
+        material.emissionLuminance > 0 && ('coatWeight' in ports || 'coatColor' in ports)
+    );
+}
 
 /** Graph parameters can change without a new structure. Select capabilities
  * from reachable terminals/context, never from a parameter's current value. */
@@ -24,7 +34,11 @@ export function materialGraphConstants(constants:Record<string,boolean|number>,p
     // Compact WebGPU geometry has no UV metadata on its layout facade; the
     // packed UV1 offset aliases UV0 when a mesh has no secondary coordinates.
     if(plan.interpreter || structures.some(g=>g.nodes.some(n=>n.category==='texcoord')))result.USE_UV1=true;
-    if(terminal('emissionColor','emissionLuminance'))result.LIGHT_CAPABILITIES=Number(result.LIGHT_CAPABILITIES ?? 0)|LIGHT_SHADER_CAPABILITIES.emissive;
+    // Installing a coat graph on a luminous material updates the light
+    // proposal. Compile for that distribution before the first submission.
+    const coatEmitter = terminal('coatWeight','coatColor') &&
+        plan.materials?.some((m, i) => plan.graphs[i] && graphAffectsEmission(m, plan.graphs[i]!));
+    if(terminal('emissionColor','emissionLuminance') || coatEmitter)result.LIGHT_CAPABILITIES=Number(result.LIGHT_CAPABILITIES ?? 0)|LIGHT_SHADER_CAPABILITIES.emissive;
     if(terminal('opacity','shadowOpacity')){result.HAS_ALPHA=true;result.HAS_ALPHA_MASK=true;result.HAS_ALPHA_BLEND=true;}
     if(terminal('coatWeight'))result.HAS_COAT=true;
     if(terminal('fuzzWeight'))result.HAS_FUZZ=true;

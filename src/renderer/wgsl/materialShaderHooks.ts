@@ -4,6 +4,7 @@ import type {GraphStateLayout} from '../materialGraph/guideState.js';
  * Templates own the flag word and all material/shadow function boundaries. */
 export interface MaterialQueueOptions extends GraphStateLayout {
   splitPair?: boolean;
+  editable?: boolean;
   volume: boolean;
   coatFrames: boolean;
   maps?: {count: number; udim: boolean; independent: boolean};

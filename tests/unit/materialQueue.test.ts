@@ -45,6 +45,39 @@ describe('shared material queue', () => {
     }
   });
 
+  it('reuses the queued evaluator for a trailing scalar gain and keeps connected factors distinct', async () => {
+    const {cache, created, layout} = fixture();
+    const state = new MaterialGraphState();
+    state.interpreterAvailable = true;
+    const graph = new MaterialGraph({
+      nodes: [{id: 'n', category: 'noise3d', type: 'float'}],
+      terminal: {baseWeight: {node: 'n'}, specularRoughness: {node: 'n'}}
+    });
+    const material = new OpenPBRMaterial({graph});
+    const compile = async () => {
+      state.request([material]);
+      const plan = state.candidate(true, undefined, true);
+      expect(plan).toBe(state.requested);
+      const hooks = materialGraphShader(plan, false, true, [], {volume: false, coatFrames: false});
+      const module = cache.createShaderModule({code: hooks.graph!.declarations + hooks.graph!.evaluate});
+      await cache.createComputePipelineAsync({layout, compute: {entryPoint: 'main', module}});
+      await requestMaterialPipelines(cache, layout, module, hooks.deferred!, hooks.directGraph);
+      state.installShader(plan.shaderKey!);
+    };
+    await compile();
+    graph.setNode({id: 'gain', category: 'multiply', type: 'float',
+      inputs: {in1: {connection: {node: 'n'}}, in2: {value: .25}}});
+    graph.setTerminalInput('specularRoughness', {node: 'gain'});
+    await compile();
+    graph.setTerminalInput('specularRoughness', {node: 'n'});
+    await compile();
+    expect(created).toEqual(['main', 'graphPass']);
+    graph.setInput('gain', 'in2', {connection: {node: 'n'}});
+    graph.setTerminalInput('specularRoughness', {node: 'gain'});
+    await compile();
+    expect(created).toEqual(['main', 'graphPass', 'graphPass']);
+  });
+
   it('splits paired transmission only for independent coat frames', () => {
     const state = new MaterialGraphState();
     state.interpreterAvailable = true;
@@ -226,6 +259,17 @@ it('updates queued scalar copies per instance without changing the original para
   }
 });
 
+it('does not spill the identity gain into a neighbouring material when no slots exist', () => {
+  const stride = MATERIAL_FLOAT_COUNT;
+  const packed = new Float32Array(5 * stride).fill(9);
+  packSurfaceScalars(packed, 0, 0);
+  expect(packed.every(value => value === 9)).toBe(true);
+  packSurfaceScalars(packed, 0, 4);
+  const row = materialLayoutFields().find(field => field.name === 'emission')!.offset / 4;
+  expect(packed[stride + row]).toBe(1);
+  expect(packed.slice(4 * stride).every(value => value === 9)).toBe(true);
+});
+
 it('keeps vectors and the following material intact across a partial scalar row', () => {
   const stride = MATERIAL_FLOAT_COUNT;
   const packed = new Float32Array(7 * stride);
@@ -233,7 +277,7 @@ it('keeps vectors and the following material intact across a partial scalar row'
   const expected = packed.slice();
   const row = materialLayoutFields().find(field => field.name === 'emission')!.offset / 4;
   expected.set([1, 2, 3, 4], stride + row);
-  expected[2 * stride + row] = 5;
+  expected.set([5, 1], 2 * stride + row);
   packSurfaceScalars(packed, stride, 5);
   expect(packed).toEqual(expected);
 });

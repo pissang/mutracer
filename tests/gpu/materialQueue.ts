@@ -2,6 +2,8 @@ import {Camera, DirectionalLight, Engine, GeometryAttribute, MaterialGraph, Mesh
 import {TemporalDenoiser} from '../../src/temporal.js';
 
 export async function run() {
+  const edits = await checkPipelines(checkScalarEdits);
+  const outputs = await checkPipelines(checkWeightOutputs, {mains: 1, guides: 0, orders: 0, graphs: 3});
   const region = await checkPipelines(checkRegion);
   const replay = await checkPipelines(checkReplay);
   const layers = await checkPipelines(() => checkLayers(false));
@@ -13,7 +15,7 @@ export async function run() {
   const targetSwitch = await checkPipelines(checkTargetSwitch);
   const guides = await checkPipelines(() => checkQueuedGuides(false), {mains: 2, guides: 2, orders: 0});
   const sortedGuides = await checkPipelines(() => checkQueuedGuides(true), {mains: 1, guides: 1, orders: 1});
-  return {region, replay, layers, framedLayers, coincident, tangents, coatNormal, normalEdit, targetSwitch, guides, sortedGuides};
+  return {edits, outputs, region, replay, layers, framedLayers, coincident, tangents, coatNormal, normalEdit, targetSwitch, guides, sortedGuides};
 }
 
 function planeScene(material: OpenPBRMaterial) {
@@ -37,6 +39,60 @@ async function capturePlane(engine: Engine, render: Render, samples = 1) {
   const {data} = await render.readPixels('hdr');
   if (!data.every(Number.isFinite)) throw Error('Nonfinite plane HDR');
   return data.slice();
+}
+
+async function checkScalarEdits() {
+  const graph = new MaterialGraph({
+    nodes: [{id: 'rough', category: 'noise3d', type: 'float'}],
+    terminal: {specularRoughness: {node: 'rough'}}
+  });
+  const engine = planeScene(new OpenPBRMaterial({graph}));
+  const render = new Render(engine, planeOptions);
+  try {
+    await engine.init();
+    const before = await capturePlane(engine, render);
+    graph.setNode({id: 'scale', category: 'multiply', type: 'float',
+      inputs: {in1: {connection: {node: 'rough'}}, in2: {value: .1}}});
+    graph.setTerminalInput('specularRoughness', {node: 'scale'});
+    const scaled = await capturePlane(engine, render);
+    if (!before.some((v, i) => v !== scaled[i])) throw Error('Scalar gain edit had no effect');
+    graph.setInput('scale', 'in2', {value: 1});
+    const unity = await capturePlane(engine, render);
+    graph.setTerminalInput('specularRoughness', {node: 'rough'});
+    const restored = await capturePlane(engine, render);
+    if (!before.every((v, i) => v === unity[i] && v === restored[i])) throw Error('Scalar gain did not restore HDR');
+    return {pixels: before.length / 4};
+  } finally {
+    render.dispose();
+    engine.dispose();
+  }
+}
+
+async function checkWeightOutputs() {
+  const graph = new MaterialGraph({
+    nodes: [{id: 'v', category: 'constant', type: 'float', inputs: {value: {value: .35}}}],
+    terminal: {specularRoughness: {node: 'v'}}
+  });
+  const engine = planeScene(new OpenPBRMaterial({graph}));
+  const render = new Render(engine, planeOptions);
+  try {
+    await engine.init();
+    const original = await capturePlane(engine, render);
+    let last = original;
+    for (const name of ['specularWeight', 'baseWeight'] as const) {
+      graph.setTerminalInput(name, {node: 'v'});
+      const next = await capturePlane(engine, render);
+      if (!next.some((v, i) => v !== last[i])) throw Error('Missing queued output ' + name);
+      last = next;
+    }
+    graph.setTerminal({specularRoughness: {node: 'v'}});
+    const restored = await capturePlane(engine, render);
+    if (!original.every((v, i) => v === restored[i])) throw Error('Stale queue weight after undo');
+    return {pixels: original.length / 4};
+  } finally {
+    render.dispose();
+    engine.dispose();
+  }
 }
 
 async function checkCoatNormal() {
@@ -169,7 +225,9 @@ async function checkTangents() {
   }
 }
 
-async function checkPipelines(exercise: () => Promise<{pixels: number}>, expected = {mains: 1, guides: 0, orders: 0}) {
+async function checkPipelines(exercise: () => Promise<{pixels: number}>, expected: {
+  mains: number; guides: number; orders: number; graphs?: number;
+} = {mains: 1, guides: 0, orders: 0}) {
   const original = GPUDevice.prototype.createComputePipelineAsync;
   let mains = 0, graphs = 0, guides = 0, orders = 0;
   GPUDevice.prototype.createComputePipelineAsync = function (descriptor) {
@@ -181,7 +239,7 @@ async function checkPipelines(exercise: () => Promise<{pixels: number}>, expecte
   };
   try {
     const result = await exercise();
-    if (mains !== expected.mains || graphs !== 1 || guides !== expected.guides || orders !== expected.orders) {
+    if (mains !== expected.mains || graphs !== (expected.graphs ?? 1) || guides !== expected.guides || orders !== expected.orders) {
       throw Error(JSON.stringify({mains, graphs, guides, orders}));
     }
     return {mains, graphs, guides, orders, ...result};

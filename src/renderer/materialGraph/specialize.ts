@@ -9,11 +9,11 @@ import type {MaterialQueueOptions, MaterialShaderHooks} from '../wgsl/materialSh
 import {noiseShader, type PerlinMode} from './noiseShader.js';
 import { INSTANCE_VEC4_STRIDE } from '../bvhAccel.js';
 import { terminalTypes, width } from './nodes.js';
-import {surfaceScalarShader} from './surfaceParameters.js';
+import {editableSurface, surfaceScalarShader} from './surfaceParameters.js';
 import {generateGraphIR} from './generate.js';
 import {GraphSource, graphGeometry, graphCategories, graphTerminals, type GraphIR} from './ir.js';
 import {graphEntryOperations, type GraphProgram, graphInterpreterHelpers, graphInterpreterShader, graphTerminalMask, type GraphInterpreterRunner, GraphOp} from './interpreter.js';
-import {commonResults, resultSlot, terminalNames} from './queuedResults.js';
+import {commonResults, editableResults, resultSlot, terminalNames} from './queuedResults.js';
 function hasTerminal(graph: GraphIR, name: string) {return terminalNames(graph).includes(name);}
 function hasCategory(graph: GraphIR, names: string[]) {
     for(let i=0;i<graph.nodes.length;i+=5) if(names.includes(graphCategories[graph.nodes[i]])) return true;
@@ -45,7 +45,7 @@ export function materialGraphShaderIR(structures: GraphIR[], frames = true, inte
     const programs = interpreter?.fixedPrograms;
     const useQueue = !!queue && (!interpreter || !!programs?.length && programs.every(p => !!p?.queuedSurface));
     const programOffset = structures.length;
-    if (useQueue && programs) structures = structures.concat(programs.map(p => p!.queuedSurface!));
+    if (useQueue && programs) structures = structures.concat(programs.map(p => queue?.editable ? editableSurface(p!) : p!.queuedSurface!));
     const environment = world.length ? worldShader(world) : undefined;
     if (!structures.length && !interpreter) return environment ? {environment: graphMathShaderIR(world) + environment} : {};
     const indexedResults = !!interpreter?.indexedResults && !structures.length;
@@ -57,8 +57,9 @@ export function materialGraphShaderIR(structures: GraphIR[], frames = true, inte
     const mat = '(*ma)', p = (field: string) => `${mat}.${fields[field] ?? field}`;
     // Include shared queue slots in terminal order. Applying a normal reads
     // the resolved coat weight, including any override from this graph.
+    const slots = useQueue && programs && queue?.editable ? editableResults(structures, frames) : commonResults;
     const used = Object.keys(terminalTypes).filter(field =>
-        (useQueue && commonResults.includes(field)) || structures.some(g => hasTerminal(g, field)) || interpreter?.terminals.includes(field));
+        (useQueue && slots.includes(field)) || structures.some(g => hasTerminal(g, field)) || interpreter?.terminals.includes(field));
     const coatNormal = used.includes('coatNormal');
     const shadowOpacity = used.includes('shadowOpacity');
     if (shadowOpacity && !used.includes('opacity')) used.push('opacity');
@@ -84,7 +85,7 @@ export function materialGraphShaderIR(structures: GraphIR[], frames = true, inte
     const layout = useQueue && queue ? {
         ...queue, frames,
         guides: queue.volume ? 'volume' as const : queue.guides ?? 'blend' as const,
-        fields: used.filter(field => commonResults.includes(field) || field === 'opacity' || structures.some(g => hasTerminal(g, field)))
+        fields: used.filter(field => slots.includes(field) || field === 'opacity' || structures.some(g => hasTerminal(g, field)))
     } : undefined;
     if (layout) declarations += deferredTrace(layout, layout.coatFrames || coatNormal);
     const perlin = interpreter?.flatPerlin ? 'flat' : 'nested';

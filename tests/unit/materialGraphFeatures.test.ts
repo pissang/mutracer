@@ -3,6 +3,7 @@ import MaterialGraph from '../../src/scene/MaterialGraph.js';
 import OpenPBRMaterial from '../../src/scene/OpenPBRMaterial.js';
 import Geometry, {Attribute as GeometryAttribute} from '../../src/scene/Geometry.js';
 import {MaterialGraphState} from '../../src/renderer/materialGraph/state.js';
+import {LIGHT_SHADER_CAPABILITIES} from '../../src/renderer/shaderCapabilities.js';
 import {materialGraphConstants} from '../../src/renderer/materialGraph/features.js';
 const base={USE_ANISOTROPY_DIRECTIONS:false,USE_COAT_NORMAL_FRAMES:false,USE_TANGENT:false,USE_UV1:false,HAS_COAT:false,HAS_FUZZ:false,HAS_THIN_FILM:false,HAS_ALPHA:false,MATERIAL_CAPABILITIES:0};
 function scene(terminal:string,category='constant',type:'float'|'vector3'='float'){
@@ -17,6 +18,25 @@ describe('graph shader capabilities',()=>{
   const {plan}=scene(terminal);const actual=materialGraphConstants(base,plan);expect(actual[flag]).toBe(true);
   for(const other of ['HAS_COAT','HAS_FUZZ','HAS_THIN_FILM'].filter(x=>x!==flag))expect(actual[other]).toBe(false);
   expect(actual.USE_ANISOTROPY_DIRECTIONS).toBe(false);
+ });
+ it.each(['coatWeight', 'coatColor'])('anticipates the light proposal for a luminous %s edit', port => {
+  const graph = new MaterialGraph({
+   nodes: [{id: 'n', category: 'constant', type: port === 'coatColor' ? 'color3' : 'float'}],
+   terminal: {[port]: {node: 'n'}}
+  });
+  const m = new OpenPBRMaterial({graph});
+  const state = new MaterialGraphState();
+  const lights = LIGHT_SHADER_CAPABILITIES.DirectionalLight;
+  const flags = () => materialGraphConstants({...base, LIGHT_CAPABILITIES: lights}, state.requested).LIGHT_CAPABILITIES;
+  state.request([m, new OpenPBRMaterial({emissionLuminance: 1})]);
+  expect(flags()).toBe(lights);
+  m.emissionLuminance = 1;
+  expect(flags()).toBe(lights | LIGHT_SHADER_CAPABILITIES.emissive);
+  m.unlit = true;
+  expect(flags()).toBe(lights);
+  m.unlit = false;
+  m.shadowCatcher = true;
+  expect(flags()).toBe(lights);
  });
  it('keeps frames for normal and anisotropy terminals, including zero-valued parameters',()=>{
   for(const [terminal,category,type] of [['normal','normalmap','vector3'],['specularAnisotropy','constant','float'],['coatAnisotropy','constant','float']] as const){

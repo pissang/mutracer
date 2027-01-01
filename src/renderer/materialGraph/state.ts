@@ -10,7 +10,7 @@ import {graphTerminals} from './ir.js';
 import {terminalTypes} from './nodes.js';
 import {DEFAULT_GRAPH_COMPILE_MODEL, DEFAULT_GRAPH_TIER_BUDGET, interpreterCompileMs, planGraphTiers, type GraphCompileModel, type GraphTierBudget, type GraphTierCandidate} from './planner.js';
 import {GRAPH_COMPILE_COEFFICIENTS, GRAPH_FREE_MS_PER_KB, GraphCompileCalibration, GraphUpgradeVerifier, graphCompileReferenceMs, graphCompilerBackend, graphUpgradeGain, graphUpgradeGate, type GraphCompileCoefficients, type GraphCompileObservation, type GraphCompileRole, type GraphCompilerBackend, type GraphUpgradeGate, type GraphVerifyDecision} from './tierPolicy.js';
-import {materialGraphConstants} from './features.js';
+import {graphAffectsEmission, materialGraphConstants} from './features.js';
 import {ALL_FAMILIES, PLAIN_TERMINALS, graphTierKey, type GraphBinding, type InterpreterConfig, packGraphBuffer, fixedGraphPlan, graphInterpreterBytes, graphSourceEstimate, interpreterConfig, instructionCount} from './programs.js';
 import {graphProgramFamilies, GraphOp, type GraphProgram, type GraphProgramResult} from './interpreter.js';
 import type OpenPBRMaterial from '../../scene/OpenPBRMaterial.js';
@@ -623,7 +623,10 @@ export class MaterialGraphState {
      * `immediate` skips the debounce, for a backend whose ready editing variant renders any
      * structure set without compiling. */
     candidate(hasPipeline: boolean, immediate: () => boolean = () => false, offline = false): GraphPlan {
-        if (hasPipeline ? !this.compileFailed && (performance.now() >= this.readyAt || immediate()) : offline && this.status === 'compiling') return this.requested;
+        // An offline render blocks until the requested surface is ready.
+        // Keep coalescing rapid preview edits while the old graph can render.
+        const blocking = offline && this.requested.shape?.fixed;
+        if (hasPipeline ? !this.compileFailed && (blocking || performance.now() >= this.readyAt || immediate()) : offline && this.status === 'compiling') return this.requested;
         // Variants other than the editing variant compile the installed structures' own plan.
         return this.active.shape?.universal && this.activeNatural ? this.activeNatural : this.active;
     }
@@ -742,11 +745,10 @@ export class MaterialGraphState {
         return graphs.get(material);
     }
     emissionProposal(material: OpenPBRMaterial): number[] | undefined {
-        if(!this.emissionSampling || material.unlit || material.shadowCatcher || this.constantFallback.has(material))return;
+        if(!this.emissionSampling || this.constantFallback.has(material))return;
         const i=this.active.materials?.indexOf(material) ?? this.materials.indexOf(material);
         const graph=this.active.graphs[i];
-        if(!graph || !['emissionColor','emissionLuminance','coatColor','coatWeight'].some(p=>p in graph.terminal))return;
-        if(!('emissionColor' in graph.terminal || 'emissionLuminance' in graph.terminal) && material.emissionLuminance<=0)return;
+        if(!graph || !graphAffectsEmission(material, graph))return;
         return graphEmissionProposal(material);
     }
     pack(buffer: Float32Array, textures: readonly Texture[]) {

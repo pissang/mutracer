@@ -38,3 +38,17 @@ export function terminalNames(graph: GraphIR) {
     for (let i = 0; i < graph.terminal.length; i += 3) names.push(graphTerminals[graph.terminal[i]]);
     return names;
 }
+
+// In fixed Web programs each material has a dynamic terminal mask. Reserve
+// weight outputs only where alignment already pays for the extra words.
+export function editableResults(structures: GraphIR[], frames: boolean) {
+    const slots = commonResults.slice();
+    const fields = structures.flatMap(terminalNames);
+    const {bytes} = queuedResults(fields, frames);
+    for (const name of ['specularWeight', 'baseWeight']) {
+        if (queuedResults([...fields, name], frames).bytes !== bytes) continue;
+        fields.push(name);
+        slots.push(name);
+    }
+    return slots;
+}
