@@ -1,4 +1,4 @@
-import {CONTINUATION_BINDING, graphBins, graphBlock, graphSlot, graphCounters, queueHeaderFields, WORKGROUP_SIZE} from '../continuationLayout.js';
+import {claimTicket, CONTINUATION_BINDING, graphBins, graphBlock, graphSlot, graphCounters, queueHeaderFields, WORKGROUP_SIZE} from '../continuationLayout.js';
 import {guideStorage} from '../wgsl/chunks/queuedGuides.wgsl.js';
 import {stateMembers, type GraphStateLayout} from './guideState.js';
 import {materialBufferWgsl} from '../materialLayoutSchema.js';
@@ -7,6 +7,7 @@ import {type GraphIR} from './ir.js';
 
 // Both shaders address the same storage, including optional tangent frames.
 interface QueueLayout extends GraphStateLayout {
+    splitPair?: boolean;
     frames: boolean;
     volume: boolean;
     fields: string[];
@@ -89,9 +90,10 @@ fn writeGraphIndex(ticket: u32, index: u32) {
 }
 `;
 }
-export function graphOrdering() {
+export function graphOrdering(splitPair = false) {
     return /* wgsl */ `// Bins affect locality only. Programs sharing a bin still use their own IDs.
-fn graphBin(index: u32) -> u32 {
+fn graphBin(index: u32) -> u32 {${splitPair ? `
+  if (${graphSlot('index')}.layer == 0) { return 0u; }` : ''}
   return u32(graphId(${graphSlot('index')}.material)) % ${graphBins}u;
 }
 @compute @workgroup_size(${WORKGROUP_SIZE},${WORKGROUP_SIZE},1)
@@ -147,9 +149,7 @@ fn saveSurface(si:ptr<function,SurfaceInteraction>, layer:i32) -> bool {
   let material = (*si).materialIndex;
   if (materialsBuffer[material]._padding1 == 0.0) { return false; }
   graphSuspended = true;
-  let ticket = atomicAdd(&graphQ.count, 1u);
-  let cap = graphSlots();
-  if (ticket - graphQ.attempted >= cap) { atomicAdd(&graphQ.other,1u); return true; }
+  ${claimTicket('surface')}
   var index = ticket;
   if (graphLast != 0u) {
     // This invocation has finished reading its previous hit and result.
@@ -260,7 +260,9 @@ ${direct ? '  let index = graphIndex(graphQ.first + lane);' : `  let index = rea
   // Sorting is local to evaluation. Resume keeps the original ticket
   // order, including implicit first-wave indices. Results stay in place.
   let h = &${graphSlot('index')};
-  let id = graphId((*h).material);
+${layout.splitPair ? `  // A new guide already carries all its inputs.
+  if ((*h).layer == 0) { atomicAdd(&graphQ.medium, 1u); return; }
+` : ''}  let id = graphId((*h).material);
   let base = i32(materialsBuffer[(*h).material]._padding2)+2;
   if (id <= 0 || id > ${structures.length}) { atomicAdd(&graphQ.mismatch, 1u); return; }
   let instance = (*h).instance;

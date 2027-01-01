@@ -143,6 +143,16 @@ it('uses the same compact range for each material evaluation and its resume', ()
   calls.length = 0;
   dispatch(material, 4, true, 1);
   expect(calls).toEqual(['reset', 'trace', 'direct', 'prepare', 'count', 'order', 'evaluate', 'trace']);
+  const guide = {label: 'guide'} as GPUComputePipeline;
+  for (const guides of [false, true]) {
+    calls.length = 0;
+    dispatchTrace(pass, trace, groups, 16, 16, WORKGROUP_SIZE, queue, undefined, {
+      stages: material.slice(2), bounces: 4, volume: false, waveBudget: 2, opaque: false,
+      paired: true, guide, guides
+    });
+    const wave = ['prepare', 'evaluate', 'trace', ...(guides ? ['guide'] : [])];
+    expect(calls).toEqual(['reset', 'trace', 'direct', ...wave, ...wave]);
+  }
 });
 
 it('rejects truncated, pending or unsupported material receipts before publication', () => {

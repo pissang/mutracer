@@ -185,6 +185,7 @@ and other transport/layout changes below can still require compilation.
 | Transport and transparency | Enabling/disabling medium or dispersion support, changing whether any non-opaque material exists, or changing whether deterministic primary BLEND splitting is needed |
 | Shading and geometry structure | Changing required UV/tangent/coat-normal frames, displacement or material-bevel support, vertex/BVH layouts or required traversal capacity |
 | Render settings | Changing `samplingPattern`, `bevelSamples`, or `alphaBlendStrategy` while BLEND materials exist |
+| Temporal denoising | With material graphs and independent coat normals, the first OIDN or custom temporal sequence can require a new shader. Start the sequence before the first render to prepare it directly. |
 | Texture capacity | Atlas: increasing the texture count beyond the current capacity. Both modes: first use or last removal of UV1 texture sampling also changes the shader |
 
 Replacing a `UdimTexture` reference follows the same texture-reference path as

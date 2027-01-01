@@ -62,6 +62,13 @@ export function graphSlotsForStride(stride: number, bytes: number = graphBytes):
   return Math.floor((bytes - graphHeader) / (stride * graphBlock)) * graphBlock;
 }
 export const graphCapacity = graphSlotsForStride(graphStride, graphMiB * 1024 * 1024 - argsBytes);
+// Only an initial camera invocation can need a new slot. Subsequent
+// waves append tickets but keep the original slot until the path finishes.
+export function claimTicket(task: 'surface' | 'guide') {
+  return `let ticket = atomicAdd(&graphQ.count, 1u);
+  let cap = graphSlots();
+  if (ticket - graphQ.attempted >= cap) { atomicAdd(&graphQ.other,1u); return${task === 'surface' ? ' true' : ''}; }`;
+}
 export function graphSlot(index: string, part: 'hits' | 'outputs' | 'tails' | 'guides' = 'hits') {
   return `graphQ.blocks[(${index}) / ${graphBlock}u].${part}[(${index}) % ${graphBlock}u]`;
 }

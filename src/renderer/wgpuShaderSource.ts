@@ -1,4 +1,4 @@
-import {MATERIAL_SHADER_CAPABILITIES} from './shaderCapabilities.js';
+import {MATERIAL_SHADER_CAPABILITIES, QUEUED_VIEWPORT_GUIDES} from './shaderCapabilities.js';
 import {samplingPatternCode} from './sampling.js';
 import type {DenoisingGuideFeatures} from './denoisingGuidePolicy.js';
 import {researchTransport} from './researchTransport.js';
@@ -95,6 +95,14 @@ export function volumeShaderMode(constants: Record<string, boolean | number>) {
   if (constants.HAS_VOLUME_NOISE) return 'tracking';
   return constants.SINGLE_VOLUME_BOX ? 'singleBox' : 'analytic';
 }
+// Include the viewport requirement even when transmission is temporarily
+// inactive. A retained pipeline can still support paired transmission.
+export function requireViewportGuides(constants: Record<string, boolean | number>, hasAlpha: boolean) {
+  if (constants.USE_COAT_NORMAL_FRAMES && materialQueueOptions(constants, constants.SAMPLING_PATTERN, hasAlpha)?.volume === false) {
+    constants.MATERIAL_CAPABILITIES = Number(constants.MATERIAL_CAPABILITIES) | QUEUED_VIEWPORT_GUIDES;
+  }
+}
+
 // Both RGB integrators can stop between intersection and material evaluation.
 export function materialQueueOptions(constants: Record<string, boolean | number>, sampling: number | boolean, hasAlpha: boolean, options: {independent?: boolean; opaque?: boolean; runtimeVertexLayout?: boolean} = {}): MaterialQueueOptions | undefined {
   const volume = !!constants.HAS_VOLUMES;

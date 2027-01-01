@@ -62,7 +62,7 @@ import {
   type MaterialTextureSelection
 } from './wgpuBindless.js';
 import {wgpuMaterialConstants} from './wgpuMaterialConstants.js';
-import {shaderSourceFingerprint, shaderSourceLineCount, materialQueueOptions, wgpuShaderSource, wgpuPipelineConstantKeys, WGPU_SHADER_DEFINE_KEYS} from './wgpuShaderSource.js';
+import {shaderSourceFingerprint, shaderSourceLineCount, requireViewportGuides, materialQueueOptions, wgpuShaderSource, wgpuPipelineConstantKeys, WGPU_SHADER_DEFINE_KEYS} from './wgpuShaderSource.js';
 import {packWgpuVertexLayout} from './wgpuVertexLayout.js';
 import {makeRayTraceUniform, withSceneVolumes, WGPU_SCENE_BUFFER_MIN_BYTES} from './wgpuSceneUniform.js';
 import {MATERIAL_FLOAT_COUNT} from './materialLayoutSchema.js';
@@ -697,7 +697,7 @@ class WGPURayTracePass {
       this.graphs.tick(this._activeCompiles + this._queuedCompiles.length);
       const geometry = this._preparedMeshData?.geometry;
       if (this._rtUniform.vertexLayout) packWgpuVertexLayout(this._constants, this._rtUniform.vertexLayout);
-      const fallbackSignature = JSON.stringify([this._sceneEnvironment?.worldKey, this._constants, this._spatialLights, this._hasDisplacement, this._alphaBlendStrategy, this._blasLayoutMask, this._causticKey, !!this._bindless, ...(this._captureReflections ? ['reflections'] : [])]) + (this._localContinuation ?? '') + (this._materialRejected ? '/inline' : '');
+      const fallbackSignature = JSON.stringify([this._sceneEnvironment?.worldKey, this._constants, this._spatialLights, this._hasDisplacement, this._alphaBlendStrategy, this._blasLayoutMask, this._causticKey, !!this._bindless, this._viewportGuides, ...(this._captureReflections ? ['reflections'] : [])]) + (this._localContinuation ?? '') + (this._materialRejected ? '/inline' : '');
       // Offline samples cannot use the preview's temporary constant materials.
       if (offline && this.graphs.preparing) return this.graphs.preparing;
       const request = (editing: boolean, plan: GraphPlan) => this._traceRequest(editing, plan, fallbackSignature);
@@ -734,7 +734,7 @@ class WGPURayTracePass {
         this._blasLayoutMask,
         this._bakePipelineConstants,
         this._causticKey,
-        !!this._bindless,
+        !!this._bindless, this._viewportGuides,
         ...(this._captureReflections ? ['reflections'] : [])
       ]) + (this._localContinuation ?? '') + (this._materialRejected ? '/inline' : '');
       const pipelineInputs = {graph: graphPlan.key, shader: graphShaderKey(graphPlan), settings};
@@ -832,10 +832,10 @@ class WGPURayTracePass {
     const runtimeVertexLayout = universalGraph && !!this._rtUniform.vertexLayout;
     const canonical = editing && universalGraph && runtimeVertexLayout && !this._causticKey && !this._transport;
     const source = canonical ? universalEditingConstants(planConstants) : editing ? {...planConstants, ...editingStructure(universalGraph, geometry)} : planConstants;
+    const hasAlpha = Boolean(source.HAS_ALPHA_BLEND) && this._alphaBlendStrategy === 'deterministic-source-over';
+    if (plan.key && (editing || this._viewportGuides)) requireViewportGuides(source, hasAlpha);
     const requiredCapabilities = retainedShaderCapabilities(source);
     const constants: Record<string, boolean | number> = {...source, ...requiredCapabilities};
-    const hasAlpha =
-      Boolean(constants.HAS_ALPHA_BLEND) && this._alphaBlendStrategy === 'deterministic-source-over';
     const hasSceneAlpha = Boolean(constants.HAS_ALPHA);
     const pipelineConstantsKeys = wgpuPipelineConstantKeys(constants, runtimeVertexLayout);
     const defineCode = WGPU_SHADER_DEFINE_KEYS.map((key) => `const ${key} = ${constants[key]};`).join('\n');
@@ -1006,15 +1006,14 @@ class WGPURayTracePass {
         !constants.HAS_VOLUMES && !constants.SPECTRAL && !continuation && !bindless &&
         !photonMapping && !lightTracing && !hasAlpha && !transport && constants.SAMPLING_PATTERN === samplingPatternCode('sobol') &&
         canStoreGuides(this._device.limits) && this._device.limits.maxStorageBuffersPerShaderStage >= reflectionCaptureStorageBuffers(false);
-      if (splitGuide) variant.diagnostics = traceDiagnostics(true);
+      if (splitGuide || materialHooks.queuedPair === 'split') variant.diagnostics = traceDiagnostics(true);
       const emitterSource = (mode: 'lightTracing' | 'photonMapping') => {
         let code = getCausticsRuntime()!.causticLightCompute(constants, blasLayoutMask, hasDisplacement, mode, '',
           causticDiagnostics.fullEmissionRandom !== false, true, true, false, true,
           materialHooks, true);
         return bindless ? bindlessShaderSource(code, this._textureSelection.support!.enable) : code;
       };
-      // Override values are not part of the WGSL unless they are baked, so a
-      // quality edit can share the module that the driver has already parsed.
+      // Only baked overrides change the WGSL module on quality edits.
       const moduleKey = JSON.stringify([splitGuide, shader.worldKey, shader.lightTree, graphShaderKey(shader.graphPlan), causticKey, !!bindless, shareSpectralPrefix, Boolean(constants.SPECTRAL), hasAlpha, hasSceneAlpha, hasDisplacement, unifiedEditingQueries,
         constants.USE_ANISOTROPY_DIRECTIONS, constants.USE_COAT_NORMAL_FRAMES, blasLayoutMask, defineCode, pipelineConstantsKeys,
         bake && pipelineConstantsKeys.map((key) => constants[key]), ...(captureReflections ? ['reflections'] : [])]) + (continuation ?? '') + (materialHooks.deferred ? '/material' : '');
@@ -1099,9 +1098,10 @@ class WGPURayTracePass {
       const scope = device.popErrorScope().catch(() => null);
       let pipeline: GPUComputePipeline;
       try {
-        const [trace, stages] = await Promise.all([request, graphRequest]);
-        [pipeline, variant.guidePipeline] = trace;
-        if (stages) variant.material = materialStages(stages, constants, materialHooks);
+        const [[main, guide], stages] = await Promise.all([request, graphRequest]);
+        pipeline = main;
+        if (stages) variant.material = materialStages(stages, constants, materialHooks, guide);
+        else variant.guidePipeline = guide;
         // Calibrates this device's compile speed (cache hits and queueing are detected there).
         const {ms, overlapMs} = clock.end(timing, shaderCompilationNow());
         this.graphs.observeCompile(shader.graphPlan, source.bytes, ms, overlapMs);

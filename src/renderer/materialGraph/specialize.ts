@@ -110,7 +110,7 @@ export function materialGraphShaderIR(structures: GraphIR[], frames = true, inte
     // Small sets skip two ticket passes. With more evaluators, group
     // neighboring lanes to limit divergence on interleaved surfaces.
     const directGraph = useQueue && structures.length <= 3;
-    if (useQueue) declarations += graphId(programOffset) + graphOrdering();
+    if (useQueue) declarations += graphId(programOffset) + graphOrdering(layout?.splitPair);
     const transform = (instance: string) => `mx_w2l(${instance}), mx_l2w(${instance})`;
     const matrix = (inverse: boolean) => {
         const columns = Array.from({ length: 4 }, (_, c) => `instancesBuffer[index * ${INSTANCE_VEC4_STRIDE} + ${c + (inverse ? 1 : 5)}]`);
@@ -375,7 +375,7 @@ fn mx_nee_random(candidate:u32) -> vec3f {
             `clamp(${resultRead('mx_pre','opacity')},0.0,1.0)`} : {})}};
     if (directGraph) hooks.directGraph = true;
     if (layout) {
-        hooks.queuedPair = layout.guides === 'pair';
+        if (layout.guides === 'pair') hooks.queuedPair = layout.splitPair ? 'split' : 'inline';
         hooks.graphStride = graphRecordBytes(frames, layout.fields, layout);
         const maps = layout.maps;
         const sample = maps && structures.some(g => hasCategory(g, ['image','tiledimage','gltf_image','gltf_colorimage','gltf_normalmap']))

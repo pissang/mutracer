@@ -1,4 +1,5 @@
 import {Camera, DirectionalLight, Engine, GeometryAttribute, MaterialGraph, Mesh, OpenPBRMaterial, Render, Texture, createPlaneGeometry} from '../../src/main.js';
+import {TemporalDenoiser} from '../../src/temporal.js';
 
 export async function run() {
   const region = await checkPipelines(checkRegion);
@@ -8,7 +9,9 @@ export async function run() {
   const coatNormal = await checkPipelines(checkCoatNormal);
   const normalEdit = await checkNormalEdit();
   const targetSwitch = await checkPipelines(checkTargetSwitch);
-  return {region, replay, layers, tangents, coatNormal, normalEdit, targetSwitch};
+  const guides = await checkPipelines(() => checkQueuedGuides(false), {mains: 2, guides: 2, orders: 0});
+  const sortedGuides = await checkPipelines(() => checkQueuedGuides(true), {mains: 1, guides: 1, orders: 1});
+  return {region, replay, layers, tangents, coatNormal, normalEdit, targetSwitch, guides, sortedGuides};
 }
 
 function planeScene(material: OpenPBRMaterial) {
@@ -164,18 +167,22 @@ async function checkTangents() {
   }
 }
 
-async function checkPipelines(exercise: () => Promise<{pixels: number}>) {
+async function checkPipelines(exercise: () => Promise<{pixels: number}>, expected = {mains: 1, guides: 0, orders: 0}) {
   const original = GPUDevice.prototype.createComputePipelineAsync;
-  let mains = 0, graphs = 0;
+  let mains = 0, graphs = 0, guides = 0, orders = 0;
   GPUDevice.prototype.createComputePipelineAsync = function (descriptor) {
     if (descriptor.label === 'Ray Trace' && descriptor.compute.entryPoint === 'main') mains++;
     if (descriptor.compute.entryPoint === 'graphPass') graphs++;
+    if (descriptor.compute.entryPoint === 'pairedGuide') guides++;
+    if (descriptor.compute.entryPoint === 'orderHits') orders++;
     return original.call(this, descriptor);
   };
   try {
     const result = await exercise();
-    if (mains !== 1 || graphs !== 1) throw Error(JSON.stringify({mains, graphs}));
-    return {mains, graphs, ...result};
+    if (mains !== expected.mains || graphs !== 1 || guides !== expected.guides || orders !== expected.orders) {
+      throw Error(JSON.stringify({mains, graphs, guides, orders}));
+    }
+    return {mains, graphs, guides, orders, ...result};
   } finally {
     GPUDevice.prototype.createComputePipelineAsync = original;
   }
@@ -311,5 +318,100 @@ async function checkLayers() {
   } finally {
     render.dispose();
     engine.dispose();
+  }
+}
+
+// A transmitted beauty ray misses every graph. Its reflected guide needs
+// a fresh ticket. A reflected beauty ray can hand off its existing slot.
+async function checkQueuedGuides(sorted: boolean) {
+  const ior = 1.5;
+  const engine = planeScene(new OpenPBRMaterial({thinWalled: true, specularIor: ior,
+    transmissionWeight: 1, specularRoughness: 0}));
+  const geometry = createPlaneGeometry(4, 4, 'vertical');
+  const blue = new Mesh(geometry, new OpenPBRMaterial({baseColor: [0, 0, 1], specularWeight: 0}));
+  const red = new Mesh(geometry, new OpenPBRMaterial({doubleSided: true, specularWeight: 0,
+    graph: new MaterialGraph({
+      nodes: [
+        {id: 'red', category: 'constant', type: 'color3', inputs: {value: {value: [1, 0, 0]}}},
+        {id: 'n', category: 'constant', type: 'vector3', inputs: {value: {value: [0, 0, 1]}}}
+      ],
+      terminal: {baseColor: {node: 'red'}, coatNormal: {node: 'n'}}
+    })}));
+  blue.position = [0, 0, -1];
+  red.position = [0, 0, 4];
+  const scene = engine.scene!;
+  scene.meshes.push(blue, red);
+  if (sorted) {
+    // Include four distinct programs without changing the visible geometry.
+    for (const field of ['baseWeight', 'specularWeight', 'specularRoughness'] as const) {
+      const mesh = new Mesh(geometry, new OpenPBRMaterial({graph: new MaterialGraph({
+        nodes: [{id: 'v', category: 'constant', type: 'float', inputs: {value: {value: .5}}}],
+        terminal: {[field]: {node: 'v'}}
+      })}));
+      mesh.position = [10, 0, 0];
+      scene.meshes.push(mesh);
+    }
+  }
+  const render = new Render(engine, {...planeOptions, width: 33, height: 31, batchSamples: true});
+  try {
+    await engine.init();
+    const reference = await capturePlane(engine, render, 4);
+    await render.setDenoiser({type: 'custom', oidnGuides: true, denoiser: {
+      async denoise({device, color, output, width, height}) {
+        const encoder = device.createCommandEncoder();
+        encoder.copyBufferToBuffer(color, 0, output, 0, width * height * 16);
+        device.queue.submit([encoder.finish()]);
+      }
+    }});
+    const fresnel = ((ior - 1) / (ior + 1)) ** 2;
+    const reflection = 2 * fresnel / (1 + fresnel);
+    const share = Math.sqrt(reflection) / (Math.sqrt(reflection) + Math.sqrt(1 - reflection));
+    for (const samples of [1, 4]) {
+      const frame = await capturePlane(engine, render, samples);
+      if (samples === 4 && !frame.every((v, i) => v === reference[i])) throw Error('Paired guide changed beauty');
+      const {data} = await render.readPixels('albedo');
+      for (let i = 0; i < data.length; i += 4) {
+        if (!(Math.abs(data[i] - share) < .001 && Math.abs(data[i + 2] - (1 - share)) < .001)) {
+          throw Error('Wrong guide at pixel ' + i / 4 + ': ' + data.slice(i, i + 4));
+        }
+      }
+    }
+    if (!sorted) {
+      await render.setDenoiser(null);
+      await checkViewportSwitch(engine, render, reference);
+    }
+    return {pixels: render.width * render.height};
+  } finally {
+    render.dispose();
+    engine.dispose();
+  }
+}
+
+// The first temporal sequence can add receiver projection to the trace.
+// A second switch in either direction must reuse the prepared pipelines.
+async function checkViewportSwitch(engine: Engine, render: Render, reference: Float32Array) {
+  const temporal = new TemporalDenoiser(engine, {type: 'custom', denoiser: {
+    reset() {},
+    denoise(_, {device, output}) {
+      device.queue.writeTexture({texture: output}, new Float32Array(output.width * output.height * 4),
+        {bytesPerRow: output.width * 16}, {width: output.width, height: output.height});
+    }
+  }});
+  try {
+    for (let i = 0; i < 2; i++) {
+      const sequence = temporal.begin(render);
+      try {
+        const hdr = await capturePlane(engine, render);
+        const frame = await sequence.push();
+        const {data} = await frame.readPixels('accumulated');
+        if (!hdr.every((v, j) => v === data[j])) throw Error('Temporal guides changed beauty');
+      } finally {
+        sequence.dispose();
+      }
+      const restored = await capturePlane(engine, render, 4);
+      if (!restored.every((v, j) => v === reference[j])) throw Error('Viewport switch changed beauty');
+    }
+  } finally {
+    temporal.dispose();
   }
 }

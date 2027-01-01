@@ -110,17 +110,18 @@ export interface MaterialStages {
   stride: number;
   opaque: boolean;
   paired: boolean;
+  guide?: GPUComputePipeline;
   alpha: boolean;
 }
 
 export function materialStages(stages: GPUComputePipeline[], constants: Record<string, boolean | number>,
-  hooks: import('./wgsl/materialShaderHooks.js').MaterialShaderHooks): MaterialStages {
+  hooks: import('./wgsl/materialShaderHooks.js').MaterialShaderHooks, guide?: GPUComputePipeline): MaterialStages {
   const stride = hooks.graphStride;
   if (!stride) throw new Error('Deferred materials require a queue record size.');
   const alpha = !!constants.HAS_ALPHA;
   const opaque = !alpha && !constants.HAS_SUBSURFACE &&
     !(Number(constants.MATERIAL_CAPABILITIES) & MATERIAL_SHADER_CAPABILITIES.transmission);
-  return {stages, stride, opaque, paired: !!hooks.queuedPair, alpha};
+  return {stages, stride, opaque, guide, paired: !!hooks.queuedPair, alpha};
 }
 
 interface MaterialDispatch {
@@ -129,6 +130,7 @@ interface MaterialDispatch {
   volume: boolean;
   waveBudget: number;
   paired?: boolean;
+  guide?: GPUComputePipeline;
   replay?: boolean;
   alpha?: boolean;
   guides?: boolean;
@@ -143,6 +145,7 @@ export function dispatchTrace(pass: GPUComputePassEncoder, pipeline: GPUComputeP
   if (owner) researchTransport()?.capture(owner);
   pass.dispatchWorkgroups(Math.ceil(width / edge), Math.ceil(height / edge), 1);
   if (!queue) return;
+  const guide = material?.guides && material.guide;
   const limit = material
     ? materialWaveLimit(material.bounces, material.volume, material.opaque, material.replay || (material.guides && material.paired), material.alpha) : 1;
   const waves = Math.min(limit, material?.waveBudget || limit);
@@ -157,5 +160,11 @@ export function dispatchTrace(pass: GPUComputePassEncoder, pipeline: GPUComputeP
     }
     pass.setPipeline(pipeline);
     pass.dispatchWorkgroupsIndirect(queue.args, 0);
+    // Beauty hands its finished slot directly to the guide. A path that
+    // never hit a graph uses its first ticket to start the walk.
+    if (guide) {
+      pass.setPipeline(guide);
+      pass.dispatchWorkgroupsIndirect(queue.args, 0);
+    }
   }
 }

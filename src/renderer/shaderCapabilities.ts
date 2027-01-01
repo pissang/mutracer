@@ -1,6 +1,9 @@
 import {wgpuSceneFeatureFlags, WGPU_SCENE_FEATURE_BITS} from './WGPUSceneFeatures.js';
 
 export const MATERIAL_SHADER_CAPABILITIES = {transmission: 1, metal: 2, thinWalled: 4} as const;
+// WebGPU can reuse an interactive queue for stills. Only the interactive
+// target requires receiver projection and viewport reflectance at each hit.
+export const QUEUED_VIEWPORT_GUIDES = 8;
 export const LIGHT_SHADER_CAPABILITIES = {
   SphereLight: 1, RectLight: 2, SpotLight: 4, DirectionalLight: 8, emissive: 16, DiskLight: 32, CylinderLight: 64
 } as const;

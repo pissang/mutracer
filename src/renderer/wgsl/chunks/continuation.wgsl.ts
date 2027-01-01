@@ -205,19 +205,24 @@ function graphLaneOffset(edge: number) {
     }`;
 }
 
-export function graphCoordinates(edge: number) {
+export function graphCoordinates(edge: number, splitPair = false) {
     return /* wgsl */ `
   if (graphQ.resume != 0u) {
     ${graphLaneOffset(edge)}
     let ticket = graphQ.first + lane;
     if (ticket >= graphQ.attempted) { return; }
     let index = graphIndex(ticket);
-    atomicAdd(&graphQ.resumed, 1u);
+    atomicAdd(&graphQ.resumed, 1u);${splitPair ? `
+    let layer = ${graphSlot('index')}.layer;
+    // A fresh guide has no surface to restore. Positive depths restore
+    // their own hits in pairedGuide, after this dispatch.
+    if (layer == 0) { atomicAdd(&graphQ.fast, 1u); }
+    if (layer >= 0) { return; }` : ''}
     let pixel = ${graphSlot('index')}.pixel;
     let width = u32(outputSize.x);
     coord = vec2u(pixel % width, pixel / width);
     graphLast = index + 1u;
-    graphFast = ${graphSlot('index')}.layer < 0;
+    graphFast = ${splitPair ? 'true' : graphSlot('index') + '.layer < 0'};
     graphReady = true;
   }`;
 }

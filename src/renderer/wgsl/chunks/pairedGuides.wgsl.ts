@@ -1,6 +1,6 @@
 import {GUIDE_OFFSET_BINDING, guideTaskVectors} from '../../guideLayout.js';
 export {queueIntegration} from './queuedGuides.wgsl.js';
-import {guideTask, queuedGuides} from './queuedGuides.wgsl.js';
+import {guideTask, queuedGuides, queuedGuideEntry} from './queuedGuides.wgsl.js';
 import {CONTINUATION_BINDING, graphSlot} from '../../continuationLayout.js';
 import {activeCoordinates} from '../activeCoordinates.wgsl.js';
 import {MAX_DENOISING_GUIDE_DEPTH} from '../../denoisingGuidePolicy.js';
@@ -221,7 +221,7 @@ ${split || queued ? `  (*aux).pair.share = abs(task.weight);
   if (task.mode == REPLAY_BOTH) { combinePair(aux); }`}${viewport ? `
   if (captureGuide && task.mode != REPLAY_BOTH) { projectGuideBranch(task, true); }` : ''}
 }
-${split ? `@compute @workgroup_size(${edge},${edge},1)
+${queued === 'split' ? queuedGuideEntry(edge, viewport) : split ? `@compute @workgroup_size(${edge},${edge},1)
 fn pairedGuide(${guideEntry(edge, true)}
   let outputSize = rtUniform.outputSize;
   let scaleOffset = rtUniform.scaleOffset;
@@ -255,19 +255,20 @@ export function guideEntry(workgroupSize: number, splitGuide: boolean) {
   let slotId = localId.x + localId.y * blocks.x * ${workgroupSize}u;` : "@builtin(global_invocation_id) globalId: vec3u) {";
 }
 
-export function accumulateGuide(splitGuide: boolean, viewport = false) {
-  return `${splitGuide ? `    if (deferGuide) {
+export function accumulateGuide(splitGuide: boolean, viewport = false, splitPair = false) {
+  const deferred = splitGuide || splitPair;
+  return `${deferred ? `    if (deferGuide) {
       if (rtUniform.varianceMoments != 0) { accumulateNormalOrVariance(idx, liAndAlpha.rgb, outAux.normal); }
-      if (pending.mode != REPLAY_BOTH) {
+${splitPair ? '      enqueueGuide(idx, &outAux);' : `      if (pending.mode != REPLAY_BOTH) {
 ${viewport ? '        if (captureGuide) { storeGuideMaterial(idx); }\n' : ''}        pending.normalOrOrigin = outAux.normal;
         pending.albedoOrDirection = outAux.albedo;
         pending.mode = select(1u, 0u, outAux.isBlank);
       }
-      saveTask(slotId, pending);
+      saveTask(slotId, pending);`}
     } else {
 ` : ''}    outAlbedo[idx] += vec4f(outAux.albedo, select(1.0, 0.0, outAux.isBlank));
     accumulateNormalOrVariance(idx, liAndAlpha.rgb, outAux.normal);
-${splitGuide ? '    }\n' : ''}${viewport ? (splitGuide ? '    if (!deferGuide) { accumulateGuideMaterial(idx); }\n' : '    accumulateGuideMaterial(idx);\n') : ''}`;
+${deferred ? '    }\n' : ''}${viewport ? (deferred ? '    if (!deferGuide) { accumulateGuideMaterial(idx); }\n' : '    accumulateGuideMaterial(idx);\n') : ''}`;
 }
 
 export function accumulateReflection(radianceOutputs: boolean, splitGuide: boolean) {

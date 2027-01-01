@@ -11,8 +11,8 @@ import {graphRecordBytes} from '../../src/renderer/continuationLayout';
 import {samplingPatternCode} from '../../src/renderer/sampling';
 import {requestMaterialPipelines} from '../../src/renderer/traceCompilation';
 import {WGPUShaderCache} from '../../src/renderer/WGPUShaderCache';
-import {retainedShaderCapabilities} from '../../src/renderer/shaderCapabilities';
-import {materialQueueOptions} from '../../src/renderer/wgpuShaderSource';
+import {QUEUED_VIEWPORT_GUIDES, retainedShaderCapabilities, shaderCapabilitiesInclude} from '../../src/renderer/shaderCapabilities';
+import {materialQueueOptions, requireViewportGuides} from '../../src/renderer/wgpuShaderSource';
 
 function fixture() {
   const created: string[] = [];
@@ -42,6 +42,36 @@ describe('shared material queue', () => {
     for (const flag of ['SINGLE_VOLUME_BOX', 'HAS_VOLUME_NOISE']) {
       expect(materialQueueOptions({...analytic, [flag]: true}, sobol, false)).toEqual(
         materialQueueOptions(analytic, sobol, false));
+    }
+  });
+
+  it('splits paired transmission only for independent coat frames', () => {
+    const state = new MaterialGraphState();
+    state.interpreterAvailable = true;
+    state.request([new OpenPBRMaterial({graph: largeSurfaceGraph(3)})]);
+    for (const coatFrames of [false, true]) {
+      const queue = {volume: false, coatFrames};
+      const hooks = materialGraphShader(state.requested, coatFrames, true, [], {...queue, guides: 'pair'});
+      expect(hooks.queuedPair).toBe(coatFrames ? 'split' : 'inline');
+      expect(materialGraphShader(state.requested, coatFrames, true, [], queue).queuedPair).toBeUndefined();
+    }
+  });
+
+  it('retains viewport guide support across compatible edits and excludes other integrators', () => {
+    const scene = {SAMPLING_PATTERN: samplingPatternCode('sobol'), USE_COAT_NORMAL_FRAMES: true};
+    const still = retainedShaderCapabilities(scene);
+    const interactive = {...scene};
+    requireViewportGuides(interactive, false);
+    const viewport = retainedShaderCapabilities(interactive);
+    expect(shaderCapabilitiesInclude(viewport, still)).toBe(true);
+    expect(shaderCapabilitiesInclude(still, viewport)).toBe(false);
+    expect(retainedShaderCapabilities(scene, viewport)).toEqual(viewport);
+    for (const [overrides, alpha] of [
+      [{HAS_VOLUMES: true}, false], [{SPECTRAL: true}, false], [{USE_COAT_NORMAL_FRAMES: false}, false], [{}, true]
+    ] as const) {
+      const other = {...scene, ...overrides};
+      requireViewportGuides(other, alpha);
+      expect(retainedShaderCapabilities(other).MATERIAL_CAPABILITIES & QUEUED_VIEWPORT_GUIDES).toBe(0);
     }
   });
 

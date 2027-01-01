@@ -30,6 +30,9 @@ export function createMaterialBufferWgsl({
   hasTransmission?: boolean; caustics?: boolean;
   hasThinWalled?: boolean; hasMetalness?: boolean;
 } = {}) {
+  // Share the wrapped coordinates and branchless edge handling in both
+  // queued entry points without making the surface texture slots dynamic.
+  const compactSampling = materialHooks.queuedPair === 'split' || materialHooks.graph?.textureLoop;
   const directionFlags = !!(materialHooks.graph || materialHooks.materialXNormals);
   const alphaModeAssignment = hasSceneAlpha
     ? '(*ma).alphaMode = i32(matData.alphaMode);'
@@ -223,7 +226,7 @@ ${hasAnisotropyDirections ? /* wgsl */ `fn gltf_anisotropy_to_openpbr(roughness:
 }
 ` : /* wgsl */ ``}
 
-${mapSampling(independentTextures, materialHooks.graph?.textureLoop)}fn getMaterialEmission(materialIndex: i32, uv: vec2f, uv1: vec2f) -> vec3f {
+${mapSampling(independentTextures, compactSampling)}fn getMaterialEmission(materialIndex: i32, uv: vec2f, uv1: vec2f) -> vec3f {
   let matData = materialsBuffer[materialIndex];
   var emission = matData.emission;
   if (USE_EMISSIVE_MAPS) {

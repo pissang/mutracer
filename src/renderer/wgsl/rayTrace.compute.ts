@@ -25,7 +25,7 @@ import {createDepthQueryWgsl} from './depthQuery.wgsl.js';
 // Copyright (c) 2019 HOVER, MIT license; see LICENSES/RayTracingRenderer-MIT.txt.
 import commonWgsl from './chunks/common.wgsl.js';
 import { SQRT_ROULETTE_BIT, WGPU_SCENE_FEATURE_BITS } from '../WGPUSceneFeatures.js';
-import {ALL_MATERIAL_SHADER_CAPABILITIES, MATERIAL_SHADER_CAPABILITIES} from '../shaderCapabilities.js';
+import {ALL_MATERIAL_SHADER_CAPABILITIES, MATERIAL_SHADER_CAPABILITIES, QUEUED_VIEWPORT_GUIDES} from '../shaderCapabilities.js';
 import rayTraceCoreWgsl, {primaryVariablesFor} from './chunks/rayTraceCore.wgsl.js';
 import { createMaterialBufferWgsl } from './chunks/materialBuffer.wgsl.js';
 import createIntersectionWgsl from './chunks/intersect.wgsl.js';
@@ -151,7 +151,7 @@ export default function rayTraceCompute(options: RayTraceShaderOptions, sceneInt
   const pairGuides = !!options.pairedTransmissionGuides && !!options.transmissionDenoisingGuides &&
     !hasVolumes && spectral !== true && hasTransmission;
   const opaqueGuides = !!options.opaqueReflectionGuides && !hasVolumes, splitGuide = !!options.splitGuide && pairGuides;
-  const viewport = opaqueGuides && !!options.previewJitter && !!options.displayAovStorage;
+  const viewport = opaqueGuides && !!options.previewJitter && !!options.displayAovStorage && (materialHooks.queuedPair !== 'split' || !!(materialCapabilities & QUEUED_VIEWPORT_GUIDES));
   const deltaMis = !!options.transparentShadows && hasTransmission && !queryPoints &&
     !enabled && !lightTracing && !photonMapping && !hasVolumes && compactVertices && spectral !== true;
   const hasThinWalled = !!(materialCapabilities & MATERIAL_SHADER_CAPABILITIES.thinWalled);
@@ -1121,7 +1121,7 @@ fn main(${guideEntry(workgroupSize, splitGuide)}`}
 ${pathDiagnostic ? `  if (globalId.y >= mtPathParameters.y) { return; }
   let pathId = vec2u(globalId.x, globalId.y + mtPathParameters.x);
 ` : ''}${continuation ? tail.coordinates(workgroupSize, continuation, !!options.samplingEntry || !!inputHooks) : options.offlineSampling && !pathDiagnostic ? activeCoordinates(workgroupSize, !!materialHooks.deferred) : `  ${materialHooks.deferred ? 'var' : 'let'} coord = ${pathDiagnostic ? 'pathId' : 'globalId.xy'} * vec2u(scaleOffset.xy) + vec2u(scaleOffset.zw);`}
-${materialHooks.deferred ? tail.graphCoordinates(workgroupSize) : ''}  if (coord.x >= u32(outputSize.x) || coord.y >= u32(outputSize.y)) {
+${materialHooks.deferred ? tail.graphCoordinates(workgroupSize, materialHooks.queuedPair === 'split') : ''}  if (coord.x >= u32(outputSize.x) || coord.y >= u32(outputSize.y)) {
     return;
   }
   let idx = coord.x + coord.y * u32(outputSize.x);
@@ -1172,7 +1172,7 @@ ${cameraSampleWgsl(rasterWindow ? 'rayPixel' : 'coord', rasterWindow ? 'raySize'
   outAux.isShadowCatcher = false;
   resetMetalGuide(&outAux);
 ${radianceInstrumentation ? `  outAux.specularRadiance = vec3f(0.0);
-` : ''}${pathDiagnostic ? '  mtPathBegin(coord);\n' : ''}${inputHooks?.begin ?? ''}${materialHooks.queuedPair ? queueIntegration() : '  var liAndAlpha = integrator(uv + jitter, cam, &outAux);'}
+` : ''}${pathDiagnostic ? '  mtPathBegin(coord);\n' : ''}${inputHooks?.begin ?? ''}${materialHooks.queuedPair === 'inline' ? queueIntegration() : '  var liAndAlpha = integrator(uv + jitter, cam, &outAux);'}
 ${materialHooks.deferred ? '  if (graphSuspended) { return; }\n' : ''}${tail.suspend(continuation, viewport)}${inputHooks?.unclampedColor ?? ''}
 ${(enabled||lightTracing||photonMapping) && debugGroup >= 0 ? /* wgsl */ `  liAndAlpha=${debugGroup>=50?`vec4f(photonQueryStats,1.0)`:debugGroup>=30?`vec4f(causticHot[${debugGroup-30}],1.0)`:research?.debugOutput ?? 'liAndAlpha'};
 ` : ''}  // Clamp at Integration Level to reduce fireflies.
@@ -1219,7 +1219,7 @@ ${radianceOutputs ? '  let unclampedColor = liAndAlpha.rgb;\n' : ''}  if (rtUnif
       outShadowCatcher[idx].mask.g += liAndAlpha.a;
     }
     outColor[idx] += liAndAlpha;
-${accumulateGuide(splitGuide, viewport)}    accumulateDenoiseMoments(idx, dot(liAndAlpha.rgb, luminance));
+${accumulateGuide(splitGuide, viewport, materialHooks.queuedPair === 'split')}    accumulateDenoiseMoments(idx, dot(liAndAlpha.rgb, luminance));
   }
 ${accumulateReflection(radianceOutputs, splitGuide)}${pathDiagnostic ? '  mtPathEnd(outAux.normal, outAux.albedo);\n' : ''}${inputHooks?.end ?? ''}}
 `;
