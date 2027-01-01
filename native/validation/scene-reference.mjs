@@ -168,7 +168,7 @@ export async function referenceScene(bytes, sourceRoot) {
         LIGHT_CAPABILITIES: ALL_LIGHT_SHADER_CAPABILITIES};
     updateSceneShaderCapabilities(constants);
     constants.SCENE_CAPABILITIES = retainedShaderCapabilities(constants).SCENE_CAPABILITIES;
-    const nativeShader = wgpuShaderSource(constants, {emissiveInstanceIndices, nativeAccumulation:true, opaqueReflectionGuides:true, displayAovStorage:true, previewJitter:true, sampleIndexedRandomJitter:true, transmissionDenoisingGuides:true, pairedTransmissionGuides:true, transparentShadows:true, channelIndependentRis:Boolean(constants.SPECTRAL),
+    const nativeShader = wgpuShaderSource(constants, {emissiveInstanceIndices, nativeAccumulation:true, opaqueReflectionGuides:true, displayAovStorage:true, previewJitter:true, sampleIndexedRandomJitter:true, transmissionDenoisingGuides:true, pairedTransmissionGuides:true, transparentShadows:true, packedPaneFlags:true, channelIndependentRis:Boolean(constants.SPECTRAL),
         shareSpectralPrefix:Boolean(constants.SPECTRAL)&&!!(flags&2),compactVertices:true, hasDisplacement:pass._hasDisplacement, hasAlpha:false,
         hasSceneAlpha:Boolean(constants.HAS_ALPHA),hasAnisotropyDirections:Boolean(constants.USE_ANISOTROPY_DIRECTIONS),
         hasCoatNormals:Boolean(constants.USE_COAT_NORMAL_FRAMES),analyticLightStorage:true,lightTree:hitTree.spatial,blasLayoutMask:1}, true);

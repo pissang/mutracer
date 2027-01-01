@@ -66,6 +66,8 @@ pub(crate) fn set_target(
                     &loss,
                     if options.viewport_guides {
                         scene::TargetInputs::Viewport
+                    } else if options.reflected_metal_guides {
+                        scene::TargetInputs::Spatial
                     } else {
                         scene::TargetInputs::Beauty
                     },

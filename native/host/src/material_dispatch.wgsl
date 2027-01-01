@@ -5,7 +5,7 @@
   medium: atomic<u32>, other: atomic<u32>, resumed: atomic<u32>,
       first: u32, repeated: atomic<u32>, fast: atomic<u32>,
       misses: atomic<u32>, lights: atomic<u32>, mismatch: atomic<u32>,
-      bins: array<atomic<u32>, 32>, records: array<array<vec4u, 32>>
+      bins: array<atomic<u32>, 32>, records: array<array<vec4u, 16>>
     }
     @group(0) @binding(0) var<storage, read_write> q: Header;
     @group(0) @binding(1) var<storage, read_write> args: array<u32>;
@@ -30,7 +30,7 @@
       // An overflow leaves holes in the ticket stream. Stop this sample before reading them.
       q.attempted = select(q.first, atomicLoad(&q.count), atomicLoad(&q.other) == 0u);
       let valid = q.attempted - q.first;
-      q.resume = 1u;
+      q.resume = max(1u, q.resume + u32(valid != 0u));
       args[0] = (valid + 63u) / 64u;
       args[1] = 1u; args[2] = 1;
     }
@@ -39,10 +39,12 @@
       // An overflow leaves holes in the ticket stream. Stop this sample before reading them.
       q.attempted = select(q.first, atomicLoad(&q.count), atomicLoad(&q.other) == 0u);
       let valid = q.attempted - q.first;
+      // Use the same enclosing viewport at every stride. Only live rows are drawn.
       let capacity = arrayLength(&q.records);
-      q.resume = 1024u;
-      let rows = (valid + q.resume - 1u) / q.resume;
-      let height = (capacity + q.resume - 1u) / q.resume;
+      let width = 1024u;
+      q.resume = max(width, q.resume + u32(valid != 0u));
+      let rows = (valid + width - 1u) / width;
+      let height = (capacity + width - 1u) / width;
       // The vertex shader needs both heights to clip a single quad. Pack
       // them in firstVertex, leaving the indirect firstInstance at zero.
       args[0] = 6u;

@@ -5,7 +5,7 @@ import {terminalTypes, width} from './nodes.js';
 export const commonResults = ['baseColor', 'specularRoughness'];
 
 // Keep the two pre-shading normals intact even when a graph writes both normal outputs.
-export function queuedResults(fields: string[]) {
+export function queuedResults(fields: string[], frames: boolean) {
     const vectors: string[] = [], scalars: string[] = [];
     for (const name of graphTerminals) {
         if (commonResults.includes(name) || !fields.includes(name)) continue;
@@ -20,12 +20,17 @@ export function queuedResults(fields: string[]) {
         if (i < scalars.length) members += 'out_' + scalars[i] + ': f32, ';
     }
     for (let i = vectors.length; i < scalars.length; i++) members += 'out_' + scalars[i] + ': f32, ';
-    const rows = vectors.length + Math.ceil(Math.max(0, scalars.length - vectors.length) / 4);
+    // Without tangent frames, two scalar results can follow by and layer.
+    // A vector instead starts a fresh aligned row.
+    const free = vectors.length || (frames ? 0 : 2);
+    const rows = vectors.length + Math.ceil(Math.max(0, scalars.length - free) / 4);
     return {members, bytes: rows * 16};
 }
 
-export function resultSlot(name: string) {
-    return name === 'baseColor' ? 'color' : name === 'specularRoughness' ? 'roughness' : 'out_' + name;
+export function resultSlot(name: string, hit: string, output: string) {
+    if (name === 'baseColor') return output + '.color';
+    if (name === 'specularRoughness') return output + '.roughness';
+    return hit + '.out_' + name;
 }
 
 export function terminalNames(graph: GraphIR) {

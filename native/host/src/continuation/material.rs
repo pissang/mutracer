@@ -2,29 +2,63 @@
 use super::*;
 use std::sync::atomic::{AtomicU8, AtomicUsize, Ordering};
 
-// prepareDraw reads the physical number of records for the resume height.
-// Ticket allocation is restricted to complete blocks of hits and tails.
+pub(super) fn capacity(bytes: usize, stride: usize) -> u32 {
+    let slots = (bytes - wire::GRAPH_HEADER) / stride;
+    (slots - slots % wire::GRAPH_BLOCK) as u32
+}
+
+// prepareDraw and the raster viewport enclose the smallest possible record.
+// A new or reused queue takes its actual tile capacity from the target packet.
 pub(crate) fn material_slots(bytes: usize) -> (usize, usize) {
-    let slots = (bytes - wire::GRAPH_HEADER) / wire::GRAPH_STRIDE;
-    (slots, slots - slots % wire::GRAPH_BLOCK)
+    let slots = (bytes - wire::GRAPH_HEADER) / wire::GRAPH_MIN_STRIDE;
+    (slots, capacity(bytes, wire::GRAPH_STRIDE) as usize)
+}
+
+#[test]
+fn material_tiles_fit_whole_blocks_inside_the_resume_viewport() {
+    for mib in TIERS {
+        let bytes = mib * MIB - argument_bytes(true, wire::MATERIAL);
+        let (viewport, smallest) = material_slots(bytes);
+        for stride in (wire::GRAPH_MIN_STRIDE..=wire::GRAPH_STRIDE).step_by(16) {
+            let slots = capacity(bytes, stride) as usize;
+            assert!((smallest..=viewport).contains(&slots));
+            assert_eq!(slots % wire::GRAPH_BLOCK, 0);
+            assert!(wire::GRAPH_HEADER + slots * stride <= bytes);
+            assert!(wire::GRAPH_HEADER + (slots + wire::GRAPH_BLOCK) * stride > bytes);
+        }
+    }
+}
+
+// Strips grow as the scheduler learns their cost. Compare hit density,
+// not the absolute hit count of a potentially much smaller strip.
+const COVERAGE_SCALE: u64 = u32::MAX as u64;
+fn coverage(hits: usize, extent: [u32; 2]) -> usize {
+    let area = u64::from(extent[0]) * u64::from(extent[1]);
+    (hits.min(u32::MAX as usize) as u64 * COVERAGE_SCALE)
+        .div_ceil(area.max(1))
+        .min(COVERAGE_SCALE) as usize
+}
+fn sparse_limit(slots: u32, peak: usize) -> u32 {
+    if peak == 0 {
+        return slots;
+    }
+    (u64::from(slots) * COVERAGE_SCALE / peak as u64).min(u64::from(u32::MAX)) as u32
 }
 
 impl Dispatch {
+    // Relax only the queue subdivision. The scheduler still limits the
+    // enclosing work, including cold starts and recovery.
+    pub(crate) fn tile_limit(&self) -> u32 {
+        self.slots.max(self.sparse_limit)
+    }
+
     pub(crate) fn waves(&self, stages: usize) -> usize {
-        if self.single_wave {
-            return 1;
-        }
-        match stages {
-            0 => 1,
-            // Primary, each opaque scatter and the final query. Longer
-            // walks are retried inline if the last range is still live.
-            1 => wire::GRAPH_WAVES.min(self.bounces + 2),
-            // Surface tracing queues at most one hit per event, plus the
-            // final query. Volume primary layers have an independent budget.
-            _ if self.surface => {
-                wire::GRAPH_WAVES.min(self.bounces * wire::PATH_EVENTS_PER_BOUNCE + 1)
-            }
-            _ => wire::GRAPH_WAVES,
+        if stages == 0 {
+            1
+        } else if self.wave_budget > 0 {
+            self.wave_limit.min(self.wave_budget)
+        } else {
+            self.wave_limit
         }
     }
 }
@@ -33,6 +67,8 @@ pub(super) struct Guard {
     retry: std::sync::Mutex<Option<scene::TargetPacket>>,
     pending: AtomicUsize,
     status: AtomicU8,
+    coverage: AtomicUsize,
+    waves: AtomicUsize,
 }
 
 impl Guard {
@@ -55,6 +91,8 @@ impl Guard {
         Self {
             retry: std::sync::Mutex::new(Some(retry)),
             pending: AtomicUsize::new(0),
+            waves: AtomicUsize::new(previous.map_or(0, |g| g.waves.load(Ordering::Acquire))),
+            coverage: AtomicUsize::new(previous.map_or(0, |g| g.coverage.load(Ordering::Acquire))),
             status: AtomicU8::new(previous.map_or(Receipt::Empty as u8, |g| {
                 g.status
                     .load(Ordering::Acquire)
@@ -72,18 +110,82 @@ enum Receipt {
     Empty,
     Single,
     Repeated,
+    Overflow,
     More,
     Invalid,
 }
 
-fn check_batch(data: &[u8], single_wave: bool) -> Receipt {
-    data.chunks(wire::GRAPH_RECEIPT)
-        .map(|row| check(bytemuck::cast_slice(row), single_wave))
-        .max()
-        .unwrap_or(Receipt::Invalid)
+fn retry_history(status: u8) -> Option<u8> {
+    match status {
+        s if s == Receipt::Overflow as u8 => Some(Receipt::Single as u8),
+        s if s == Receipt::More as u8 => Some(Receipt::Repeated as u8),
+        _ => None,
+    }
 }
 
-fn check(header: &[u32], single_wave: bool) -> Receipt {
+#[derive(Default)]
+struct BatchPeak {
+    hits: usize,
+    waves: usize,
+}
+
+// First visits consume one slot each. Repeated hits reuse those slots.
+// Every sample has its own reset, even if the readback spans several samples.
+fn check_batch(
+    data: &[u8],
+    budget: usize,
+    parts: usize,
+    sparse_slots: Option<u32>,
+    peak: &mut BatchPeak,
+) -> Receipt {
+    let mut status = Receipt::Empty;
+    let size = wire::GRAPH_RECEIPT * parts;
+    if data.is_empty() || size == 0 || !data.len().is_multiple_of(size) {
+        return Receipt::Invalid;
+    }
+    for row in data.chunks_exact(wire::GRAPH_RECEIPT) {
+        let header: &[u32] = bytemuck::cast_slice(row);
+        let result = match header {
+            // prepare stops before any evaluation on overflow. Only a
+            // replayable first wave may retry with conservative tiles.
+            &[count, resume, 0, 0, excess, 0, 0, 0, 0, 0, 0, 0]
+                if live_waves(resume) == 1
+                    && excess != 0
+                    && sparse_slots
+                        .is_some_and(|slots| count.checked_sub(excess) == Some(slots)) =>
+            {
+                // Overflow precedes evaluation, so it cannot supply
+                // evidence of another bounce on a single-wave flight.
+                if budget == 1 {
+                    Receipt::Overflow
+                } else {
+                    Receipt::More
+                }
+            }
+            _ => check(header, budget),
+        };
+        if result == Receipt::Invalid {
+            return result;
+        }
+        status = status.max(result);
+        peak.waves = peak.waves.max(live_waves(header[1]));
+        // A strip can include a short final part. Bound it by filling
+        // all parts as densely as the busiest one.
+        peak.hits = peak.hits.max((header[0] - header[7]) as usize * parts);
+    }
+    status
+}
+
+fn live_waves(resume: u32) -> usize {
+    let n = resume as usize;
+    if n >= wire::RESUME_WIDTH {
+        n - wire::RESUME_WIDTH + 1
+    } else {
+        n
+    }
+}
+
+fn check(header: &[u32], budget: usize) -> Receipt {
     let &[
         count,
         resume,
@@ -101,7 +203,10 @@ fn check(header: &[u32], single_wave: bool) -> Receipt {
     else {
         return Receipt::Invalid;
     };
-    if resume == 0
+    let waves = live_waves(resume);
+    if waves == 0
+        || waves > wire::GRAPH_WAVES
+        || (budget != 0 && waves > budget)
         || first > attempted
         || repeated > count
         || attempted != evaluated
@@ -112,6 +217,13 @@ fn check(header: &[u32], single_wave: bool) -> Receipt {
         return Receipt::Invalid;
     }
     if count == attempted {
+        // Every later wave consumes at least one repeat, and no more
+        // than one per original ticket.
+        if waves - 1 > repeated as usize
+            || u64::from(count) > u64::from(count - repeated) * waves as u64
+        {
+            return Receipt::Invalid;
+        }
         if repeated != 0 {
             Receipt::Repeated
         } else if count != 0 {
@@ -119,11 +231,16 @@ fn check(header: &[u32], single_wave: bool) -> Receipt {
         } else {
             Receipt::Empty
         }
-    } else if single_wave
-        && first == 0
-        && repeated > 0
-        && repeated <= attempted
-        && attempted.checked_add(repeated) == Some(count)
+    } else if budget != 0
+        && waves == budget
+        && count > attempted
+        && count - attempted <= attempted - first
+        && repeated < count
+        && if budget == 1 {
+            first == 0 && count - attempted == repeated
+        } else {
+            first > 0 && count - first <= repeated
+        }
     {
         Receipt::More
     } else {
@@ -141,20 +258,30 @@ impl Queue {
     // budget fixed across strips even if callbacks arrive mid-flight.
     pub(crate) fn plan_material(&mut self, replayable: bool) {
         if let (Some(dispatch), Some(g)) = (&mut self.dispatch, &self.guard) {
-            dispatch.single_wave =
-                replayable && g.status.load(Ordering::Acquire) == Receipt::Single as u8;
+            let peak = g.coverage.load(Ordering::Acquire);
+            dispatch.sparse_limit = if replayable {
+                sparse_limit(dispatch.slots, peak)
+            } else {
+                0
+            };
+            let status = g.status.load(Ordering::Acquire);
+            let waves = g.waves.load(Ordering::Acquire);
+            dispatch.wave_budget = if !replayable {
+                0
+            } else if status == Receipt::Single as u8 {
+                1
+            } else if status == Receipt::Repeated as u8 && waves > 1 {
+                waves + 1
+            } else {
+                0
+            };
         }
     }
 
     pub(crate) fn take_wave_retry(&self) -> bool {
         self.guard.as_ref().is_some_and(|g| {
             g.status
-                .compare_exchange(
-                    Receipt::More as u8,
-                    Receipt::Repeated as u8,
-                    Ordering::AcqRel,
-                    Ordering::Acquire,
-                )
+                .fetch_update(Ordering::AcqRel, Ordering::Acquire, retry_history)
                 .is_ok()
         })
     }
@@ -214,6 +341,7 @@ impl<'a> MaterialReadbacks<'a> {
         device: &wgpu::Device,
         encoder: &mut wgpu::CommandEncoder,
         parts: usize,
+        extent: [u32; 2],
     ) {
         let Some(queue) = self.queue else { return };
         let Some(guard) = &queue.guard else { return };
@@ -227,14 +355,30 @@ impl<'a> MaterialReadbacks<'a> {
             });
             let guard = guard.clone();
             let buffer = copy.clone();
-            let single_wave = queue.dispatch().is_some_and(|d| d.single_wave);
+            let budget = queue.dispatch().map_or(0, |d| d.wave_budget);
+            let sparse_slots = queue
+                .dispatch()
+                .filter(|d| d.sparse_limit > d.slots)
+                .map(|d| d.slots);
             guard.pending.fetch_add(1, Ordering::Relaxed);
             // The map starts on submission, after every copy in this encoder.
             encoder.map_buffer_on_submit(&copy, wgpu::MapMode::Read, .., move |result| {
                 let status = result
                     .ok()
                     .and_then(|_| buffer.slice(..).get_mapped_range().ok())
-                    .map_or(Receipt::Invalid, |data| check_batch(&data, single_wave));
+                    .map_or(Receipt::Invalid, |data| {
+                        let mut peak = BatchPeak::default();
+                        let result = check_batch(&data, budget, parts, sparse_slots, &mut peak);
+                        let density =
+                            if sparse_slots.is_some_and(|slots| peak.hits > slots as usize) {
+                                COVERAGE_SCALE as usize
+                            } else {
+                                coverage(peak.hits, extent)
+                            };
+                        guard.coverage.fetch_max(density, Ordering::Release);
+                        guard.waves.fetch_max(peak.waves, Ordering::Release);
+                        result
+                    });
                 guard.status.fetch_max(status as u8, Ordering::Release);
                 guard.pending.fetch_sub(1, Ordering::AcqRel);
             });
@@ -246,11 +390,18 @@ impl<'a> MaterialReadbacks<'a> {
 }
 
 impl Target {
+    pub(crate) fn plan_material(&mut self, replayable: bool) {
+        if let Some(queue) = &mut self.continuation {
+            queue.plan_material(replayable);
+            self.raster = self.raster.with_queue(Some(queue));
+        }
+    }
+
     pub(crate) fn single_material_wave(&self) -> bool {
         self.continuation
             .as_ref()
             .and_then(|q| q.dispatch())
-            .is_some_and(|d| d.single_wave)
+            .is_some_and(|d| d.wave_budget == 1)
     }
 
     pub(crate) fn pending_material(&self) -> bool {
@@ -281,9 +432,10 @@ impl GpuScene {
                 // Later flights may reuse the hardware safety checkpoint.
                 // No extra copy is made for the material queue.
                 target.abandon_strips(&self.gpu)?;
+                target.plan_material(false);
                 return Ok(true);
             }
-            queue.plan_material(checkpoint);
+            target.plan_material(checkpoint);
             return Ok(false);
         };
         let compiled = self.target_pipeline(&mut packet, false, None)?;
@@ -294,12 +446,21 @@ impl GpuScene {
     }
 }
 
+#[cfg(test)]
+const RASTER_START: u32 = wire::RESUME_WIDTH as u32;
+
 #[test]
 fn material_receipts_require_all_restores_and_no_unsupported_hits() {
-    let complete = |h: &[u32]| check(h, false) != Receipt::Invalid;
-    let good = [3, 1024, 3, 3, 0, 3, 2, 1, 3, 0, 0, 0];
+    let complete = |h: &[u32]| check(h, 0) != Receipt::Invalid;
+    let good = [3, RASTER_START + 1, 3, 3, 0, 3, 2, 1, 3, 0, 0, 0];
     assert!(complete(&good));
-    assert!(complete(&[0, 1024, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]));
+    assert_eq!(check(&good, 1), Receipt::Invalid);
+    for waves in [1, 3, wire::GRAPH_WAVES + 1] {
+        let mut bad = good;
+        bad[1] = waves as u32;
+        assert!(!complete(&bad));
+    }
+    assert!(complete(&[0, RASTER_START, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]));
     for i in [0, 2, 3, 4, 5, 8, 9, 10, 11] {
         let mut bad = good;
         bad[i] += 1;
@@ -309,13 +470,13 @@ fn material_receipts_require_all_restores_and_no_unsupported_hits() {
 
 #[test]
 fn only_unfinished_repeats_can_retry_the_same_queue() {
-    let more = [5, 1024, 3, 3, 0, 3, 0, 2, 3, 0, 0, 0];
-    assert_eq!(check(&more, true), Receipt::More);
-    assert_eq!(check(&more, false), Receipt::Invalid);
+    let more = [5, RASTER_START, 3, 3, 0, 3, 0, 2, 3, 0, 0, 0];
+    assert_eq!(check(&more, 1), Receipt::More);
+    assert_eq!(check(&more, 0), Receipt::Invalid);
     for i in [0, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11] {
         let mut bad = more;
         bad[i] += 1;
-        assert_eq!(check(&bad, true), Receipt::Invalid);
+        assert_eq!(check(&bad, 1), Receipt::Invalid);
     }
 }
 
@@ -324,15 +485,82 @@ fn batch_checks_every_header_and_prioritizes_faults_over_replay() {
     let ok = [3u32, 1, 3, 3, 0, 3, 0, 0, 3, 0, 0, 0];
     let more = [5, 1, 3, 3, 0, 3, 0, 2, 3, 0, 0, 0];
     let mut rows = [ok, more, ok];
+    let mut peak = BatchPeak::default();
     assert_eq!(
-        check_batch(bytemuck::cast_slice(&rows), true),
+        check_batch(bytemuck::cast_slice(&rows), 1, 3, None, &mut peak),
         Receipt::More
     );
     rows[1][4] = 1;
     rows[2] = more;
     assert_eq!(
-        check_batch(bytemuck::cast_slice(&rows), true),
+        check_batch(bytemuck::cast_slice(&rows), 1, 3, None, &mut peak),
         Receipt::Invalid
     );
-    assert_eq!(check_batch(&[], false), Receipt::Invalid);
+    assert_eq!(check_batch(&[], 0, 1, None, &mut peak), Receipt::Invalid);
+}
+
+#[test]
+fn sparse_batches_measure_live_paths_and_retry_only_clean_overflows() {
+    let mut peak = BatchPeak::default();
+    let complete = [7u32, 3, 7, 7, 0, 7, 6, 2, 7, 0, 0, 0];
+    let mut rows = [complete; 6];
+    rows[1][7] = 4;
+    assert_eq!(
+        check_batch(bytemuck::cast_slice(&rows), 0, 2, None, &mut peak),
+        Receipt::Repeated
+    );
+    assert_eq!(peak.hits, 10);
+    let overflow = [15u32, RASTER_START, 0, 0, 3, 0, 0, 0, 0, 0, 0, 0];
+    let classify = |row: &[u32], slots| {
+        check_batch(
+            bytemuck::cast_slice(row),
+            0,
+            1,
+            slots,
+            &mut BatchPeak::default(),
+        )
+    };
+    assert_eq!(classify(&overflow, Some(12)), Receipt::More);
+
+    assert_eq!(classify(&overflow, None), Receipt::Invalid);
+    assert_eq!(classify(&overflow, Some(11)), Receipt::Invalid);
+    let more = [3u32, 1, 2, 2, 0, 2, 0, 1, 2, 0, 0, 0];
+    let replay = |rows: &[[u32; 12]]| {
+        let status = check_batch(
+            bytemuck::cast_slice(rows),
+            1,
+            1,
+            Some(12),
+            &mut BatchPeak::default(),
+        );
+        retry_history(status as u8)
+    };
+    assert_eq!(replay(&[overflow]), Some(Receipt::Single as u8));
+    assert_eq!(replay(&[more, overflow]), Some(Receipt::Repeated as u8));
+    let mut broken = overflow;
+    broken[11] = 1;
+    assert_eq!(classify(&broken, Some(12)), Receipt::Invalid);
+    assert_eq!(replay(&[overflow, broken, more]), None);
+}
+
+#[test]
+fn incomplete_later_waves_must_fit_the_last_active_wave() {
+    for base in [1, RASTER_START] {
+        let mut later = [8, base + 1, 7, 7, 0, 7, 5, 3, 7, 0, 0, 0];
+        assert_eq!(check(&later, 2), Receipt::More);
+        assert_eq!(check(&later, 0), Receipt::Invalid);
+        assert_eq!(check(&later, 1), Receipt::Invalid);
+        later[0] += 2;
+        later[7] += 2;
+        assert_eq!(check(&later, 2), Receipt::Invalid);
+    }
+}
+
+#[test]
+fn larger_strips_reuse_observed_coverage() {
+    assert_eq!(sparse_limit(120, 0), 120);
+    assert_eq!(sparse_limit(120, coverage(25, [5, 5])), 120);
+    let partial = coverage(10, [5, 8]);
+    assert_eq!(partial, coverage(50, [10, 20]));
+    assert!((479..=480).contains(&sparse_limit(120, partial)));
 }

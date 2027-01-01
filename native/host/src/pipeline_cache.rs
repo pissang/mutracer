@@ -186,7 +186,13 @@ pub(super) fn compile_pipeline(
     mode: usize,
 ) -> Result<(CachedPipeline, bool)> {
     let mut key = PipelineKey::new(scene, source, hardware, checked).with_continuation(mode)?;
-    key.main.defer_inline = scene_only && continuation::defer_inline(scene);
+    // Specialized targets supply their own trace shader. Keep the general
+    // source for later material edits without building an unused pipeline now.
+    let specialized_target = scene
+        .native_layout
+        .as_ref()
+        .is_some_and(|l| l.specialized_target);
+    key.main.defer_inline = scene_only && (specialized_target || continuation::defer_inline(scene));
     compile_key(gpu, key)
 }
 

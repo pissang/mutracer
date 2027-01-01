@@ -769,7 +769,7 @@ impl FrameProducer {
                         );
                         trace.encode(&mut pass, grid, std::slice::from_ref(group));
                         drop(pass);
-                        readbacks.capture(&gpu.device, &mut encoder, 1);
+                        readbacks.capture(&gpu.device, &mut encoder, 1, grid.extent);
                     }
                     Some(encoder.finish())
                 },

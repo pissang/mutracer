@@ -1,3 +1,4 @@
+import {MATERIAL_SHADER_CAPABILITIES} from './shaderCapabilities.js';
 import {samplingPatternCode} from './sampling.js';
 import type {DenoisingGuideFeatures} from './denoisingGuidePolicy.js';
 import {researchTransport} from './researchTransport.js';
@@ -95,12 +96,19 @@ export function volumeShaderMode(constants: Record<string, boolean | number>) {
   return constants.SINGLE_VOLUME_BOX ? 'singleBox' : 'analytic';
 }
 // Both RGB integrators can stop between intersection and material evaluation.
-export function materialQueueOptions(constants: Record<string, boolean | number>, sampling: number | boolean, hasAlpha: boolean, independent = false): MaterialQueueOptions | undefined {
+export function materialQueueOptions(constants: Record<string, boolean | number>, sampling: number | boolean, hasAlpha: boolean, options: {independent?: boolean; opaque?: boolean; runtimeVertexLayout?: boolean} = {}): MaterialQueueOptions | undefined {
   const volume = !!constants.HAS_VOLUMES;
   if (hasAlpha || constants.SPECTRAL || sampling !== samplingPatternCode('sobol')) return;
+  const {independent = false, opaque = false, runtimeVertexLayout = false} = options;
   const count = Number(constants.NUM_MAPS);
   const maps = count > 0 ? {count, udim: !!constants.USE_UDIM_MAPS, independent} : undefined;
-  return {volume, coatFrames: !!constants.USE_COAT_NORMAL_FRAMES, maps};
+  const paired = !opaque && !!(Number(constants.MATERIAL_CAPABILITIES) & MATERIAL_SHADER_CAPABILITIES.transmission);
+  return {volume, coatFrames: !!constants.USE_COAT_NORMAL_FRAMES, maps, medium: !!constants.HAS_MEDIUM,
+    shading: !!constants.USE_NORMAL_MAPS, coatNormal: !!constants.USE_COAT_NORMAL_MAPS,
+    // Editing kernels can switch vertex layouts without a new main.
+    tangent: runtimeVertexLayout || !!constants.USE_TANGENT,
+    vertexColor: runtimeVertexLayout || !!constants.USE_VERTEX_COLOR,
+    guides: volume ? 'volume' : paired ? 'pair' : 'blend'};
 }
 export function wgpuShaderSource(constants: Record<string, boolean | number>, features: WGPUShaderFeatures, bake = false, sceneIntersections?: (transparentShadows: boolean) => string, pathDiagnostic = false, inputHooks?: RayTraceInputHooks): string {
   if (!constants.HAS_VOLUMES) constants = researchTransport()?.constants(constants, features) ?? constants;

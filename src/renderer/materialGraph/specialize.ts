@@ -1,4 +1,4 @@
-import {graphSlot} from '../continuationLayout.js';
+import {graphRecordBytes, graphSlot} from '../continuationLayout.js';
 import {mapBindings, mapSampling} from '../wgsl/chunks/mapSampling.wgsl.js';
 import {extendedProgram} from './fixed.js';
 import {graphId, deferredModule, deferredTrace, graphOrdering} from './deferred.js';
@@ -85,6 +85,7 @@ export function materialGraphShaderIR(structures: GraphIR[], frames = true, inte
     const sharedSite = shareInterpreter && !useQueue;
     const layout = useQueue && queue ? {
         ...queue, frames,
+        guides: queue.volume ? 'volume' as const : queue.guides ?? 'blend' as const,
         fields: used.filter(field => commonResults.includes(field) || field === 'opacity' || structures.some(g => hasTerminal(g, field)))
     } : undefined;
     if (layout) declarations += deferredTrace(layout, layout.coatFrames || coatNormal);
@@ -108,7 +109,9 @@ export function materialGraphShaderIR(structures: GraphIR[], frames = true, inte
     });
     // Sorting is selected per graph module. A direct trace can later be
     // reused with more graphs, so keep its ordering entry points available.
-    const directGraph = useQueue && structures.length <= 2;
+    // Small sets skip two ticket passes. With more evaluators, group
+    // neighboring lanes to limit divergence on interleaved surfaces.
+    const directGraph = useQueue && structures.length <= 3;
     if (useQueue) declarations += graphId(programOffset) + graphOrdering();
     const transform = (instance: string) => `mx_w2l(${instance}), mx_l2w(${instance})`;
     const matrix = (inverse: boolean) => {
@@ -191,7 +194,7 @@ export function materialGraphShaderIR(structures: GraphIR[], frames = true, inte
                 body += `      if (mx_id == ${i + 1}) { mx_mask = ${terminalNames(structures[i]).map(bit).join(' | ')}; }\n`;
             for (const field of layout.fields) if (surfaceField(field) || emission.includes(field)) {
                 body += `      if ((mx_mask & ${bit(field)}) != 0u) {
-        mx_result.${field} = (*mx_hit).${resultSlot(field)};
+        mx_result.${field} = ${resultSlot(field, '(*mx_hit)', graphSlot('mx_index', 'outputs'))};
 ${surfaceField(field) ? assignment(field) : ''}      }\n`;
             }
             if (used.includes('emissionColor'))
@@ -374,6 +377,8 @@ fn mx_nee_random(candidate:u32) -> vec3f {
             `clamp(${resultRead('mx_pre','opacity')},0.0,1.0)`} : {})}};
     if (directGraph) hooks.directGraph = true;
     if (layout) {
+        hooks.queuedPair = layout.guides === 'pair';
+        hooks.graphStride = graphRecordBytes(frames, layout.fields, layout);
         const maps = layout.maps;
         const sample = maps && structures.some(g => hasCategory(g, ['image','tiledimage','gltf_image','gltf_colorimage','gltf_normalmap']))
             ? `const NUM_MAPS = ${maps.count}; const USE_UDIM_MAPS = ${maps.udim};\n` +

@@ -1,5 +1,7 @@
 import {GUIDE_OFFSET_BINDING, guideTaskVectors} from '../../guideLayout.js';
-import {CONTINUATION_BINDING} from '../../continuationLayout.js';
+export {queueIntegration} from './queuedGuides.wgsl.js';
+import {guideTask, queuedGuides} from './queuedGuides.wgsl.js';
+import {CONTINUATION_BINDING, graphSlot} from '../../continuationLayout.js';
 import {activeCoordinates} from '../activeCoordinates.wgsl.js';
 import {MAX_DENOISING_GUIDE_DEPTH} from '../../denoisingGuidePolicy.js';
 import type {MaterialShaderHooks} from '../materialShaderHooks.js';
@@ -7,6 +9,7 @@ import {deferredViewportCapture, pairedViewportCapture} from './viewportGuideCap
 import {pairedGuideSamplingWgsl} from './pairedGuideSampling.wgsl.js';
 
 export function pairedGuidesWgsl(hooks: MaterialShaderHooks, anisotropy: boolean, coat: boolean, hasSceneAlpha: boolean, split: boolean, edge: number, shared: boolean, opaqueGuides = false, viewport = false) {
+  const queued = hooks.queuedPair;
   return /* wgsl */ `
 ${pairedGuideSamplingWgsl(anisotropy, coat, hooks, hasSceneAlpha)}
 ${viewport ? pairedViewportCapture + (split ? deferredViewportCapture : '') : ''}
@@ -24,14 +27,7 @@ struct GuidePair {
 // Modes 0 and 1 store the original coverage bit. A replay always
 // starts at a fully covered camera surface.
 const REPLAY_BOTH = 2u;
-struct GuideTask {
-  origin: vec3f, triangle: i32,
-  direction: vec3f, weight: f32,
-  initialNormal: vec3f, instance: i32,
-  normalOrOrigin: vec3f, counter: u32,
-  albedoOrDirection: vec3f, mode: u32,
-}
-
+${queued ? queuedGuides(viewport) : guideTask}
 ${split ? `
 ${shared ? `
 fn taskBase(slot: u32) -> u32 {
@@ -71,7 +67,7 @@ var<private> deferGuide: bool;
 
 fn applyGuidePair(aux: ptr<function, RayTraceAuxiliary>) {
   if ((*aux).pair.share > 0.0) { deferGuide = true; }
-}` : `
+}` : queued ? '' : `
 fn applyGuidePair(aux: ptr<function, RayTraceAuxiliary>) { combinePair(aux); }`}
 fn combinePair(aux: ptr<function, RayTraceAuxiliary>) {
   let pair = (*aux).pair;
@@ -95,7 +91,14 @@ fn walkGuide(task: GuideTask, replay: bool, extra: ptr<function, RayTraceAuxilia
   var d = select(task.direction, task.albedoOrDirection, replay);
   var trans = (task.weight > 0.0) != replay;
   var ray = makeRay(select(task.origin, task.normalOrOrigin, replay), d);
-  for (var depth = 1; depth <= ${MAX_DENOISING_GUIDE_DEPTH}; depth++) {
+${queued ? `  if (graphReady) {
+    let tail = &${graphSlot('graphLast-1u', 'tails')};
+    trans = ((*tail).path.flags & 2u) != 0u;
+    d = (*tail).path.direction;
+    ray = makeRay((*tail).origin, d);
+    loadGuideState(extra);
+  }` : ''}
+  for (var depth = ${queued ? 'max(1, guideDepth)' : '1'}; depth <= ${MAX_DENOISING_GUIDE_DEPTH}; depth++) {
     var ma: OpenPbrResolvedMaterial;
     let hit = traceGuideSurface(ray, &si, &ma, depth, trans);
     if (hit == GUIDE_MISS) {
@@ -145,7 +148,12 @@ fn resolveGuideTask(task: GuideTask, aux: ptr<function, RayTraceAuxiliary>) {
   let rng = s0;
   let bounce = samplingBounce;
 ${viewport ? '  var sampledMaterial = guideMaterial;\n' : ''}  let count = select(1u, 2u, task.mode == REPLAY_BOTH);
-  for (var branch = 0u; branch < count; branch++) {
+${queued && viewport ? `  if (graphReady) {
+    let g = &${graphSlot('graphLast-1u', 'guides')};
+    sampledMaterial = readReflectance((*g).sampled);
+    otherMaterial = readReflectance((*g).other);
+  }` : ''}
+  for (var branch = ${queued ? 'guideBranch' : '0u'}; branch < count; branch++) {
     s0 = rng;
     hashedCounter = task.counter;
     samplingBounce = 0u;
@@ -154,6 +162,17 @@ ${viewport ? '  var sampledMaterial = guideMaterial;\n' : ''}  let count = selec
     extra.normal = task.initialNormal;
     resetMetalGuide(&extra);
 ${viewport ? '    if (captureGuide) { guideMaterial = emptyGuideMaterial(); projectGuideBranch(task, branch != 0u); }\n' : ''}    var complete = walkGuide(task, branch != 0u, &extra);
+${queued ? `    if (graphSuspended) {
+      if (graphSave != 0u) {
+        guideBranch = branch;
+        saveGuideState(&extra);${viewport ? `
+        let g = &${graphSlot('graphSave-1u', 'guides')};
+        (*g).sampled = graphReflectance(sampledMaterial);
+        (*g).other = graphReflectance(otherMaterial);` : ''}
+      }
+      return;
+    }
+    guideDepth = 0;` : ''}
     if (!complete && task.mode == REPLAY_BOTH && extra.guideRemain < 1.0) {
       // Keep the accumulated opaque/metal tint on an exhausted walk.
       finishGuideBlend(&extra, extra.guideOwnNormal);
@@ -196,7 +215,7 @@ fn startGuidePair(si: ptr<function, SurfaceInteraction>, eye: vec3f, bsdf: OpenP
     task.albedoOrDirection = beauty.direction;
     (*si).albedoSampled = true;
   }
-${split ? `  (*aux).pair.share = abs(task.weight);
+${split || queued ? `  (*aux).pair.share = abs(task.weight);
   pending = task;
   deferGuide = task.mode == REPLAY_BOTH;` : `  resolveGuideTask(task, aux);
   if (task.mode == REPLAY_BOTH) { combinePair(aux); }`}${viewport ? `
@@ -211,6 +230,7 @@ fn pairedGuide(${guideEntry(edge, true)}
   let idx = coord.x + coord.y * u32(outputSize.x);
   if (taskWeight(slotId) == 0.0) { return; }
   let task = loadTask(slotId);
+  rasterIndex = idx;
   samplingPixel = rasterPixel(coord);
   pixelSampleIndex = u32(outNormal[idx].a) + rtUniform.sampleSequenceOffset - u32(rtUniform.varianceMoments != 0);
   samplingBounce = 0u;

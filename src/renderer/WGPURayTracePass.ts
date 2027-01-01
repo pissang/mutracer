@@ -1,3 +1,4 @@
+import type {TileRow} from './traceTiles.js';
 import {getWebGPUErrorMessage, joinWebGPUErrors, isWebGPUPipelineSpecializationFailure,
   editingStructure, editingShaderCapabilities, type TraceInputs, sameTraceInputs, type TraceRequest, type TraceVariant, deviceCompileProfile, shaderCompilationNow, traceDiagnostics, requestTracePipelines, requestMaterialPipelines, traceQueryStage} from './traceCompilation.js';
 export {getWebGPUErrorMessage, isWebGPUPipelineSpecializationFailure} from './traceCompilation.js';
@@ -50,7 +51,7 @@ import {
   writeTraceSampling
 } from './sceneAssembly.js';
 import {reflectionCaptureStorageBuffers, tracePipelineLayout} from './tracePipelineLayout.js';
-import {CONTINUATION_BINDING, fitsMaterialQueue, continuationMode, requestedContinuation, ContinuationResources, dispatchTrace, type TraceContinuation} from './volumeContinuation.js';
+import {CONTINUATION_BINDING, volumeGuideReplay, materialStages, fitsMaterialQueue, continuationMode, requestedContinuation, ContinuationResources, dispatchTrace, type TraceContinuation} from './volumeContinuation.js';
 import {WGPUBindlessMaterialData} from './WGPUBindlessMaterialData.js';
 import {WGPUBindlessTextures} from './WGPUBindlessTextures.js';
 import {bindlessShaderSource} from './wgpuBindlessSource.js';
@@ -458,10 +459,11 @@ class WGPURayTracePass {
   // Fold scene invariants before backend inlining; runtime edits use uniforms.
   private _bakePipelineConstants = true;
   private _materialRejected = false;
+  private _volumeReplay = false;
   get materialQueue() {
     return this._activeVariant?.material ? this._queues?.current?.buffer : undefined;
   }
-
+  get materialStages() { return this._activeVariant?.material; }
   // Request the replay before another target can observe an empty active variant.
   rejectMaterialQueue() {
     this._materialRejected = true;
@@ -754,6 +756,7 @@ class WGPURayTracePass {
         return;
       }
       this._rtUniform.views.sceneFeatureFlags[0] = wgpuSceneFeatureFlags(graphConstants);
+      this._volumeReplay = volumeGuideReplay(graphConstants);
       const lean = request(false, graphPlan);
       let chosen = lean;
       if (this.shaderPrefetch === 'editing') {
@@ -930,9 +933,9 @@ class WGPURayTracePass {
       this._needsUpdateBindGroups = true;
     }
     this._canTraceOldGraph = false;
-    const mode = variant.material ? 'material' : variant.continuation;
+    const mode = variant.material ?? variant.continuation;
     if (mode) this._queues ??= new ContinuationResources();
-    this._queues?.use(this._device, WORKGROUP_SIZE, mode);
+    this._queues?.use(this._device, WORKGROUP_SIZE, mode, this._width, this._height);
     if (this._activeVariant !== variant) {
       this._activeVariant = variant;
       this._rayTracePipeline = variant.pipeline;
@@ -988,16 +991,11 @@ class WGPURayTracePass {
     const photonEmitter = photonMapping ? this._photonMap?.emission : undefined;
     const continuation = shader.continuation && continuationMode(shader.continuation, this._device.limits, constants, WORKGROUP_SIZE,
       !!(!bake || hasAlpha || unifiedEditingQueries || bindless || captureReflections || transport || causticKey || lightTracing || photonMapping || causticDiagnostics.debugGroup >= 0));
-    const splitGuide = !!(Number(constants.MATERIAL_CAPABILITIES) & MATERIAL_SHADER_CAPABILITIES.transmission) &&
-      !constants.HAS_VOLUMES && !constants.SPECTRAL && !continuation && !bindless &&
-      !photonMapping && !lightTracing && !hasAlpha && !transport && constants.SAMPLING_PATTERN === samplingPatternCode('sobol') &&
-      canStoreGuides(this._device.limits) && this._device.limits.maxStorageBuffersPerShaderStage >= reflectionCaptureStorageBuffers(false);
     const variant: TraceVariant = {
       continuation,
       graphKey: graphShaderKey(shader.graphPlan), graphRevision: this.graphs.revision, baseSignature: shader.baseSignature,
       status: 'pending', capabilities: shader.capabilities, structureKey: shader.structureKey,
-      settled: undefined!,
-      diagnostics: traceDiagnostics(splitGuide)
+      settled: undefined!, diagnostics: traceDiagnostics(false)
     };
     const device = this._device, groupIndices = bindless ? [0, 1] : [0, 1, 2];
     let startedAt = 0;
@@ -1009,14 +1007,19 @@ class WGPURayTracePass {
       if (shader.world) await loadMaterialGraphRuntime();
       const hooks = (split: boolean) => ({
         ...materialGraphShader(shader.graphPlan, !!constants.USE_ANISOTROPY_DIRECTIONS || !!constants.USE_COAT_NORMAL_FRAMES, !lightTracing && !photonMapping, shader.world,
-          split && shader.graphPlan.key && !continuation && !splitGuide && !bindless && !transport && !causticKey &&
+          split && shader.graphPlan.key && !continuation && !bindless && !transport && !causticKey &&
           !captureReflections && bake && !unifiedEditingQueries &&
           !lightTracing && !photonMapping && causticDiagnostics.debugGroup < 0 &&
-          fitsMaterialQueue(device.limits, WORKGROUP_SIZE) ? materialQueueOptions(constants, constants.SAMPLING_PATTERN, hasAlpha) : undefined),
+          fitsMaterialQueue(device.limits, WORKGROUP_SIZE) ? materialQueueOptions(constants, constants.SAMPLING_PATTERN, hasAlpha, {runtimeVertexLayout}) : undefined),
         materialXNormals: !!constants.USE_MATERIALX_NORMAL_MAPS,
         causticGraphFlags
       });
       const materialHooks = hooks(!this._materialRejected);
+      const splitGuide = !materialHooks.deferred && !!(Number(constants.MATERIAL_CAPABILITIES) & MATERIAL_SHADER_CAPABILITIES.transmission) &&
+        !constants.HAS_VOLUMES && !constants.SPECTRAL && !continuation && !bindless &&
+        !photonMapping && !lightTracing && !hasAlpha && !transport && constants.SAMPLING_PATTERN === samplingPatternCode('sobol') &&
+        canStoreGuides(this._device.limits) && this._device.limits.maxStorageBuffersPerShaderStage >= reflectionCaptureStorageBuffers(false);
+      if (splitGuide) variant.diagnostics = traceDiagnostics(true);
       const emitterSource = (mode: 'lightTracing' | 'photonMapping') => {
         let code = getCausticsRuntime()!.causticLightCompute(constants, blasLayoutMask, hasDisplacement, mode, '',
           causticDiagnostics.fullEmissionRandom !== false, true, true, false, true,
@@ -1109,8 +1112,9 @@ class WGPURayTracePass {
       const scope = device.popErrorScope().catch(() => null);
       let pipeline: GPUComputePipeline;
       try {
-        if (graphRequest) [[pipeline, variant.guidePipeline], variant.material] = await Promise.all([request, graphRequest]);
-        else [pipeline, variant.guidePipeline] = await request;
+        const [trace, stages] = await Promise.all([request, graphRequest]);
+        [pipeline, variant.guidePipeline] = trace;
+        if (stages) variant.material = materialStages(stages, constants, materialHooks);
         // Calibrates this device's compile speed (cache hits and queueing are detected there).
         const {ms, overlapMs} = clock.end(timing, shaderCompilationNow());
         this.graphs.observeCompile(shader.graphPlan, source.bytes, ms, overlapMs);
@@ -1540,7 +1544,7 @@ class WGPURayTracePass {
     clear: boolean,
     tiles: [number, number],
     timing?: WGPURayTraceTimingCapture,
-    accumulatedSamples = 0, singleWave = false
+    accumulatedSamples = 0, waveBudget = 0, row?: TileRow
   ) {
     // Update light buffer.
     if (this._needsUpdateAnalyticLightsBuffer) {
@@ -1565,8 +1569,9 @@ class WGPURayTracePass {
     const [dispatchWidth, dispatchHeight] = tileDispatch(this._boundTargets && this._adaptiveByTarget?.get(this._activeTarget)?.work,
       accumulatedSamples, offset, this._width, this._height, WORKGROUP_SIZE);
 
-    // Update other uniforms
-    this._device.queue.writeBuffer(this._uniforms.rtUniform, 0, this._rtUniform.buffer);
+    if (row) encoder.copyBufferToBuffer(row.buffer, row.offset, this._uniforms.rtUniform,
+      offset.byteOffset + 3 * offset.BYTES_PER_ELEMENT, offset.BYTES_PER_ELEMENT);
+    else this._device.queue.writeBuffer(this._uniforms.rtUniform, 0, this._rtUniform.buffer);
 
     if (clear) {
       encoder.clearBuffer(this._outColorBuffer);
@@ -1640,10 +1645,11 @@ class WGPURayTracePass {
       this._targetOutputs.get(this._activeTarget)!.guide!.dispatch(pass, this._rayTracePipeline,
         this._activeVariant.guidePipeline, this._rayTraceBindGroups, dispatchWidth, dispatchHeight);
     } else {
-      const stages = this._activeVariant?.material;
+      const material = this._activeVariant?.material;
       dispatchTrace(pass, this._rayTracePipeline, this._rayTraceBindGroups, dispatchWidth, dispatchHeight,
         this._transport?.workgroupSize ?? WORKGROUP_SIZE, this._queues?.current, this,
-        stages && {stages, bounces: this._rtUniform.views.bounces[0], volume: !!this._constants.HAS_VOLUMES, singleWave});
+        material && {...material, bounces: this._rtUniform.views.bounces[0], volume: !!this._constants.HAS_VOLUMES,
+          waveBudget, replay: this._volumeReplay, guides: !!this._rtUniform.views.reflectedMetalGuides[0]});
     }
     pass.end();
     if (this._lightTracing && this._causticLight) {
@@ -1791,10 +1797,10 @@ class WGPURayTracePass {
     return changed;
   }
 
-  setSampleSequenceOffset(offset: number, sqrtRoulette = false, volumeSamples?: number | 'auto') {
+  setSampleSequenceOffset(offset: number, sqrtRoulette = false, volumeSamples?: number | 'auto', adjacentRows = false) {
     const {sampleSequenceOffset, sceneFeatureFlags} = this._rtUniform.views;
     sampleSequenceOffset[0] = offset;
-    sceneFeatureFlags[0] = samplingFlags(sceneFeatureFlags[0], sqrtRoulette, volumeSamples);
+    sceneFeatureFlags[0] = samplingFlags(sceneFeatureFlags[0], sqrtRoulette, volumeSamples, adjacentRows);
   }
 
   setVarianceMoments(enabled: boolean) {
@@ -2528,10 +2534,7 @@ class WGPURayTracePass {
 
   private _updateMaterialConstants(materials: OpenPBRMaterial[], materialData: MaterialTable | WGPUBindlessMaterialData, mergedGeometry: Geometry) {
     materials = materialData.capabilityMaterials ?? materials;
-    const hasTransmission = materials.some((m) => m.transmissionWeight > 0);
-    if (hasTransmission !== this._hasTransmission) {
-      this._hasTransmission = hasTransmission;
-    }
+    this._hasTransmission = materials.some(m => m.transmissionWeight > 0);
 
     this._hasShadowCatcher = materials.some((m) => m.shadowCatcher);
 
@@ -2999,19 +3002,13 @@ class WGPURayTracePass {
   setJitter(x: number, y: number, previewSamples = 0) {
     const flags = this._rtUniform.views.sceneFeatureFlags;
     flags[0] = previewFlags(flags[0], previewSamples);
-    const arr = this._rtUniform.views.jitter;
-    arr[0] = x;
-    arr[1] = y;
-
+    this._rtUniform.views.jitter[0] = x;
+    this._rtUniform.views.jitter[1] = y;
     this._device.queue.writeBuffer(this._uniforms.cameraUniform, 0, this._cameraUniformData());
   }
 
   setSampleTiles(columns: number, rows: number, tileX: number, tileY: number) {
-    const arr = this._rtUniform.views.scaleOffset;
-    arr[0] = columns;
-    arr[1] = rows;
-    arr[2] = tileX;
-    arr[3] = tileY;
+    this._rtUniform.views.scaleOffset.set([columns, rows, tileX, tileY]);
   }
 
   setSampleCount(sampleCount: number) {

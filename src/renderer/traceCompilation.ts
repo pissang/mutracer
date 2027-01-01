@@ -1,7 +1,7 @@
 import {WGPU_SCENE_FEATURE_BITS} from './WGPUSceneFeatures.js';
 import {MATERIAL_TEXTURE_FEATURE_BITS} from './materialTextureSlots.js';
 import {ALL_MATERIAL_SHADER_CAPABILITIES, LIGHT_SHADER_CAPABILITIES} from './shaderCapabilities.js';
-import type {TraceContinuation} from './volumeContinuation.js';
+import type {TraceContinuation, MaterialStages} from './volumeContinuation.js';
 import type {GraphPlan} from './materialGraph/state.js';
 import type {SceneEnvironmentCache} from './sceneLightChanges.js';
 import type {ShaderCapabilities} from './shaderCapabilities.js';
@@ -115,7 +115,7 @@ export function sameTraceInputs(previous: TraceInputs | undefined, next: TraceIn
 
 /** One compiled shader configuration. Its compilation task owns all of these fields. */
 export interface TraceVariant {
-  material?: GPUComputePipeline[];
+  material?: MaterialStages;
   guidePipeline?: GPUComputePipeline;
   continuation?: TraceContinuation;
   graphKey: string;

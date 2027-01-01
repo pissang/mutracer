@@ -9,7 +9,12 @@ use std::sync::{
 /// Maximum rays or photons in one dispatch once measurements prove the
 /// scene fast. Multiple of the 64-lane emission workgroup and 8x8 raster tile.
 pub(crate) const BEAUTY_RAYS: u32 = 256 * 1024;
+// Each material sweep pays for the entire indirect graph and resume chain.
+pub(crate) const MATERIAL_RAYS: u32 = 4 * 1024 * 1024;
 pub(crate) const FRAGMENT_MIN: u32 = 256 * 1024;
+pub(crate) const FRAGMENT_COLD: u32 = 2 * FRAGMENT_MIN;
+pub(crate) const FRAGMENT_STEP: u32 = FRAGMENT_COLD / 4;
+pub(crate) const FRAGMENT_MAX: u32 = 2 * FRAGMENT_COLD;
 /// Conservative cold-start ray/photon cap used before reliable GPU timing
 /// exists for a scene and workload class.
 pub(crate) const FINE_RAYS: u32 = 80 * 1024;
@@ -162,6 +167,17 @@ impl Profile {
         self.hangs = self.hangs.saturating_add(1);
     }
 
+    // Avoid paying for another chain on a mostly empty tail. Leave the
+    // normal backoff in control after a slow observation or device hang.
+    fn material_rays(&self, recovering: bool) -> u32 {
+        let base = self.effective_rays(recovering);
+        if recovering || self.hangs != 0 || base < FINE_RAYS {
+            base
+        } else {
+            MATERIAL_RAYS
+        }
+    }
+
     fn effective_rays(&self, recovering: bool) -> u32 {
         let cap = self.current_rays.min(self.max_rays);
         if recovering {
@@ -237,16 +253,6 @@ impl Governor {
         self.profile_copy(kind, scene_id).effective_rays(recovering)
     }
 
-    /// Returns the strip sweep for a non-preview raster dispatch on this device.
-    pub(crate) fn sweep(
-        &self,
-        kind: WorkloadKind,
-        scene_id: u64,
-        recovering: bool,
-    ) -> sampling_batch::dispatch::Sweep {
-        sampling_batch::dispatch::Sweep::Rays(self.ray_budget(kind, scene_id, recovering))
-    }
-
     // Start with enough work for a full 540p raster. Expensive passes can
     // back off below the cold budget without changing the recovery floor.
     pub(crate) fn fragment_budget(
@@ -259,19 +265,32 @@ impl Governor {
         if recovering || profile.hangs > 0 {
             return MIN_RAYS;
         }
-        const COLD: u32 = 512 * 1024;
-        const MAX: u32 = 2 * COLD;
         const TARGET_MS: f64 = 44.;
         let cold = if kind == WorkloadKind::SurfaceAov {
-            MAX
+            FRAGMENT_MAX
         } else {
-            COLD
+            FRAGMENT_COLD
         };
         profile.ms_per_mray.map_or(cold, |ms| {
             let pixels = (TARGET_MS * 1e6 / ms) as u32;
             // Quantize to keep prepared batches reusable under timing noise.
-            pixels.clamp(FRAGMENT_MIN, MAX).next_multiple_of(COLD / 4)
+            pixels
+                .clamp(FRAGMENT_MIN, FRAGMENT_MAX)
+                .next_multiple_of(FRAGMENT_STEP)
         })
+    }
+
+    pub(crate) fn material_budget(
+        &self,
+        scene_id: u64,
+        recovering: bool,
+        pressure: Option<&StripPressure>,
+    ) -> u32 {
+        if pressure.is_some_and(|p| p.contended) {
+            return MIN_RAYS;
+        }
+        self.profile_copy(WorkloadKind::Beauty, scene_id)
+            .material_rays(recovering)
     }
 
     pub(crate) fn temporal_budget(
@@ -479,313 +498,4 @@ pub(crate) fn submit_paced_strips(
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn slow_in_flight_strip_shrinks_unsubmitted_rows_without_gaps() {
-        use sampling_batch::dispatch::Raster;
-        let raster = Raster::new([1920, 1083], 8);
-        let mut pressure = StripPressure::default();
-        let kind = WorkloadKind::Beauty;
-        let mut profile = Profile::cold(kind);
-        assert_eq!(
-            pressure.temporal_budget(kind, profile, false, true),
-            REPLAY_RAYS
-        );
-        profile.observe(1920 * 8, 0.3);
-        let budget = |q: &StripPressure, p| q.temporal_budget(kind, p, false, true);
-        let mut y = 0;
-        for expected in [0, 40] {
-            let (row, _, rays) = raster
-                .next_strip(&mut y, budget(&pressure, profile))
-                .unwrap();
-            assert_eq!((row, rays), (expected, 1920 * 40));
-            pressure.submit(rays);
-        }
-        pressure.retire(
-            native_completion::StripTiming {
-                gpu_ms: Some(COMPUTE_TARGET_MS * 1.5),
-                queue_ms: Some(2.),
-            },
-            |rays, ms| profile.observe(u64::from(rays), ms),
-        );
-        assert_eq!(pressure.ahead(), STRIPS_AHEAD);
-        let (row, _, rays) = raster
-            .next_strip(&mut y, budget(&pressure, profile))
-            .unwrap();
-        assert_eq!((row, rays, y), (80, 1920 * 16, 96));
-        pressure.submit(rays);
-        // The second already-submitted strip still carries the original size.
-        pressure.retire(
-            native_completion::StripTiming {
-                gpu_ms: Some(COMPUTE_TARGET_MS * 2.5),
-                queue_ms: Some(2.),
-            },
-            |rays, ms| {
-                assert_eq!(rays, 1920 * 40);
-                profile.observe(u64::from(rays), ms);
-            },
-        );
-        let mut covered = y;
-        while let Some((row, _, rays)) = raster.next_strip(&mut y, budget(&pressure, profile)) {
-            assert_eq!(row, covered);
-            assert_eq!(rays, 1920 * (1083 - row).min(8));
-            covered += rays / 1920;
-        }
-        assert_eq!(covered, 1083);
-    }
-
-    #[test]
-    fn external_queue_delay_limits_only_the_current_frame() {
-        let mut pressure = StripPressure::default();
-        let mut profile = Profile::cold(WorkloadKind::Beauty);
-        profile.observe(1920 * 8, 0.3);
-        let budget =
-            |p: &StripPressure| p.temporal_budget(WorkloadKind::Beauty, profile, false, true);
-        assert_eq!(budget(&pressure), FINE_RAYS);
-        pressure.submit(FINE_RAYS);
-        pressure.retire(
-            native_completion::StripTiming {
-                gpu_ms: Some(4.),
-                queue_ms: Some(20.),
-            },
-            |_, ms| assert_eq!(ms, 4.),
-        );
-        assert_eq!(pressure.ahead(), 1);
-        assert_eq!(budget(&pressure), MIN_RAYS);
-        assert!((1..=2).contains(&pressure.yield_interval().unwrap().as_millis()));
-        let fresh = StripPressure::default();
-        assert_eq!(fresh.ahead(), STRIPS_AHEAD);
-        assert_eq!(budget(&fresh), FINE_RAYS);
-        assert!(fresh.yield_interval().is_none());
-        assert!(Profile::cold(WorkloadKind::SurfaceAov).effective_rays(false) < FINE_RAYS);
-    }
-
-    #[test]
-    fn guide_budget_tracks_actual_probe_size_and_backs_off_in_sweep() {
-        let kind = WorkloadKind::SurfaceAov;
-        let mut profile = Profile::cold(kind);
-        for _ in 0..6 {
-            profile.observe(1920 * 16, 0.4);
-        }
-        let mut pressure = StripPressure::default();
-        let budget = |p: &StripPressure| p.temporal_budget(kind, profile, false, true);
-        let sample = |p: &mut StripPressure, rays, ms, wall_ms| {
-            p.submit(rays);
-            p.retire(
-                native_completion::StripTiming {
-                    gpu_ms: Some(ms),
-                    queue_ms: Some(wall_ms - ms),
-                },
-                |_, _| {},
-            );
-        };
-        pressure.begin_sweep(true);
-        assert_eq!(budget(&pressure), VIEWPORT_RAYS);
-        sample(&mut pressure, 1920 * 8, 0.23, 1.);
-        assert_eq!(budget(&pressure), BEAUTY_RAYS);
-        let raster = sampling_batch::dispatch::Raster::new([1920, 1080], 8);
-        let mut y = 8;
-        let mut count = 1;
-        while let Some((_, _, rays)) = raster.next_strip(&mut y, budget(&pressure)) {
-            count += 1;
-            sample(&mut pressure, rays, 1.7, 2.);
-        }
-        assert_eq!((count, y), (9, 1080));
-        assert_eq!(budget(&pressure), BEAUTY_RAYS);
-        assert_eq!(
-            pressure.temporal_budget(kind, profile, true, true),
-            REPLAY_RAYS
-        );
-        sample(&mut pressure, 1920 * 136, 18., 19.);
-        assert_eq!(budget(&pressure), VIEWPORT_RAYS);
-
-        // The same elapsed time on a smaller probe leaves too little headroom.
-        pressure.begin_sweep(true);
-        sample(&mut pressure, 1920 * 8, 0.5, 1.);
-        sample(&mut pressure, 1920 * 40, 0.6, 1.);
-        assert_eq!(budget(&pressure), FINE_RAYS);
-        pressure.begin_sweep(true);
-        sample(&mut pressure, 1920 * 16, 0.5, 1.);
-        assert_eq!(budget(&pressure), BEAUTY_RAYS);
-        sample(&mut pressure, 1920 * 136, 1., 30.);
-        assert_eq!(budget(&pressure), FINE_RAYS);
-        assert_eq!(pressure.ahead(), 1);
-    }
-
-    #[test]
-    fn cheap_guides_coalesce_under_pressure_without_lifting_replay_caps() {
-        use sampling_batch::dispatch::Raster;
-        let mut pressure = StripPressure::default();
-        let kind = WorkloadKind::SurfaceAov;
-        let mut profile = Profile::cold(kind);
-        // A queued beauty strip limits concurrency for the rest of this frame.
-        pressure.submit(VIEWPORT_RAYS);
-        pressure.retire(
-            native_completion::StripTiming {
-                gpu_ms: Some(7.),
-                queue_ms: Some(23.),
-            },
-            |_, _| {},
-        );
-        let fast = native_completion::StripTiming {
-            gpu_ms: Some(0.23),
-            queue_ms: Some(0.77),
-        };
-        let budget = |p: &StripPressure, profile| p.temporal_budget(kind, profile, false, true);
-        assert_eq!(budget(&pressure, profile), MIN_RAYS);
-        pressure.begin_sweep(true);
-        pressure.submit(MIN_RAYS);
-        pressure.retire(fast, |_, _| {});
-        assert_eq!(budget(&pressure, profile), VIEWPORT_RAYS);
-        // A late center completion must not qualify the material pass.
-        pressure.submit(VIEWPORT_RAYS);
-        pressure.begin_sweep(true);
-        pressure.retire(fast, |_, _| {});
-        assert_eq!(budget(&pressure, profile), MIN_RAYS);
-        for _ in 0..2 {
-            profile.observe(1920 * 16, 0.4);
-        }
-        let raster = Raster::new([1920, 1080], 8);
-        let mut y = 0;
-        let mut count = 0;
-        while let Some((_, _, rays)) = raster.next_strip(&mut y, budget(&pressure, profile)) {
-            count += 1;
-            pressure.submit(rays);
-            pressure.retire(fast, |_, _| {});
-        }
-        assert_eq!((count, y), (28, 1080));
-        assert_eq!(pressure.ahead(), 1);
-        assert!(pressure.yield_interval().is_some());
-        assert_eq!(
-            pressure.temporal_budget(kind, profile, true, true),
-            REPLAY_RAYS
-        );
-        let mut capped = profile;
-        capped.record_hang(REPLAY_RAYS);
-        assert_eq!(budget(&pressure, capped), MIN_RAYS);
-        pressure.submit(FINE_RAYS);
-        pressure.retire(
-            native_completion::StripTiming {
-                gpu_ms: Some(STRIP_GROWTH_MS),
-                ..fast
-            },
-            |_, _| {},
-        );
-        assert_eq!(budget(&pressure, profile), MIN_RAYS);
-        pressure.begin_sweep(false);
-        pressure.submit(MIN_RAYS);
-        pressure.retire(fast, |_, _| {});
-        assert_eq!(budget(&pressure, profile), MIN_RAYS);
-    }
-
-    #[test]
-    fn contended_guides_project_each_sweep_without_relaxing_queue_or_recovery_limits() {
-        let kind = WorkloadKind::SurfaceAov;
-        let profile = Profile::cold(kind);
-        let mut pressure = StripPressure::default();
-        let budget = |p: &StripPressure| p.temporal_budget(kind, profile, false, true);
-        let sample = |p: &mut StripPressure, rays, ms| {
-            p.submit(rays);
-            p.retire(
-                native_completion::StripTiming {
-                    gpu_ms: Some(ms),
-                    queue_ms: Some(QUEUE_BACKOFF_MS + 1.),
-                },
-                |_, _| {},
-            );
-        };
-        sample(&mut pressure, MIN_RAYS, 1.);
-        pressure.begin_sweep(true);
-        assert_eq!(budget(&pressure), MIN_RAYS);
-        sample(&mut pressure, MIN_RAYS, LIGHT_AOV_MS);
-        assert_eq!(budget(&pressure), VIEWPORT_RAYS);
-        sample(&mut pressure, VIEWPORT_RAYS, STRIP_GROWTH_MS * 0.75);
-        assert_eq!(budget(&pressure), VIEWPORT_RAYS);
-        assert_eq!(
-            pressure.temporal_budget(kind, profile, true, true),
-            REPLAY_RAYS
-        );
-        let mut capped = profile;
-        capped.record_hang(REPLAY_RAYS);
-        assert_eq!(
-            pressure.temporal_budget(kind, capped, false, true),
-            MIN_RAYS
-        );
-
-        pressure.begin_sweep(true);
-        assert_eq!(budget(&pressure), MIN_RAYS);
-        sample(&mut pressure, MIN_RAYS, STRIP_GROWTH_MS / 2.);
-        assert_eq!(budget(&pressure), MIN_RAYS * 2);
-        sample(&mut pressure, MIN_RAYS * 2, STRIP_GROWTH_MS / 4.);
-        assert_eq!(budget(&pressure), MIN_RAYS * 2);
-        sample(&mut pressure, MIN_RAYS * 2, STRIP_GROWTH_MS);
-        assert_eq!(budget(&pressure), MIN_RAYS);
-        assert_eq!(pressure.ahead(), 1);
-        assert!(pressure.yield_interval().is_some());
-    }
-
-    #[test]
-    fn cold_start_is_conservative_and_scales_up_with_hysteresis() {
-        let mut p = Profile::default();
-        assert_eq!(p.effective_rays(false), FINE_RAYS);
-        assert_eq!(p.effective_rays(true), REPLAY_RAYS);
-        // First fast observation starts hysteresis streak without growing yet.
-        p.observe(80_000, 0.5);
-        assert_eq!(p.effective_rays(false), FINE_RAYS);
-        // Second fast observation doubles up toward BEAUTY_RAYS.
-        p.observe(80_000, 0.5);
-        assert_eq!(p.effective_rays(false), FINE_RAYS * 2);
-        // Two more fast observations reach BEAUTY_RAYS.
-        p.observe(160_000, 1.0);
-        p.observe(160_000, 1.0);
-        assert_eq!(p.effective_rays(false), BEAUTY_RAYS);
-    }
-
-    #[test]
-    fn slow_observations_back_off_immediately() {
-        let mut p = Profile::default();
-        p.observe(80_000, COMPUTE_TARGET_MS * 2.5);
-        let budget = p.effective_rays(false);
-        assert_eq!(budget, 20_000);
-    }
-
-    #[test]
-    fn recoverable_hang_imposes_sticky_ceiling_below_failing_granularity() {
-        let mut p = Profile::default();
-        p.record_hang(FINE_RAYS);
-        assert_eq!(p.effective_rays(false), REPLAY_RAYS);
-        assert_eq!(p.effective_rays(true), REPLAY_RAYS);
-        // Even after many fast observations, the sticky hang cap must hold.
-        for _ in 0..10 {
-            p.observe(20_000, 0.1);
-        }
-        assert_eq!(p.effective_rays(false), REPLAY_RAYS);
-        // A second hang at REPLAY_RAYS drops to MIN_RAYS.
-        p.record_hang(REPLAY_RAYS);
-        assert_eq!(p.effective_rays(false), MIN_RAYS);
-    }
-
-    #[test]
-    fn reuse_only_measured_single_strip_costs_until_a_hang() {
-        let mut p = Profile::default();
-        assert_eq!(p.sample_ms(32_000), None);
-        p.observe(80_000, 4.);
-        assert_eq!(p.sample_ms(40_000), Some(2.));
-        assert_eq!(p.sample_ms(100_000), None);
-        p.observe(80_000, 20.);
-        assert_eq!(p.sample_ms(40_000), Some(10.));
-        p.record_hang(80_000);
-        p.observe(20_000, 1.);
-        assert_eq!(p.sample_ms(10_000), None);
-    }
-
-    #[test]
-    fn cold_start_sample_budget_bounds_total_rays() {
-        assert_eq!(Governor::cold_start_samples(32 * 32, 4), 4);
-        assert_eq!(Governor::cold_start_samples(256 * 256, 4), 1);
-        assert_eq!(Governor::cold_start_samples(640 * 360, 4), 1);
-        assert_eq!(Governor::cold_start_samples(1920 * 1080, 4), 1);
-    }
-}
+mod tests;

@@ -1,4 +1,4 @@
-import {LIGHT_SHADER_CAPABILITIES} from '../shaderCapabilities.js';
+import {LIGHT_SHADER_CAPABILITIES, MATERIAL_SHADER_CAPABILITIES} from '../shaderCapabilities.js';
 import type Geometry from '../../scene/Geometry.js';
 import type {GraphPlan} from './state.js';
 
@@ -30,6 +30,7 @@ export function materialGraphConstants(constants:Record<string,boolean|number>,p
     if(terminal('fuzzWeight'))result.HAS_FUZZ=true;
     if(terminal('thinFilmWeight'))result.HAS_THIN_FILM=true;
     result.MATERIAL_CAPABILITIES=Number(result.MATERIAL_CAPABILITIES) |
-        (terminal('transmissionWeight')?1:0) | (terminal('baseMetalness')?2:0);
+        (terminal('transmissionWeight') ? MATERIAL_SHADER_CAPABILITIES.transmission : 0) |
+        (terminal('baseMetalness') ? MATERIAL_SHADER_CAPABILITIES.metal : 0);
     return result;
 }

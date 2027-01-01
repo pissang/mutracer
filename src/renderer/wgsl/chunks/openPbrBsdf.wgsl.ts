@@ -945,11 +945,6 @@ ${hasCoatNormals ? /* wgsl */ `    prepared.coatViewLocal = openpbr_to_local(pre
         ),
         material.thinWalled
     );
-    let metalFresnelEstimate = material.specularWeight * openpbr_metal_fresnel(
-        viewCosine,
-        material.baseWeight * material.baseColor,
-        material.specularColor
-    );
     let transmissionFresnel = select(
         openpbr_dielectric_fresnel(viewCosine, prepared.transmissionReflectionIor),
         openpbr_thin_wall_fresnel(openpbr_dielectric_fresnel(viewCosine, prepared.transmissionReflectionIor)),
@@ -987,21 +982,23 @@ ${pairGuides ? '    }\n' : ''}
         prepared.coatBaseScale = openpbr_coat_passage(material, ${hasCoatNormals ? 'coatViewCosine' : 'viewCosine'})
             * (1.0 - prepared.weights[OPENPBR_LOBE_COAT] * coatEnergy) * openpbr_coat_darkening(prepared);
     }
-    prepared.probabilities[OPENPBR_LOBE_METAL] = prepared.weights[OPENPBR_LOBE_METAL]
-        * openpbr_luminance(metalFresnelEstimate);
-    prepared.metalMsScale = vec3f(0.0);
-    prepared.metalMsFactor = 0.0;
-    prepared.metalMsProbability = 0.0;
-    // Reference suppresses loss below roughness .04 and uses the original
-    // isotropic alpha even when the single-scattering lobe is anisotropic.
-    if ((material.specularRoughness >= 0.04) & (prepared.weights[OPENPBR_LOBE_METAL] > 0.0)) {
-        let averageFresnel = openpbr_metal_average_fresnel(material.baseWeight * material.baseColor, material.specularColor);
-        prepared.metalMsScale = material.specularWeight * averageFresnel * averageFresnel;
-        let viewLoss = openpbr_metal_energy_complement(prepared.specularAlpha, viewCosine);
-        prepared.metalMsFactor = viewLoss / max(openpbr_metal_average_energy_complement(prepared.specularAlpha), 1e-12);
-        let msEstimate = prepared.weights[OPENPBR_LOBE_METAL] * openpbr_luminance(prepared.metalMsScale) * viewLoss;
-        prepared.probabilities[OPENPBR_LOBE_METAL] += msEstimate;
-        prepared.metalMsProbability = msEstimate / max(prepared.probabilities[OPENPBR_LOBE_METAL], 1e-12);
+    if (material.baseMetalness > 0.0) {
+        let metalColor = material.baseWeight * material.baseColor;
+        let metalFresnelEstimate = material.specularWeight
+            * openpbr_metal_fresnel(viewCosine, metalColor, material.specularColor);
+        prepared.probabilities[OPENPBR_LOBE_METAL] = prepared.weights[OPENPBR_LOBE_METAL]
+            * openpbr_luminance(metalFresnelEstimate);
+        // Reference suppresses loss below roughness .04 and uses the original
+        // isotropic alpha even when the single-scattering lobe is anisotropic.
+        if (material.specularRoughness >= 0.04) {
+            let averageFresnel = openpbr_metal_average_fresnel(metalColor, material.specularColor);
+            prepared.metalMsScale = material.specularWeight * averageFresnel * averageFresnel;
+            let viewLoss = openpbr_metal_energy_complement(prepared.specularAlpha, viewCosine);
+            prepared.metalMsFactor = viewLoss / max(openpbr_metal_average_energy_complement(prepared.specularAlpha), 1e-12);
+            let msEstimate = prepared.weights[OPENPBR_LOBE_METAL] * openpbr_luminance(prepared.metalMsScale) * viewLoss;
+            prepared.probabilities[OPENPBR_LOBE_METAL] += msEstimate;
+            prepared.metalMsProbability = msEstimate / max(prepared.probabilities[OPENPBR_LOBE_METAL], 1e-12);
+        }
     }
     prepared.probabilities[OPENPBR_LOBE_SPECULAR] = prepared.weights[OPENPBR_LOBE_SPECULAR]
         * openpbr_luminance(dielectricFresnelEstimate);
@@ -1130,7 +1127,7 @@ ${hasCoatNormals ? /* wgsl */ `
     if (evaluateDielectric) {
         fresnels[0] = vec3f(openpbr_substrate_fresnel(prepared, dielectricViewHalf, reflection));
     }
-    if (evaluateMetal) {
+    if (evaluateMetal && HAS_THIN_FILM) {
         fresnels[1] = openpbr_metal_fresnel(viewHalf, material.baseWeight * material.baseColor, material.specularColor);
     }
     if (HAS_THIN_FILM & (material.thinFilmWeight > 0.0)) {
@@ -1213,7 +1210,9 @@ ${hasCoatNormals ? /* wgsl */ `
         }
 
         if ((prepared.weights[OPENPBR_LOBE_METAL] > 0.0) & allowMetal) {
-            let fresnel = material.specularWeight * fresnels[1];
+            // Without thin film the conductor Fresnel is only needed here.
+            let fresnel = material.specularWeight * select(
+                openpbr_metal_fresnel(viewHalf, material.baseWeight * material.baseColor, material.specularColor), fresnels[1], HAS_THIN_FILM);
             response += prepared.weights[OPENPBR_LOBE_METAL] * openpbr_eval_microfacet_reflection(
                 material,
                 viewLocal,

@@ -1,31 +1,34 @@
-import {CONTINUATION_BINDING, graphBins, graphBlock, graphSlot, graphCapacity, graphCounters, queueHeaderFields, WORKGROUP_SIZE} from '../continuationLayout.js';
+import {CONTINUATION_BINDING, graphBins, graphBlock, graphSlot, graphCounters, queueHeaderFields, WORKGROUP_SIZE} from '../continuationLayout.js';
+import {guideStorage} from '../wgsl/chunks/queuedGuides.wgsl.js';
+import {stateMembers, type GraphStateLayout} from './guideState.js';
 import {materialBufferWgsl} from '../materialLayoutSchema.js';
 import {queuedResults, resultSlot, terminalNames} from './queuedResults.js';
 import {type GraphIR} from './ir.js';
 
-// Both shaders address the same storage, including optional tangent frames
-// and the smaller random state for volume paths.
-interface QueueLayout {
+// Both shaders address the same storage, including optional tangent frames.
+interface QueueLayout extends GraphStateLayout {
     frames: boolean;
     volume: boolean;
     fields: string[];
 }
 
-function queue({frames, volume, fields}: QueueLayout) {
+function queue(layout: QueueLayout) {
+    const {frames, fields} = layout;
+    const state = stateMembers(layout);
     return /* wgsl */ `
-// Volume queues only use indexed Sobol samples. The hash counter is
-// sufficient even after a scatter. Keep the surface record independent.
+// Material queues use indexed Sobol samples. Only variable-length draws
+// advance a counter that needs to survive suspension.
+// Keep frequent writes contiguous even when a graph only changes roughness.
+struct GraphOutput { color: vec3f, roughness: f32, }
 struct GraphHit {
   position: vec3f, material: i32,
   normal: vec3f, bx: f32,
   uv: vec4f,
-  color: vec3f, roughness: f32,
   face: vec3f, distance: f32,
   shadow: vec3f, source: i32,
-${volume ? '' : '  rng: vec4u,'}
   pixel: u32, counter: u32, triangle: i32, instance: i32,
   ${frames ? 'geomT: vec3f, by: f32, geomB: vec3f, layer: i32,' : 'by: f32, layer: i32,'}
-  ${queuedResults(fields).members}
+  ${queuedResults(fields, frames).members}
 }
 // The integrator can reconstruct the initial path without loading this state.
 struct GraphPath {
@@ -36,26 +39,28 @@ struct GraphPath {
   albedo: vec3f, tr: f32,
   normal: vec3f, flags: u32,
 }
+${layout.guides === 'volume' ? `struct GraphReplay {
+  radiance: vec4f, shadow: vec2f, counter: u32, flags: u32,
+}` : ''}
 struct GraphTail {
-  shading: vec3f, firstIndex: u32,
-  extra: vec3f, secondIndex: u32,
-  meshTangent: vec3f, sampling: u32,
-  vertexColor: vec3f, bounce: u32,
+  ${state.frame}
   origin: vec3f, maximum: f32,
+  ${state.members}
   path: GraphPath,
 }
+${layout.guides === 'pair' ? guideStorage : ''}
 struct GraphBlock {
   hits: array<GraphHit, ${graphBlock}>,
+  outputs: array<GraphOutput, ${graphBlock}>,
   tails: array<GraphTail, ${graphBlock}>,
+  ${layout.guides === 'pair' ? `guides: array<GraphGuide, ${graphBlock}>,` : ''}
 }
 struct GraphQueue { ${queueHeaderFields}
   ${graphCounters} blocks: array<GraphBlock>
 }
 @group(3) @binding(${CONTINUATION_BINDING}) var<storage, read_write> graphQ: GraphQueue;
-// Keep the same ticket limit as the host and indirect dispatch, even when
-// omitting tangent frames leaves room for extra records.
 fn graphSlots() -> u32 {
-  return min(arrayLength(&graphQ.blocks) * ${graphBlock}u, ${graphCapacity}u);
+  return arrayLength(&graphQ.blocks) * ${graphBlock}u;
 }
 // Only indices circulate. Current and following waves have at most capacity
 // tickets each, so the two live ranges never overlap. First hits own their slots.
@@ -97,14 +102,14 @@ fn countHits(@builtin(global_invocation_id) g: vec3u) {
   let bin = graphBin(index);
   let rank = atomicAdd(&graphQ.bins[bin], 1u);
   // Color is unused until graphPass. Both integers fit exactly in f32.
-  ${graphSlot('index')}.color = vec3f(f32(rank), f32(bin), 0.);
+  ${graphSlot('index', 'outputs')}.color = vec3f(f32(rank), f32(bin), 0.);
 }
 @compute @workgroup_size(${WORKGROUP_SIZE},${WORKGROUP_SIZE},1)
 fn orderHits(@builtin(global_invocation_id) g: vec3u) {
   let ticket = graphQ.first + graphLane(g);
   if (ticket >= graphQ.attempted) { return; }
   let index = graphIndex(ticket);
-  let pair = vec2u(${graphSlot('index')}.color.xy);
+  let pair = vec2u(${graphSlot('index', 'outputs')}.color.xy);
   var offset = pair.x;
   for (var i = 0u; i < pair.y; i++) { offset += atomicLoad(&graphQ.bins[i]); }
   writeGraphIndex(sortedTicket(offset), index);
@@ -129,7 +134,7 @@ var<private> graphMiss: bool;
 var<private> graphSave: u32;
 var<private> graphMax: f32;
 var<private> graphTr: f32;
-var<private> graphEligible: bool;
+
 var<private> graphAlbedo: vec3f;
 var<private> graphNormal: vec3f;
 var<private> graphLast: u32;
@@ -155,29 +160,32 @@ fn saveSurface(si:ptr<function,SurfaceInteraction>, layer:i32) -> bool {
   graphSave = index + 1u;
   let h = &${graphSlot('index')};
   let tail = &${graphSlot('index', 'tails')};
-  if (USE_NORMAL_MAPS) { (*tail).shading = (*si).normal; }${coat ? `
-  if (USE_COAT_NORMAL_MAPS) { (*tail).extra = (*si).coatNormal; }` : ''}
-  // Reject this sample if a pre-material frame, medium or mapped normal
-  // cannot be represented by the compact layout. No tolerance or rounding.
+  ${layout.shading ? 'if (USE_NORMAL_MAPS) { (*tail).shading = (*si).normal; }' : ''}${coat ? `
+  ${layout.coatNormal ? 'if (USE_COAT_NORMAL_MAPS) { (*tail).extra = (*si).coatNormal; }' : ''}` : ''}
+  // Reject a hit if a compact frame or medium cannot be reconstructed exactly.
+  ${layout.medium ? `(*tail).mediumType = (*si).mediumType;
+  (*tail).extinction = (*si).mediumExtinction;
+  (*tail).scattering = (*si).mediumScattering;
+  (*tail).anisotropy = (*si).mediumAnisotropy;` : ''}
   if ((!USE_NORMAL_MAPS && !sameBits((*si).normal, (*si).vertexNormal)) ||${coat ? ` (!USE_COAT_NORMAL_MAPS && !sameBits((*si).coatNormal, (*si).vertexNormal)) ||` : ''}${frames ? `
       !sameBits((*si).directionTangent, (*si).geometryTangent) ||
       !sameBits((*si).directionBitangent, (*si).geometryBitangent) ||` : ''}
-      (*si).mediumType != 0 || bitcast<u32>((*si).mediumAnisotropy) != 0u ||
-      !sameBits((*si).mediumExtinction,vec3f(0)) || !sameBits((*si).mediumScattering,vec3f(0))) {
+      ${layout.medium ? 'false' : `(*si).mediumType != 0 || bitcast<u32>((*si).mediumAnisotropy) != 0u ||
+      !sameBits((*si).mediumExtinction,vec3f(0)) || !sameBits((*si).mediumScattering,vec3f(0))`}) {
     atomicAdd(&graphQ.mismatch,1u);
   }
-  (*h).pixel = samplingPixel.x + samplingPixel.y * u32(rtUniform.outputSize.x);
+  (*h).pixel = rasterIndex;
   (*h).instance = (*si).instanceIndex; (*h).triangle = (*si).triangleIndex;
-  ${volume ? '' : '(*h).rng = s0; '}(*h).counter = hashedCounter;
+  (*h).counter = hashedCounter;
   (*h).material = material;
   (*h).position = (*si).position; (*h).normal = (*si).vertexNormal;
 ${frames ? '  (*h).geomT = (*si).geometryTangent; (*h).geomB = (*si).geometryBitangent;' : ''}
   (*h).uv = vec4f((*si).uv,(*si).uv1);
   (*h).distance = (*si).rayT; (*h).source = (*si).sourceOrder;
   (*h).face = (*si).faceNormal; (*h).shadow = (*si).shadowOffset;
-  if (USE_TANGENT) { (*tail).meshTangent = (*si).tangent; }
+  ${layout.tangent ? 'if (USE_TANGENT) { (*tail).meshTangent = (*si).tangent; }' : ''}
   (*h).bx = (*si).barycentrics.x; (*h).by = (*si).barycentrics.y;
-  if (USE_VERTEX_COLOR) { (*tail).vertexColor = (*si).vertexColor; }
+  ${layout.vertexColor ? 'if (USE_VERTEX_COLOR) { (*tail).vertexColor = (*si).vertexColor; }' : ''}
 ${volume ? `  if (layer >= 0) {
     // volumePrimary runs before shading, guide setup or a medium transition.
     // main reconstructs the initial bounce and surface flags on resume.
@@ -188,22 +196,26 @@ ${volume ? `  if (layer >= 0) {
 fn restoreSurface(si:ptr<function,SurfaceInteraction>) {
   let h = &${graphSlot('graphLast-1u')};
   let tail = &${graphSlot('graphLast-1u', 'tails')};
-  (*si).hit = true;
+  (*si).hit = true;${layout.medium ? `
+  (*si).mediumType = (*tail).mediumType;
+  (*si).mediumExtinction = (*tail).extinction;
+  (*si).mediumScattering = (*tail).scattering;
+  (*si).mediumAnisotropy = (*tail).anisotropy;` : ''}
   (*si).instanceIndex = (*h).instance; (*si).materialIndex = (*h).material;
   (*si).triangleIndex = (*h).triangle;
   (*si).position = (*h).position; (*si).vertexNormal = (*h).normal;
 ${frames ? '  (*si).geometryTangent = (*h).geomT; (*si).geometryBitangent = (*h).geomB;' : ''}
   (*si).uv = (*h).uv.xy; (*si).uv1 = (*h).uv.zw;
   (*si).normal = (*h).normal;
-  if (USE_NORMAL_MAPS) { (*si).normal = (*tail).shading; }${coat ? `
+  ${layout.shading ? 'if (USE_NORMAL_MAPS) { (*si).normal = (*tail).shading; }' : ''}${coat ? `
   (*si).coatNormal = (*h).normal;
-  if (USE_COAT_NORMAL_MAPS) { (*si).coatNormal = (*tail).extra; }` : ''}
+  ${layout.coatNormal ? 'if (USE_COAT_NORMAL_MAPS) { (*si).coatNormal = (*tail).extra; }' : ''}` : ''}
   (*si).rayT = (*h).distance; (*si).sourceOrder = (*h).source;
   (*si).faceNormal = (*h).face; (*si).shadowOffset = (*h).shadow;
-  if (USE_TANGENT) { (*si).tangent = (*tail).meshTangent; }${frames ? ' (*si).directionTangent = (*h).geomT; (*si).directionBitangent = (*h).geomB;' : ''}
+  ${layout.tangent ? 'if (USE_TANGENT) { (*si).tangent = (*tail).meshTangent; }' : ''}${frames ? ' (*si).directionTangent = (*h).geomT; (*si).directionBitangent = (*h).geomB;' : ''}
   (*si).barycentrics = vec2f((*h).bx,(*h).by);
   (*si).vertexColor = vec3f(1.0);
-  if (USE_VERTEX_COLOR) { (*si).vertexColor = (*tail).vertexColor; }
+  ${layout.vertexColor ? 'if (USE_VERTEX_COLOR) { (*si).vertexColor = (*tail).vertexColor; }' : ''}
 ${volume ? `  // Secondary paths restore their counter along with the path state.
   if (!graphFast) {
     hashedCounter = (*h).counter;
@@ -222,7 +234,8 @@ fn graphRequest(material: i32) -> u32 {
 }
 
 function storeResults(g: GraphIR) {
-    return terminalNames(g).map(field => `(*h).${resultSlot(field)} = r.${field};`).join(' ');
+    const output = graphSlot('index', 'outputs');
+    return terminalNames(g).map(field => `${resultSlot(field, '(*h)', output)} = r.${field};`).join(' ');
 }
 
 export function deferredModule(helpers: string, functions: string, structures: GraphIR[], layout: QueueLayout, direct: boolean) {

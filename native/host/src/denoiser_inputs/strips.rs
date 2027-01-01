@@ -164,7 +164,10 @@ impl<'a> FrameStrips<'a> {
             {
                 return true;
             }
-            let budget = if self.raster.fragment {
+            let budget = if self.raster.material_queue() && kind == WorkloadKind::Beauty {
+                gpu.schedule
+                    .material_budget(scene.scene_id, scene.recovering, Some(&self.pressure))
+            } else if self.raster.fragment {
                 gpu.schedule
                     .fragment_budget(kind, scene.scene_id, scene.recovering)
             } else {

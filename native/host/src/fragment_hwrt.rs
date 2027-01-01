@@ -325,7 +325,14 @@ fn material_batches(
 ) -> impl ExactSizeIterator<Item = std::ops::Range<u32>> {
     // If even one row cannot fit, let verification request inline shading
     // once instead of encoding a full set of waves per row.
-    let rows = if slots < width { height } else { slots / width };
+    // The next coverage estimate multiplies the busiest part by the part
+    // count. Balance their heights so a short tail cannot inflate it.
+    let limit = (slots / width).max(1);
+    let rows = if slots < width {
+        height
+    } else {
+        height.div_ceil(height.div_ceil(limit))
+    };
     (0..height)
         .step_by(rows as usize)
         .map(move |start| start..start.saturating_add(rows).min(height))
@@ -410,7 +417,7 @@ impl Fragment {
         let slots = if self.graphs.is_empty() {
             u32::MAX
         } else {
-            dispatch.slots
+            dispatch.tile_limit()
         };
         let batches = material_batches(extent, slots);
         let parts = batches.len();
@@ -445,7 +452,7 @@ impl Fragment {
                     Draw::Resume(&dispatch.args),
                 );
             }
-            readbacks.capture(&self.device, encoder, parts);
+            readbacks.capture(&self.device, encoder, parts, extent);
         }
     }
 
@@ -519,7 +526,7 @@ mod tests {
         assert_eq!(material_batches([960, 540], 512).count(), 1);
         assert_eq!(
             material_batches([8, 5], 32).collect::<Vec<_>>(),
-            [0..4, 4..5]
+            [0..3, 3..5]
         );
     }
 

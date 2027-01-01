@@ -20,7 +20,7 @@ export function createMaterialBufferWgsl({
   hasCoatNormals = false,
   hasSceneAlpha = true,
   hasTransmission = true, caustics = false,
-  hasMetalness = true
+  hasThinWalled = true, hasMetalness = true
 }: {
   materialHooks?: MaterialShaderHooks;
   independentTextures?: boolean;
@@ -28,7 +28,7 @@ export function createMaterialBufferWgsl({
   hasAnisotropyDirections?: boolean;
   hasCoatNormals?: boolean;
   hasTransmission?: boolean; caustics?: boolean;
-  hasMetalness?: boolean;
+  hasThinWalled?: boolean; hasMetalness?: boolean;
 } = {}) {
   const directionFlags = !!(materialHooks.graph || materialHooks.materialXNormals);
   const alphaModeAssignment = hasSceneAlpha
@@ -155,7 +155,7 @@ ${hasAnisotropyDirections ? /* wgsl */ `
   (*ma).inside = false;
   (*ma).specularIor = matData.ior;
   (*ma).transmissionWeight = matData.transmission;
-  (*ma).thinWalled = matData.thin > 0.5;
+  (*ma).thinWalled = ${hasThinWalled ? 'matData.thin > 0.5' : 'false'};
   (*ma).bevel = matData.bevel;
   (*ma).transmissionDispersionScale = matData.dispersion;
   (*ma).dispersionAbbeNumber = max(matData.dispersionAbbeNumber, 1e-6);

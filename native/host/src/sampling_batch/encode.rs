@@ -153,7 +153,12 @@ impl SamplePass<'_> {
                     self.trace
                         .encode(&mut pass, grid, std::slice::from_ref(frame));
                     drop(pass);
-                    readbacks.capture(&commands.scene.gpu.device, &mut commands.encoder, 1);
+                    readbacks.capture(
+                        &commands.scene.gpu.device,
+                        &mut commands.encoder,
+                        1,
+                        grid.extent,
+                    );
                 }
             } else {
                 let timestamp_writes = self

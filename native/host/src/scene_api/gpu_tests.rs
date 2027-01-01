@@ -2531,7 +2531,7 @@ fn thin_glass_shadow_connections_preserve_tint_and_occlusion() {
         let tint = [1., 0.6, 0.3];
         let mut glass = OpenPbrMaterial::default();
         glass.values.double_sided = true;
-        glass.values.transmission = 1.;
+        glass.values.transmission = 0.;
         glass.values.roughness = 0.;
         glass.values.ior = 1.5;
         glass.values.layers.thin_walled = true;
@@ -2543,7 +2543,14 @@ fn thin_glass_shadow_connections_preserve_tint_and_occlusion() {
             mesh.transform = Mat4::from_translation(Vec3::Z * z);
             scene.add_mesh(mesh).unwrap();
         }
+        let opaque = capture(&scene);
+        assert!(
+            opaque.iter().all(|v| v.abs() < 0.001),
+            "{backend:?} {opaque:?}"
+        );
+        scene.material_mut(pane).unwrap().values.transmission = 1.;
         let through = capture(&scene);
+        assert_eq!(render.last_commit().unwrap(), Some(CommitKind::Incremental));
         for c in 0..3 {
             let expected = (tint[c] * 12. / 13.).powi(2);
             assert!(
@@ -2551,9 +2558,20 @@ fn thin_glass_shadow_connections_preserve_tint_and_occlusion() {
                 "{backend:?} open {open:?}, through {through:?}"
             );
         }
+        // The solid variant must not pass direct light through a pair of sheets.
+        scene.material_mut(pane).unwrap().values.layers.thin_walled = false;
+        let solid = capture(&scene);
+        assert!(
+            solid.iter().all(|v| v.abs() < 0.001),
+            "{backend:?} {solid:?}"
+        );
+        scene.material_mut(pane).unwrap().values.layers.thin_walled = true;
+        assert_eq!(capture(&scene), through);
         // A material-only update must stop the very same shadow query.
         scene.material_mut(pane).unwrap().values.transmission = 0.;
         let blocked = capture(&scene);
+        assert_eq!(render.last_commit().unwrap(), Some(CommitKind::Incremental));
+        assert_eq!(opaque, blocked);
         assert!(
             blocked.iter().all(|v| v.abs() < 0.001),
             "{backend:?} {blocked:?}"

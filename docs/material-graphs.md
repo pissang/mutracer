@@ -80,6 +80,12 @@ diagnostics (`code`, `message`, `materialId`, `node`, `port`); see
 [fields](./api.md#materialgraph). A scene with only texture-slot graphs reports
 `idle` with topology count zero.
 
+## GPU memory
+
+Rendering material graphs can use up to 2 GiB of additional GPU memory per
+active render target, subject to device limits. The amount depends on the
+resolution and material features. Reduce the resolution to lower memory use.
+
 ## Texture slots
 
 MuTracer renders compatible image graphs through ordinary texture slots,

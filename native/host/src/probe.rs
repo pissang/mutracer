@@ -378,9 +378,7 @@ impl Target {
         if saved.is_none() {
             self.samples = 0;
         }
-        if let Some(queue) = &mut self.continuation {
-            queue.plan_material(self.samples == 0 && !retry);
-        }
+        self.plan_material(self.samples == 0 && !retry);
         self.batch().reset_accumulation();
         Ok(())
     }

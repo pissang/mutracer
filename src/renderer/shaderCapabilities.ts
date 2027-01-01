@@ -1,10 +1,11 @@
 import {wgpuSceneFeatureFlags, WGPU_SCENE_FEATURE_BITS} from './WGPUSceneFeatures.js';
 
-export const MATERIAL_SHADER_CAPABILITIES = {transmission: 1, metal: 2} as const;
+export const MATERIAL_SHADER_CAPABILITIES = {transmission: 1, metal: 2, thinWalled: 4} as const;
 export const LIGHT_SHADER_CAPABILITIES = {
   SphereLight: 1, RectLight: 2, SpotLight: 4, DirectionalLight: 8, emissive: 16, DiskLight: 32, CylinderLight: 64
 } as const;
-export const ALL_MATERIAL_SHADER_CAPABILITIES = 3;
+export const ALL_MATERIAL_SHADER_CAPABILITIES = MATERIAL_SHADER_CAPABILITIES.transmission |
+  MATERIAL_SHADER_CAPABILITIES.metal | MATERIAL_SHADER_CAPABILITIES.thinWalled;
 export const ALL_LIGHT_SHADER_CAPABILITIES = 127;
 
 export function lightShaderCapabilities(types: readonly string[], emissiveCount: number) {

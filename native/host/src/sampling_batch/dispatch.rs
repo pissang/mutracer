@@ -35,7 +35,7 @@ pub(crate) enum Sweep {
 impl Sweep {
     pub(super) fn compute(governed: u32, long_flight: bool, material_queue: bool) -> Self {
         // Each material strip pays for a full set of continuation passes.
-        // Long flights already limit samples per submission. Keep the measured
+        // Long flights already limit samples per submission. Keep the governed
         // ray budget here and let Raster::aligned_rows enforce queue capacity.
         if long_flight && !material_queue {
             Self::Rays(governed.min(FINE_RAYS))
@@ -61,7 +61,7 @@ pub(crate) struct Raster {
     size: [u32; 2],
     edge: u32,
     pub(crate) fragment: bool,
-    capacity: u32,
+    capacity: Option<u32>,
 }
 
 impl Raster {
@@ -70,7 +70,7 @@ impl Raster {
             size,
             edge,
             fragment: false,
-            capacity: u32::MAX,
+            capacity: None,
         }
     }
 
@@ -97,16 +97,21 @@ impl Raster {
         queue: Option<&continuation::Queue>,
     ) -> Self {
         self.fragment = pipeline.fragment();
-        // Render passes split the draw with scissors. Compute must limit the
-        // grid itself, including the partial workgroup at the right edge.
-        if !self.fragment
-            && let Some(dispatch) = queue
-                .filter(|q| q.mode() == layout::continuation::MATERIAL)
-                .and_then(continuation::Queue::dispatch)
-        {
-            self.capacity = dispatch.slots;
-        }
+        self.with_queue(queue)
+    }
+
+    pub(crate) fn with_queue(mut self, queue: Option<&continuation::Queue>) -> Self {
+        // Scissored raster draws subdivide independently. Compute grids
+        // must include the padded workgroups even after a queue rollback.
+        self.capacity = queue
+            .filter(|q| q.mode() == layout::continuation::MATERIAL)
+            .and_then(continuation::Queue::dispatch)
+            .map(continuation::Dispatch::tile_limit);
         self
+    }
+
+    pub(crate) fn material_queue(self) -> bool {
+        self.capacity.is_some()
     }
 
     pub(crate) fn sweep(
@@ -116,10 +121,22 @@ impl Raster {
         scene: u64,
         recovering: bool,
     ) -> Sweep {
-        if self.fragment {
-            Sweep::Rays(gpu.schedule.fragment_budget(kind, scene, recovering))
+        Sweep::Rays(self.ray_budget(gpu, kind, scene, recovering))
+    }
+
+    pub(super) fn ray_budget(
+        self,
+        gpu: &crate::GpuDevice,
+        kind: crate::gpu_schedule::WorkloadKind,
+        scene: u64,
+        recovering: bool,
+    ) -> u32 {
+        if self.material_queue() && kind == crate::gpu_schedule::WorkloadKind::Beauty {
+            gpu.schedule.material_budget(scene, recovering, None)
+        } else if self.fragment {
+            gpu.schedule.fragment_budget(kind, scene, recovering)
         } else {
-            gpu.schedule.sweep(kind, scene, recovering)
+            gpu.schedule.ray_budget(kind, scene, recovering)
         }
     }
 
@@ -149,21 +166,37 @@ impl Raster {
         ))
     }
 
-    // Round the soft budget to the nearest tile row, then distribute
-    // whole tile rows as evenly as possible. Replanning the remaining
-    // height gives the same partition unless the budget changes mid-sweep.
+    fn fragment_tile_limit(self, pixels: u32) -> u32 {
+        use crate::fragment_hwrt::TILE;
+        use crate::gpu_schedule::{FRAGMENT_COLD, FRAGMENT_MAX, FRAGMENT_STEP};
+        let width = self.size[0].max(1);
+        let limit = ((pixels / width).saturating_add(TILE / 2) / TILE).max(1);
+        // Absorb a lone trailing tile row within one warm budget step.
+        // Use the whole raster so the strip iterator and streaming producer
+        // agree even when replanning the remaining rows.
+        if pixels > FRAGMENT_COLD
+            && pixels < FRAGMENT_MAX
+            && self.size[1].div_ceil(TILE) % limit == 1
+            && (limit + 1) * TILE <= (pixels + FRAGMENT_STEP) / width
+        {
+            limit + 1
+        } else {
+            limit
+        }
+    }
+
+    // Distribute whole tile rows as evenly as possible.
     fn fragment_rows(self, height: u32, pixels: u32) -> u32 {
         use crate::fragment_hwrt::TILE;
         let tiles = height.div_ceil(TILE);
-        let limit = (pixels / self.size[0].max(1)).saturating_add(TILE / 2) / TILE;
-        let strips = tiles.div_ceil(limit.max(1));
+        let strips = tiles.div_ceil(self.fragment_tile_limit(pixels));
         tiles.div_ceil(strips) * TILE
     }
 
     fn aligned_rows(self, pixels: u32) -> u32 {
         let width = self.size[0].max(1);
         let rows = pixels / width;
-        let limit = self.capacity / width.next_multiple_of(self.edge);
+        let limit = self.capacity.unwrap_or(u32::MAX) / width.next_multiple_of(self.edge);
         (rows.min(limit) / self.edge).max(1) * self.edge
     }
 
@@ -192,6 +225,7 @@ impl Raster {
         let step = match sweep {
             _ if compact => height,
             Sweep::Rays(pixels) if self.fragment => self.fragment_rows(height, pixels),
+            Sweep::Rays(pixels) if self.material_queue() && pixels > BEAUTY_RAYS => rows(pixels),
             Sweep::Beauty => beauty,
             Sweep::Rays(rays) => {
                 let rays = rays.clamp(MIN_RAYS, BEAUTY_RAYS);
@@ -352,12 +386,12 @@ mod tests {
         assert_eq!(wire_capacity % layout::continuation::GRAPH_BLOCK, 0);
         for size in [[512, 512], [1023, 901], [1920, 1080]] {
             let mut raster = Raster::new(size, layout::continuation::EDGE as u32);
-            raster.capacity = wire_capacity as u32;
+            raster.capacity = Some(wire_capacity as u32);
             let mut y = 0;
-            for (start, grid) in raster.strips(Sweep::compute(BEAUTY_RAYS, true, true)) {
+            for (start, grid) in raster.strips(Sweep::compute(BEAUTY_RAYS * 2, true, true)) {
                 assert_eq!(start, y);
-                assert!(grid.x * grid.y * raster.edge.pow(2) <= raster.capacity);
-                assert_eq!(raster.next_strip(&mut y, BEAUTY_RAYS).unwrap().1, grid);
+                assert!(grid.x * grid.y * raster.edge.pow(2) <= wire_capacity as u32);
+                assert_eq!(raster.next_strip(&mut y, BEAUTY_RAYS * 2).unwrap().1, grid);
             }
             assert_eq!(y, size[1]);
         }
@@ -462,11 +496,35 @@ mod tests {
     }
 
     #[test]
+    fn warm_fragment_strips_cover_tall_targets_without_replanning_the_limit() {
+        use crate::fragment_hwrt::TILE;
+        use crate::gpu_schedule::{FRAGMENT_COLD, FRAGMENT_STEP};
+        let budget = FRAGMENT_COLD + FRAGMENT_STEP;
+        for width in [960, 1920, 3840, 10240] {
+            for rows in 1..=512 {
+                let height = rows * TILE - 1;
+                let raster = Raster::new([width, height], 8).with_fragment(true);
+                let mut next = 0;
+                for (y, grid) in raster.strips(Sweep::Rays(budget)) {
+                    assert_eq!(next, y);
+                    assert!(grid.extent[1] > 0);
+                    assert!(width * grid.extent[1] <= budget + FRAGMENT_STEP);
+                    let (_, streamed, _) = raster.next_strip(&mut next, budget).unwrap();
+                    assert_eq!(streamed, grid);
+                }
+                assert_eq!(next, height);
+            }
+        }
+    }
+
+    #[test]
     fn fragment_strips_align_to_tiles_and_clip_only_the_tail() {
         for (width, height, budget, expected) in [
             (961, 541, 524288, vec![541]),
             (960, 540, 262144, vec![288, 252]),
             (1920, 1080, 524288, vec![288, 288, 256, 248]),
+            (1920, 1080, 655360, vec![384, 352, 344]),
+            (10240, 288, 655360, vec![64, 64, 64, 64, 32]),
             (1920, 1080, 1048576, vec![544, 536]),
             (3840, 97, MIN_RAYS, vec![32, 32, 32, 1]),
         ] {

@@ -1,7 +1,7 @@
 // Portions adapted from ray-tracing-renderer@0.10.15
 // (https://github.com/hoverinc/ray-tracing-renderer).
 // Copyright (c) 2019 HOVER, MIT license; see LICENSES/RayTracingRenderer-MIT.txt.
-import {directBlasLoop, directBlasChildren} from './binaryTraversal.wgsl.js';
+import {directBlasLoop, directBlasChildren, nextInstance} from './binaryTraversal.wgsl.js';
 import {POINT_LIGHT_HIT_RADIUS} from '../../lightConstants.js';
 import {transparentShadowHit} from './transparentShadow.wgsl.js';
 import {hitOrderWGSL} from './hitOrder.wgsl.js';
@@ -290,7 +290,7 @@ function getBVHTraverseCode(
   return /* wgsl */ `
 var d = ray.d;
 var o = ray.o;
-${perInstanceBounds ? 'let worldInvD = traversalInverse(ray.d);' : ''}
+let worldInvD = traversalInverse(ray.d);
 var isHitMicroTriangle = false;
 var isHit = false;
 var hitPosition: vec3f;
@@ -312,60 +312,11 @@ for (var traversalPass = 0; traversalPass < 2; traversalPass++) {
   nearest = queryLimit;
   tMax = queryLimit;
   isHit = false;
-` : ''}
-o = ray.o;
-d = ray.d;
-var tlasTop = -1;
-${perInstanceBounds ? 'var invD = worldInvD;' : 'var invD = traversalInverse(d);'}
-
-if (intersectBox(o, bvhBuffer[0].xyz, bvhBuffer[1].xyz, invD, tMax) > 0.0) {
-  tlasTop = 0;
-  tlasStack[0] = 0;
-}
-while (tlasTop >= 0) {
-  let tlasNode = tlasStack[tlasTop];
-  tlasTop--;
-  o = ray.o;
-  d = ray.d;
-  invD = traversalInverse(d);
-
-  let tlasR1 = bvhBuffer[tlasNode];
-  let tlasPointerOrPrimitiveCount = bitcast<i32>(tlasR1.w);
-  if (tlasPointerOrPrimitiveCount >= 0) {
-    let left = tlasNode + 2;
-    let right = tlasPointerOrPrimitiveCount;
-    let d0 = intersectBox(o, bvhBuffer[left].xyz, bvhBuffer[left + 1].xyz, invD, tMax);
-    let d1 = intersectBox(o, bvhBuffer[right].xyz, bvhBuffer[right + 1].xyz, invD, tMax);
-
-    if (d0 > d1) {
-      if (d0 > 0.0) { tlasTop++; tlasStack[tlasTop] = left; }
-      if (d1 > 0.0) { tlasTop++; tlasStack[tlasTop] = right; }
-    }
-    else {
-      if (d1 > 0.0) { tlasTop++; tlasStack[tlasTop] = right; }
-      if (d0 > 0.0) { tlasTop++; tlasStack[tlasTop] = left; }
-    }
-  }
-  else {
-    let tlasPrimitiveCount = -tlasPointerOrPrimitiveCount;
-    // The previous unified LIFO stack visited leaf instances in reverse order.
-    // Preserve that order for alpha-tested any-hit rays and deterministic RNG.
-    for (
-      var instanceOffset = tlasPrimitiveCount - 1;
-      instanceOffset >= 0;
-      instanceOffset--
-    ) {
-      let instanceRecord = bvhBuffer[tlasNode + 2 + instanceOffset];
+` : ''}if (intersectBox(ray.o, bvhBuffer[0].xyz, bvhBuffer[1].xyz, worldInvD, tMax) > 0.0) {
+${nextInstance(perInstanceBounds)}
       let insIdx = bitcast<i32>(instanceRecord.x);
-      // Source order survives TLAS rebuilds and leaf reordering.
       let sourceInstance = bitcast<i32>(instanceRecord.z);
-${perInstanceBounds ? /* wgsl */ `      // Reject a leaf candidate before transforming the ray or entering its BLAS.
-      // Keep the reverse instance order above, including for any-hit alpha RNG.
-      let box = bitcast<i32>(instanceRecord.w);
-      if (intersectBox(ray.o, bvhBuffer[box].xyz, bvhBuffer[box + 1].xyz, worldInvD, tMax) <= 0.0) {
-        continue;
-      }
-` : ''}      let blasRoot = bitcast<i32>(instanceRecord.y);
+      let blasRoot = bitcast<i32>(instanceRecord.y);
       let insData = instancesBuffer[insIdx * ${INSTANCE_VEC4_STRIDE}];
       let w2l = mat4x4<f32>(
         instancesBuffer[insIdx * ${INSTANCE_VEC4_STRIDE} + 1],
@@ -375,7 +326,7 @@ ${perInstanceBounds ? /* wgsl */ `      // Reject a leaf candidate before transf
       );
       o = (w2l * vec4f(ray.o, 1.0)).xyz;
       d = (w2l * vec4f(ray.d, 0.0)).xyz;
-      invD = traversalInverse(d);
+      let invD = traversalInverse(d);
       maxDim = maxDimension(abs(d));
       shear = getShear(d, maxDim);
 
@@ -489,9 +440,9 @@ ${directBvh2 ? directBlasLoop : /* wgsl */ `      if (blasLayout != 3u) {
       while (blasTop >= 0) {
         
         let node = blasStack[blasTop];
-        blasTop--;`}
+        blasTop--;
         var primitiveCount = 0;
-        var primitiveOffset = 0;
+        var primitiveOffset = 0;`}
 
         ${(blasLayoutMask & 4) !== 0 ? /* wgsl */ `
         if (blasLayout == 2u) {
@@ -620,26 +571,15 @@ ${directBvh2 ? directBlasLoop : /* wgsl */ `      if (blasLayout != 3u) {
         ${(blasLayoutMask & 1) !== 0 ? /* wgsl */ `
         ${directBvh2 ? '' : 'if (blasLayout == 0u) '}{
           let i = node + bufferOff;
-          let r1 = bvhBuffer[i];
-          let pointerToRightOrNumPrims = bitcast<i32>(r1.w);
+          let pointerToRightOrNumPrims = ${directBvh2 ? 'blasInfo' : 'bitcast<i32>(bvhBuffer[i].w)'};
 
           if (pointerToRightOrNumPrims >= 0) {
             let left = node + 2;
             let right = pointerToRightOrNumPrims + blasOffset;
-            let d0 = intersectBox(
-              o,
-              bvhBuffer[left + bufferOff].xyz,
-              bvhBuffer[left + 1 + bufferOff].xyz,
-              invD,
-              tMax
-            );
-            let d1 = intersectBox(
-              o,
-              bvhBuffer[right + bufferOff].xyz,
-              bvhBuffer[right + 1 + bufferOff].xyz,
-              invD,
-              tMax
-            );
+            let leftLo = bvhBuffer[left + bufferOff];
+            let rightLo = bvhBuffer[right + bufferOff];
+            let d0 = intersectBox(o, leftLo.xyz, bvhBuffer[left + 1 + bufferOff].xyz, invD, tMax);
+            let d1 = intersectBox(o, rightLo.xyz, bvhBuffer[right + 1 + bufferOff].xyz, invD, tMax);
 
 ${directBvh2 ? directBlasChildren : /* wgsl */ `            if (d0 > d1) {
               if (d0 > 0.0) {
@@ -665,15 +605,17 @@ ${directBvh2 ? directBlasChildren : /* wgsl */ `            if (d0 > d1) {
           else {
             primitiveCount = -pointerToRightOrNumPrims;
             primitiveOffset = i + 2;
+            ${directBvh2 ? 'break;' : ''}
           }
         }
         ` : ''}
-        if (primitiveCount > 0) {
+        ${directBvh2 ? /* wgsl */ `}
+        if (primitiveCount == 0) { break; }
+        {` : 'if (primitiveCount > 0) {'}
           ${intersectTriangles}
         }
       }
-    }
-  }
+}
 }
 ${closest ? /* wgsl */ `
   if (traversalPass == 1) { hashedCounter = finalHash; break; }
@@ -683,7 +625,6 @@ ${closest ? /* wgsl */ `
   hashedCounter = initialHash;
 }
 ` : ''}
-
 `;
 }
 /** One traversal body for camera/continuation and NEE/catcher rays. Opacity
@@ -745,13 +686,13 @@ fn querySceneSoftware(ray: Ray) -> SceneQueryHit {
 
 export function createSceneIntersectionsWgsl({
   perInstanceBounds = false, compactVertices = false, hasDisplacement, hasAnisotropyDirections = true, hasCoatNormals = false, blasLayoutMask = 1,
-  materialHooks = {}, transparentShadows = false, pairGuides = false,
+  materialHooks = {}, transparentShadows = false,
   closestName = 'intersectScene', shadowName = 'intersectSceneShadow', bevelName = 'intersectSceneBevel', closestHitHook = ''
 }: {
   perInstanceBounds?: boolean; compactVertices?: boolean; hasDisplacement: boolean; hasAnisotropyDirections?: boolean; hasCoatNormals?: boolean;
-  materialHooks?: MaterialShaderHooks; pairGuides?: boolean; transparentShadows?: boolean; blasLayoutMask?: number; closestName?: string; shadowName?: string; bevelName?: string; closestHitHook?: string;
+  materialHooks?: MaterialShaderHooks; transparentShadows?: boolean; blasLayoutMask?: number; closestName?: string; shadowName?: string; bevelName?: string; closestHitHook?: string;
 }) {
-  const directBvh2 = pairGuides && blasLayoutMask === 1;
+  const directBvh2 = blasLayoutMask === 1;
   return /* wgsl */ `// Traverse BVH, find closest triangle intersection, and return surface information
 fn ${closestName}(ray: Ray, si: ptr<function, SurfaceInteraction>, bounces: i32, doubleSided: bool, isRefractionRay: bool, resolveCoincident: bool) {
 
@@ -943,14 +884,14 @@ export default function getIntersectCode({
   perInstanceBounds = false, compactVertices = false, hasDisplacement,
   hasAnisotropyDirections = true, hasCoatNormals = false, blasLayoutMask = 1,
   sceneIntersections = '', materialHooks = {},
-  queryPoints = false, pairGuides = false, transparentShadows = false
+  queryPoints = false, transparentShadows = false
 }: {
   perInstanceBounds?: boolean; hasDisplacement: boolean;
   hasAnisotropyDirections?: boolean; hasCoatNormals?: boolean; blasLayoutMask?: number;
   sceneIntersections?: string;
   materialHooks?: MaterialShaderHooks;
   compactVertices?: boolean;
-  queryPoints?: boolean; pairGuides?: boolean; transparentShadows?: boolean;
+  queryPoints?: boolean; transparentShadows?: boolean;
 }) {
   return /*wgsl*/ `
 
@@ -1342,11 +1283,16 @@ fn fetchAttributes(
     }
   }
 
+  var inputTangent = vec4f(0.0);
   if (USE_TANGENT) {
-    let t0 = vertexTangent(i0).xyz;
-    let t1 = vertexTangent(i1).xyz;
-    let t2 = vertexTangent(i2).xyz;
-    (*si).tangent = normalize(bary.x * t0 + bary.y * t1 + bary.z * t2);
+    inputTangent = bary.x * vertexTangent(i0)
+      + bary.y * vertexTangent(i1)
+      + bary.z * vertexTangent(i2);
+    // Zero selects the BSDF's fallback basis, including on meshes without tangents.
+    (*si).tangent = vec3f(0.0);
+    if (dot(inputTangent.xyz, inputTangent.xyz) > 0.0) {
+      (*si).tangent = normalize(inputTangent.xyz);
+    }
   }
 
   if (resolvedMaterialIndex >= 0) {
@@ -1380,12 +1326,6 @@ ${hasCoatNormals ? /* wgsl */ `  (*si).coatNormal = normal;` : ''}
   if (${materialHooks.graph ? `directionMaterial._padding1 ${materialHooks.graph.interpreter ? "!=" : ">"} 0.0 || ` : ""}directionMaterial.anisotropyMapIndex >= 0.0${materialHooks.materialXNormals ? " || fract(directionMaterial.normalMapIndex) > 0.25" : ""} || directionMaterial.specularAnisotropyRotation != 0.0 || directionMaterial.coatAnisotropyRotation != 0.0${hasCoatNormals ? " || directionMaterial.coatWeight > 0.0" : ""}) {
     let dp1 = tri.p0 - tri.p2;
     let dp2 = tri.p1 - tri.p2;
-    var inputTangent = vec4f(0.0);
-    if (USE_TANGENT) {
-      inputTangent = bary.x * vertexTangent(i0)
-        + bary.y * vertexTangent(i1)
-        + bary.z * vertexTangent(i2);
-    }
     let geometryAxes = anisotropy_axes(normal, dp1, dp2, uv0-uv2, uv1-uv2, inputTangent);
     (*si).geometryTangent = geometryAxes[0];
     (*si).geometryBitangent = geometryAxes[1];
@@ -1519,7 +1459,7 @@ fn intersectTriangle(o: vec3f, d: vec3f, tri: Triangle, maxDim: i32, shear: vec3
   }
 
   // check if intersection is inside triangle
-  if (any(e < vec3f(0)) ${pairGuides ? '&' : '&&'} any(e > vec3f(0))) {
+  if (any(e < vec3f(0)) & any(e > vec3f(0))) {
     return ti;
   }
 
@@ -1568,7 +1508,7 @@ fn intersectBox(o: vec3f, bmin: vec3f, bmax: vec3f, invD: vec3f, tMax: f32) -> f
   let tFar = max(tBot, tTop) + padding;
   let t0 = max(tNear.x, max(tNear.y, tNear.z));
   let t1 = min(tFar.x, min(tFar.y, tFar.z));
-  return select(select(t1, t0, t0 > 0.0), -1.0, (${pairGuides ? '(t0 > t1) | (t0 > tMax)' : 't0 > t1 || t0 > tMax'}));
+  return select(select(t1, t0, t0 > 0.0), -1.0, ((t0 > t1) | (t0 > tMax)));
 }
 
 fn maxDimension(v: vec3f) -> i32 {
@@ -1656,5 +1596,5 @@ ${createIntersectionAlphaWgsl(hasAnisotropyDirections, compactVertices, material
 
 
 
-${queryPoints ? createUnifiedSceneQuery(hasDisplacement, hasAnisotropyDirections, perInstanceBounds, compactVertices) + '\n' : ''}${sceneIntersections || createSceneIntersectionsWgsl({materialHooks, perInstanceBounds, compactVertices, hasDisplacement, hasAnisotropyDirections, hasCoatNormals, blasLayoutMask, pairGuides, transparentShadows})}`;
+${queryPoints ? createUnifiedSceneQuery(hasDisplacement, hasAnisotropyDirections, perInstanceBounds, compactVertices) + '\n' : ''}${sceneIntersections || createSceneIntersectionsWgsl({materialHooks, perInstanceBounds, compactVertices, hasDisplacement, hasAnisotropyDirections, hasCoatNormals, blasLayoutMask, transparentShadows})}`;
 }

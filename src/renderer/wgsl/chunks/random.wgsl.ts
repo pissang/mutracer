@@ -11,5 +11,8 @@ fn rasterPixel(local: vec2u) -> vec2u {
   return local + vec2u(cameraUniform.rasterWindow.xy);
 }
 ` : '';
-  return raster + sobolWgsl(rasterWindow ? 'u32(rasterSize(rtUniform.outputSize).x)' : undefined, directSobol);
+  // Queues and guide records address the local output, even though the
+  // random sequence and camera jitter use the full-image pixel.
+  const index = 'var<private> rasterIndex: u32;\n';
+  return raster + index + sobolWgsl(rasterWindow ? 'u32(rasterSize(rtUniform.outputSize).x)' : undefined, directSobol);
 }

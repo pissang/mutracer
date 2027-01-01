@@ -135,14 +135,12 @@ impl State {
     }
     pub(super) fn sweep(&self, gpu: &GpuDevice, target: &Target) -> dispatch::Sweep {
         let kind = target.workload_kind();
+        let governed = target
+            .raster
+            .ray_budget(gpu, kind, target.scene_id, target.recovering());
         if target.raster.fragment {
-            return target
-                .raster
-                .sweep(gpu, kind, target.scene_id, target.recovering());
+            return dispatch::Sweep::Rays(governed);
         }
-        let governed = gpu
-            .schedule
-            .ray_budget(kind, target.scene_id, target.recovering());
         if target.caustics.is_some() {
             if target.recovering() {
                 return dispatch::Sweep::Rays(governed);

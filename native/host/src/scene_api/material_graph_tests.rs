@@ -333,26 +333,36 @@ fn software_and_hwrt_material_graph_sources_validate_through_aot() {
             validate_entry(std::str::from_utf8(&assets[&scene.shader]).unwrap(), "main");
 
             // The target supplies the compiled surface evaluator separately.
-            let packet = retained
-                .target_with_reflections(
-                    &Default::default(),
-                    [16, 16],
-                    0,
-                    0,
-                    hardware,
-                    &crate::api::Camera::default().to_bytes(),
-                    &Default::default(),
-                    crate::scene::TargetInputs::Beauty,
-                    false,
-                    false,
-                    None,
-                    MATERIAL,
-                )
-                .unwrap();
-            assert_eq!(packet.volume, MATERIAL);
-            let (trace, graph) = packet.shader.as_deref().unwrap().split_once('\0').unwrap();
-            validate_entry(trace, "main");
-            validate_entry(graph.trim_start_matches('\0'), "graphPass");
+            let window = crate::api::RenderRegion {
+                x: 265,
+                y: 197,
+                width: 113,
+                height: 71,
+            }
+            .window([640, 480]);
+            for window in [None, Some(window)] {
+                let packet = retained
+                    .target_with_reflections(
+                        &Default::default(),
+                        window.map_or([16, 16], |w| w.size),
+                        0,
+                        0,
+                        hardware,
+                        &crate::api::Camera::default().to_bytes(),
+                        &Default::default(),
+                        crate::scene::TargetInputs::Beauty,
+                        false,
+                        false,
+                        window,
+                        MATERIAL,
+                    )
+                    .unwrap();
+                assert_eq!(packet.volume, MATERIAL);
+                assert!(packet.graph_stride < crate::layout::continuation::GRAPH_STRIDE);
+                let (trace, graph) = packet.shader.as_deref().unwrap().split_once('\0').unwrap();
+                validate_entry(trace, "main");
+                validate_entry(graph.trim_start_matches('\0'), "graphPass");
+            }
         }
     }
 }

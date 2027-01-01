@@ -7,6 +7,7 @@ import {largeSurfaceGraph} from '../fixtures/largeSurfaceGraph';
 import {materialGraphShader} from '../../src/renderer/materialGraph/shader';
 import {MaterialGraphState} from '../../src/renderer/materialGraph/state';
 import {describe, expect, it} from 'vitest';
+import {graphRecordBytes} from '../../src/renderer/continuationLayout';
 import {samplingPatternCode} from '../../src/renderer/sampling';
 import {requestMaterialPipelines} from '../../src/renderer/traceCompilation';
 import {WGPUShaderCache} from '../../src/renderer/WGPUShaderCache';
@@ -31,7 +32,11 @@ describe('shared material queue', () => {
     expect(materialQueueOptions(analytic, sobol, false)?.volume).toBe(true);
     expect(materialQueueOptions({HAS_VOLUMES: false}, sobol, false)?.volume).toBe(false);
     expect(materialQueueOptions(analytic, sobol, true)).toBeUndefined();
-    expect(materialQueueOptions(analytic, samplingPatternCode('random'), false)).toBeUndefined();
+    for (const pattern of ['random', 'zsobol'] as const) {
+      for (const volume of [false, true]) {
+        expect(materialQueueOptions({HAS_VOLUMES: volume}, samplingPatternCode(pattern), false)).toBeUndefined();
+      }
+    }
     expect(materialQueueOptions({...analytic, SPECTRAL: true}, sobol, false)).toBeUndefined();
     for (const flag of ['SINGLE_VOLUME_BOX', 'HAS_VOLUME_NOISE']) {
       expect(materialQueueOptions({...analytic, [flag]: true}, sobol, false)).toEqual(
@@ -50,6 +55,15 @@ describe('shared material queue', () => {
     await requestMaterialPipelines(cache, {} as GPUPipelineLayout, trace, 'a');
     expect(created.slice(4)).toEqual(['countHits', 'orderHits', 'graphPass']);
   });
+});
+
+it('reserves both dynamic vertex attributes across editing layout changes', () => {
+  const sobol = samplingPatternCode('sobol');
+  const attributes = {USE_TANGENT: true, USE_VERTEX_COLOR: true};
+  const dynamic = materialQueueOptions({}, sobol, false, {runtimeVertexLayout: true});
+  expect(dynamic).toEqual(materialQueueOptions(attributes, sobol, false));
+  const compact = materialQueueOptions({}, sobol, false);
+  expect(graphRecordBytes(false, [], dynamic)).toBe(graphRecordBytes(false, [], compact) + 32);
 });
 
 it.each([true, false])('shares a trace across color and roughness edits with volume=%s', async volume => {
@@ -84,7 +98,7 @@ it('reuses main across wide and narrow surface edits with a small compatible nei
   })});
   const queue = materialQueueOptions({}, samplingPatternCode('sobol'), false);
   state.request([small]);
-  expect(materialGraphShader(state.requested, false, true, [], queue).deferred).toBeDefined();
+  expect(materialGraphShader(state.requested, false, true, [], queue).graphStride).toBe(graphRecordBytes(false, [], {guides: 'blend'}));
   const graph = largeSurfaceGraph(19);
   const large = new OpenPBRMaterial({graph});
   for (const width of [19, 3, 19]) {
@@ -105,7 +119,7 @@ it('reuses main across wide and narrow surface edits with a small compatible nei
   state.request([small, large, new OpenPBRMaterial({graph: largeSurfaceGraph(3)})]);
   const mixed = materialGraphShader(state.requested, false, true, [], queue);
   expect(mixed.deferred).toBeDefined();
-  expect(mixed.directGraph).toBeFalsy();
+  expect(mixed.directGraph).toBe(true);
   state.request([small, large, ...[3, 5].map(width => new OpenPBRMaterial({graph: largeSurfaceGraph(width)}))]);
   const sorted = materialGraphShader(state.requested, false, true, [], queue);
   expect(sorted.deferred).toBeDefined();
@@ -116,18 +130,18 @@ it('keeps the trace pipeline across adding, sorting and removing compatible queu
   const state = new MaterialGraphState();
   state.interpreterAvailable = true;
   const {cache, created, layout} = fixture();
-  const materials = [3, 5, 19].map(width => new OpenPBRMaterial({graph: largeSurfaceGraph(width)}));
-  for (const count of [1, 2, 3, 2, 1]) {
+  const materials = [3, 5, 19, 7].map(width => new OpenPBRMaterial({graph: largeSurfaceGraph(width)}));
+  for (const count of [1, 2, 3, 4, 3, 2, 1]) {
     state.request(materials.slice(0, count));
     const plan = state.requested;
     const hooks = materialGraphShader(plan, true, true, [], {volume: false, coatFrames: true});
     const module = cache.createShaderModule({code: hooks.graph!.declarations + hooks.graph!.evaluate});
     await cache.createComputePipelineAsync({layout, compute: {entryPoint: 'main', module}});
     const stages = await requestMaterialPipelines(cache, layout, module, hooks.deferred!, hooks.directGraph);
-    expect(stages).toHaveLength(count === 3 ? 3 : 1);
+    expect(stages).toHaveLength(count === 4 ? 3 : 1);
     state.installShader(plan.shaderKey!);
   }
-  expect(created).toEqual(['main', 'graphPass', 'graphPass', 'countHits', 'orderHits', 'graphPass']);
+  expect(created).toEqual(['main', 'graphPass', 'graphPass', 'graphPass', 'countHits', 'orderHits', 'graphPass']);
 });
 
 it('allows the first offline render to compile the requested graph without a preview pipeline', () => {

@@ -1,3 +1,4 @@
+import {createPlaneGeometry} from '../../src/util/commonGeometry.js';
 import {largeSurfaceGraph} from '../fixtures/largeSurfaceGraph.js';
 import {describe,it,expect} from 'vitest';
 import {graphTerminalMask} from '../../src/renderer/materialGraph/interpreter.js';
@@ -9,7 +10,7 @@ import {flattenGraph} from '../../src/renderer/materialGraph/flatten.js';
 import {MaterialGraphState} from '../../src/renderer/materialGraph/state.js';
 import {materialGraphFixtures} from '../../native/validation/material-graph-fixtures.js';
 import {materialGraphShaderIR} from '../../src/renderer/materialGraph/specialize.js';
-import {NativeMaterial,refreshNativeGraph,packNativeGraphs,nativeGraphPlan,nativeGraphAffectsCausticCaster,inheritNativeGraph,seedGraphFallbacks,releaseGraphFallbacks,attachGraphFallbacks} from '../../native/src/material-graph.js';
+import {NativeMaterial,nativeMaterialConstants,refreshNativeGraph,packNativeGraphs,nativeGraphPlan,nativeGraphAffectsCausticCaster,inheritNativeGraph,seedGraphFallbacks,releaseGraphFallbacks,attachGraphFallbacks} from '../../native/src/material-graph.js';
 import {MATERIAL_FLOAT_COUNT,materialLayoutFields} from '../../src/renderer/materialLayoutSchema.js';
 
 function raw(graph:ReturnType<typeof normalizeGraph>,unlit=true) {
@@ -22,6 +23,31 @@ function queued(plan: ReturnType<typeof nativeGraphPlan>, volume = false) {
     return materialGraphShaderIR(plan.specialized,true,plan.interpreter,true,true,[],{volume,coatFrames:true});
 }
 describe('native material graph preparation',()=>{
+    it('retains graph frame and layer support only when the material can use it',()=>{
+        const flags=(m:NativeMaterial)=>nativeMaterialConstants([m],new MaterialData([m],[],()=>1),createPlaneGeometry(),1);
+        const painted=raw(normalizeGraph(author()),false);
+        expect(flags(painted)).toMatchObject({USE_ANISOTROPY_DIRECTIONS:false,HAS_COAT:false,HAS_FUZZ:false,USE_UV1:true});
+        painted.coatAnisotropy=.4;
+        expect(flags(painted).USE_ANISOTROPY_DIRECTIONS).toBe(true);
+        const tangent=raw(normalizeGraph(new MaterialGraph({nodes:[
+            {id:'t',category:'tangent',type:'vector3'},
+            {id:'c',category:'convert',type:'color3',inputs:{in:{type:'vector3',connection:{node:'t'}}}}
+        ],terminal:{baseColor:{node:'c'}}})),false);
+        expect(flags(tangent).USE_ANISOTROPY_DIRECTIONS).toBe(true);
+        const layers=raw(normalizeGraph(new MaterialGraph({nodes:[
+            {id:'w',category:'constant',type:'float',inputs:{value:{value:0}}}
+        ],terminal:{coatWeight:{node:'w'},fuzzWeight:{node:'w'}}})),false);
+        expect(flags(layers)).toMatchObject({HAS_COAT:true,HAS_FUZZ:true});
+    });
+    it('updates the path bound when a receiver becomes transmissive without a graph edit',()=>{
+        const painted=raw(normalizeGraph(author()),false), glass=new NativeMaterial({});
+        const initial=nativeGraphPlan([painted,glass]);
+        expect(initial.opaque).toBe(true);
+        glass.transmissionWeight=1;
+        const edited=nativeGraphPlan([painted,glass]);
+        expect(edited.key).toBe(initial.key);
+        expect(edited.opaque).toBe(false);
+    });
     it('packs the browser parameter and topology contract for every supported node/type',()=>{
         for(const {label,graph,authored} of materialGraphFixtures()) {
             const native=raw(graph),web=new OpenPBRMaterial({unlit:true,graph:authored});
@@ -61,6 +87,13 @@ describe('native material graph preparation',()=>{
         expect(state.installShader(state.requested.shaderKey!)).toBe(true);
         const base=new Float32Array(graphs.length*MATERIAL_FLOAT_COUNT);
         expect(packNativeGraphs(base.slice(),native,[],false,plan)).toEqual(state.pack(base.slice(),[]));
+    });
+    it.each([false,true])('orders four distinct queued graphs but skips sorting three (volume=%s)',volume=>{
+        const materials=[3,5,19,7].map(width=>raw(normalizeGraph(largeSurfaceGraph(width)),false));
+        expect(queued(nativeGraphPlan(materials.slice(0,3)),volume).directGraph).toBe(true);
+        const sorted=queued(nativeGraphPlan(materials),volume);
+        expect(sorted.deferred).toBeDefined();
+        expect(sorted.directGraph).toBeFalsy();
     });
     it.each([2,64,600])('compiles %i nodes in the shared surface pass',count=>{
         const graph=new MaterialGraph({nodes:Array.from({length:count},(_,i)=>({

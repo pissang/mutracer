@@ -9,9 +9,11 @@ pub(crate) use material::MaterialReadbacks;
 #[cfg(test)]
 pub(crate) use material::material_slots;
 mod policy;
+mod reservation;
 use adaptive::History;
 pub(super) use adaptive::Usage;
 use policy::TIERS;
+use reservation::Reservation;
 
 const MIB: usize = 1024 * 1024;
 
@@ -36,10 +38,10 @@ impl Config {
     // Only replace the automatic survey for eligible material graphs. AOT still
     // validates the exact shader, and reserve checks device memory headroom.
     fn for_target(self, material: bool) -> Self {
-        if material && self.mode == wire::PROBE && self.budget >= wire::GRAPH_MIB {
+        if material && self.mode == wire::PROBE && self.budget >= TIERS[0] {
             Self {
                 mode: wire::MATERIAL,
-                budget: wire::GRAPH_MIB,
+                budget: self.budget,
             }
         } else {
             self
@@ -78,7 +80,7 @@ impl Config {
             Some(s) => s
                 .parse::<usize>()
                 .map_err(|_| "expected a nonnegative integer MiB budget")?,
-            None if mode == wire::PROBE => TIERS[TIERS.len() - 1],
+            None if mode == wire::PROBE => wire::GRAPH_MAX_MIB,
             None if name == Some("fixed") => return Err("fixed requires an explicit MiB tier"),
             None => wire::DEFAULT_MIB,
         };
@@ -94,6 +96,7 @@ pub(super) struct Request {
     mode: usize,
     history: Option<History>,
     reserve: Option<Reservation>,
+    pixels: u32,
 }
 // The two control pipelines are independent of capacity. Never cache
 // bindings or path buffers across concurrent targets.
@@ -129,14 +132,6 @@ impl Cache {
 struct Controls {
     reset: wgpu::ComputePipeline,
     prepare: wgpu::ComputePipeline,
-}
-
-struct Reservation {
-    controls: Option<Controls>,
-    device: wgpu::Device,
-    fragment: bool,
-    size: usize,
-    reuse: Option<Queue>,
 }
 
 impl Request {
@@ -180,43 +175,12 @@ impl Request {
         if packet.volume == wire::MATERIAL {
             // Prepare metadata outside the registry. Compile only if verification fails.
             let queue = packet.scratch.as_mut().ok_or("Missing material queue")?;
-            let at = layout::ray_uniform::BOUNCES;
-            let bounces = i32::from_le_bytes(packet.trace[at..at + 4].try_into().unwrap());
-            queue.start_material(build(0)?);
             if let Some(dispatch) = queue.dispatch.as_mut() {
-                dispatch.bounces = bounces.max(0) as usize;
-                dispatch.surface = packet.trace.len() == layout::ray_uniform::BYTES;
+                dispatch.slots =
+                    material::capacity(queue.paths.size() as usize, packet.graph_stride);
+                dispatch.wave_limit = packet.graph_waves;
             }
-        }
-        Ok(packet)
-    }
-
-    fn try_packet(
-        &self,
-        build: impl Fn(usize) -> Result<scene::TargetPacket>,
-        allocate: impl FnOnce(&Reservation, usize) -> Result<Queue>,
-    ) -> Result<scene::TargetPacket> {
-        let mut packet = build(self.mode)?;
-        if let Some(plan) = &self.reserve
-            && packet.volume != 0
-        {
-            match allocate(plan, packet.volume) {
-                Ok(queue) => packet.scratch = Some(queue),
-                Err(error) => {
-                    native_log!("Continuation allocation failed, using ordinary target: {error}");
-                    return build(0);
-                }
-            }
-        }
-        if self.mode != 0 && crate::native_completion::command_status() {
-            eprintln!(
-                "NATIVE_CONTINUATION {}",
-                serde_json::json!({
-                    "requested": self.mode,
-                    "selected": packet.volume,
-                    "bytes": packet.scratch.as_ref().map_or(0, |q| q.paths.size()),
-                })
-            );
+            queue.start_material(build(0)?);
         }
         Ok(packet)
     }
@@ -282,7 +246,10 @@ fn plan(
 ) -> Request {
     let config =
         config.for_target(options.sample_tiles.is_none() && has_deferred_materials(&scene.scene));
-    if config.mode == 0 || !eligible(scene, options, reflected) {
+    if config.mode == 0
+        || (options.window.is_some() && config.mode != wire::MATERIAL)
+        || !eligible(scene, options, reflected)
+    {
         return Request::default();
     }
     if config.mode == wire::BOX {
@@ -344,6 +311,9 @@ impl Cache {
         } else {
             return Request::default();
         };
+        if config.mode == wire::MATERIAL {
+            return Request::material(device, size, fragment, previous, limit, available);
+        }
         let limits = device.limits();
         let reuse = |mode, bytes: usize| {
             previous.filter(|q| {
@@ -415,7 +385,7 @@ impl Cache {
             return Request {
                 mode,
                 history,
-                reserve: None,
+                ..Default::default()
             };
         }
         let bytes = if mode == wire::PROBE {
@@ -452,6 +422,7 @@ impl Cache {
         Request {
             mode,
             history,
+            pixels: 0,
             reserve: Some(Reservation {
                 controls: self.controls.clone(),
                 device: device.clone(),
@@ -546,7 +517,6 @@ fn fits(limits: &wgpu::Limits, storage: usize) -> bool {
 fn eligible(scene: &GpuScene, options: &context::TargetOptions<'_>, reflected: bool) -> bool {
     !reflected
         && !options.direct
-        && options.window.is_none()
         && !options.pixel_list
         && !options.center_material
         && supports_queue(scene, 0)
@@ -591,9 +561,9 @@ pub(super) struct Dispatch {
     pub(super) args: wgpu::Buffer,
     pub(super) height: u32,
     pub(super) slots: u32,
-    bounces: usize,
-    surface: bool,
-    single_wave: bool,
+    wave_limit: usize,
+    wave_budget: usize,
+    sparse_limit: u32,
     reset: Stage,
     prepare: Stage,
 }
@@ -705,9 +675,9 @@ impl Queue {
                 args,
                 height: slots.div_ceil(wire::RESUME_WIDTH) as u32,
                 slots: capacity as u32,
-                bounces: wire::GRAPH_WAVES,
-                surface: false,
-                single_wave: false,
+                wave_limit: 1,
+                wave_budget: 0,
+                sparse_limit: 0,
                 reset,
                 prepare,
             }),

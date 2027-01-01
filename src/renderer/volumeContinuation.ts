@@ -1,7 +1,9 @@
+import {MATERIAL_SHADER_CAPABILITIES} from './shaderCapabilities.js';
 import {researchTransport} from './researchTransport.js';
 import {samplingPatternCode} from './sampling.js';
 
-import {PATH_EVENTS_PER_BOUNCE, supportsSurfaceDepth, materialWaves, graphBytes, graphCapacity, argsBytes, bufferBytes, continuationCapacity, continuationDispatch, type VolumeContinuation} from './continuationLayout.js';
+import {materialWaveLimit, supportsSurfaceDepth, graphBytes, graphBlock, graphHeader, graphMaxMiB, WORKGROUP_SIZE,
+  graphSlotsForStride, compactGraphStride, argsBytes, bufferBytes, continuationCapacity, continuationDispatch, type VolumeContinuation} from './continuationLayout.js';
 export {CONTINUATION_BINDING, CONTINUATION_HEADER_BYTES, CONTINUATION_BYTES, continuationCapacity, type VolumeContinuation} from './continuationLayout.js';
 
 export type TraceContinuation = VolumeContinuation | 'surface';
@@ -23,7 +25,16 @@ export function continuationMode(requested: TraceContinuation | undefined, limit
 
 export function fitsMaterialQueue(limits: GPUSupportedLimits, edge: number) {
   return limits.maxStorageBuffersPerShaderStage >= 10 && limits.maxStorageBufferBindingSize >= graphBytes &&
-    limits.maxBufferSize >= graphBytes && limits.maxComputeWorkgroupsPerDimension * edge * edge >= graphCapacity;
+    limits.maxBufferSize >= graphBytes && limits.maxComputeWorkgroupsPerDimension * edge * edge >= graphSlotsForStride(compactGraphStride);
+}
+
+// One ticket per padded camera lane. Later waves reuse the same slots.
+export function graphQueueBytes(limits: GPUSupportedLimits, stride: number, width: number, height: number) {
+  const groups = Math.ceil(width / WORKGROUP_SIZE) * Math.ceil(height / WORKGROUP_SIZE);
+  const bound = Math.min(graphMaxMiB * 1024 * 1024 - argsBytes, limits.maxBufferSize, limits.maxStorageBufferBindingSize);
+  const slots = Math.min(graphSlotsForStride(stride, bound),
+    Math.min(Math.max(1, groups), limits.maxComputeWorkgroupsPerDimension) * graphBlock);
+  return graphHeader + slots * stride;
 }
 
 function createStages(device: GPUDevice, edge: number, buffer: GPUBuffer, args: GPUBuffer, graph: boolean) {
@@ -43,9 +54,8 @@ function createStages(device: GPUDevice, edge: number, buffer: GPUBuffer, args: 
   return {reset: stage('reset', [buffer]), prepare: stage('prepare', [buffer, args])};
 }
 
-function createContinuation(device: GPUDevice, edge: number, mode: TraceContinuation | 'material') {
+function createContinuation(device: GPUDevice, edge: number, mode: TraceContinuation | 'material', size: number) {
   const usage = GPUBufferUsage.STORAGE | (mode === 'count' || mode === 'material' ? GPUBufferUsage.COPY_SRC : 0);
-  const size = mode === 'material' ? graphBytes : bufferBytes;
   const buffer = device.createBuffer({label: 'Volume continuation', size, usage});
   let indirect: GPUBuffer | undefined;
   try {
@@ -63,15 +73,18 @@ function createContinuation(device: GPUDevice, edge: number, mode: TraceContinua
   }
 }
 
-// One scratch queue per device pass, independent of target size. Dispatches are
+// One scratch queue per device pass. Dispatches on different targets are
 // serialized on the same command queue. Never allocate in speculative compiles.
 export class ContinuationResources {
   current?: ReturnType<typeof createContinuation>;
 
-  use(device: GPUDevice, edge: number, mode?: TraceContinuation | 'material') {
-    if (this.current?.mode !== mode) this.dispose();
-    if (mode) this.current ??= createContinuation(device, edge, mode);
-    else this.dispose();
+  use(device: GPUDevice, edge: number, request?: TraceContinuation | MaterialStages, width = 1, height = 1) {
+    if (!request) return this.dispose();
+    const mode = typeof request === 'string' ? request : 'material';
+    const size = typeof request === 'string' ? bufferBytes : graphQueueBytes(device.limits, request.stride, width, height);
+    if (this.current?.mode === mode && this.current.buffer.size === size) return;
+    this.dispose();
+    this.current = createContinuation(device, edge, mode, size);
   }
 
   dispose() {
@@ -85,21 +98,41 @@ function bindTrace(pass: GPUComputePassEncoder, pipeline: GPUComputePipeline, gr
   for (let i = 0; i < groups.length; i++) pass.setBindGroup(i, groups[i]);
 }
 
+// Material support stays installed for later edits. Schedule the extra walk
+// only when a current material or graph can request a reflected guide.
+export function volumeGuideReplay(constants: Record<string, boolean | number>) {
+  return !!constants.HAS_VOLUMES && (!!constants.HAS_ALPHA ||
+    !!(Number(constants.MATERIAL_CAPABILITIES) & MATERIAL_SHADER_CAPABILITIES.metal));
+}
+
+export interface MaterialStages {
+  stages: readonly GPUComputePipeline[];
+  stride: number;
+  opaque: boolean;
+  paired: boolean;
+  alpha: boolean;
+}
+
+export function materialStages(stages: GPUComputePipeline[], constants: Record<string, boolean | number>,
+  hooks: import('./wgsl/materialShaderHooks.js').MaterialShaderHooks): MaterialStages {
+  const stride = hooks.graphStride;
+  if (!stride) throw new Error('Deferred materials require a queue record size.');
+  const alpha = !!constants.HAS_ALPHA;
+  const opaque = !alpha && !constants.HAS_SUBSURFACE &&
+    !(Number(constants.MATERIAL_CAPABILITIES) & MATERIAL_SHADER_CAPABILITIES.transmission);
+  return {stages, stride, opaque, paired: !!hooks.queuedPair, alpha};
+}
+
 interface MaterialDispatch {
   stages: readonly GPUComputePipeline[];
   bounces: number;
   volume: boolean;
-  singleWave: boolean;
-}
-
-function materialWaveCount(material: MaterialDispatch) {
-  const {stages, bounces, volume, singleWave} = material;
-  if (singleWave) return 1;
-  // Direct evaluation covers the primary, each scatter and the final query.
-  // Sorted volume paths also suspend on transparent layers. The receipt
-  // rejects any path still pending after the last dispatch.
-  if (stages.length === 1) return Math.min(materialWaves, bounces + 2);
-  return volume ? materialWaves : Math.min(materialWaves, bounces * PATH_EVENTS_PER_BOUNCE + 1);
+  waveBudget: number;
+  paired?: boolean;
+  replay?: boolean;
+  alpha?: boolean;
+  guides?: boolean;
+  opaque: boolean;
 }
 
 export function dispatchTrace(pass: GPUComputePassEncoder, pipeline: GPUComputePipeline,
@@ -110,7 +143,9 @@ export function dispatchTrace(pass: GPUComputePassEncoder, pipeline: GPUComputeP
   if (owner) researchTransport()?.capture(owner);
   pass.dispatchWorkgroups(Math.ceil(width / edge), Math.ceil(height / edge), 1);
   if (!queue) return;
-  const waves = material ? materialWaveCount(material) : 1;
+  const limit = material
+    ? materialWaveLimit(material.bounces, material.volume, material.opaque, material.replay || (material.guides && material.paired), material.alpha) : 1;
+  const waves = Math.min(limit, material?.waveBudget || limit);
   for (let i = 0; i < waves; i++) {
     queue.prepare(pass);
     // Prepare replaces only group zero. All trace and material pipelines

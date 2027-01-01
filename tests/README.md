@@ -51,6 +51,15 @@ both sides of the threshold while switching lights on and off.
 
 Use small generated fixtures; do not commit models or images for tests.
 
+With the Vite test server running, call
+`await (await import('/tests/gpu/materialQueue.ts')).run()` in a fresh headless
+Chrome page. It compares a cropped render with the same pixels in the full frame
+and checks that undoing a metalness edit in fog restores the original HDR.
+It also renders through 32 transparent layers in fog. These three cases check
+that the trace and material pipelines are reused. A fourth case checks the
+fallback for zero-length tangents on anisotropic materials with and without
+a material graph.
+
 [`gpu/renderLoopEdits.html`](./gpu/renderLoopEdits.html) exposes
 `renderLoopEditTests.run(backend, textureBinding)`. On a real GPU, every edit must
 reach a finished image alone, in random sequences and during convergence. Unit tests

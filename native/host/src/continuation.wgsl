@@ -26,10 +26,12 @@
       q.attempted = atomicLoad(&q.count);
       let valid = min(q.attempted, arrayLength(&q.records));
       atomicStore(&q.count, valid);
+      // Use the same enclosing viewport at every stride. Only live rows are drawn.
       let capacity = arrayLength(&q.records);
-      q.resume = 1024u;
-      let rows = (valid + q.resume - 1u) / q.resume;
-      let height = (capacity + q.resume - 1u) / q.resume;
+      let width = 1024u;
+      q.resume = width;
+      let rows = (valid + width - 1u) / width;
+      let height = (capacity + width - 1u) / width;
       // The vertex shader needs both heights to clip a single quad. Pack
       // them in firstVertex, leaving the indirect firstInstance at zero.
       args[0] = 6u;

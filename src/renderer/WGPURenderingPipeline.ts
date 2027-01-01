@@ -1,3 +1,4 @@
+import {encodeTraceTiles} from './traceTiles.js';
 import type {PreviewJitter} from './previewJitter.js';
 import {WEBGPU_RASTER_ALIGNMENT, type RasterWindow} from './rasterWindow.js';
 import {oidnHighlightWGSL} from './wgsl/oidnHighlight.wgsl.js';
@@ -16,7 +17,7 @@ import { WGPUScratchBuffer } from './WGPUScratchBuffer.js';
 import { WGPUScratchTexture } from './WGPUScratchTexture.js';
 import { ScratchPool } from './ScratchPool.js';
 import {GPUReadbackPool} from './GPUReadbackPool.js';
-import {materialTileParts, materialReadbackBytes, MaterialReadbacks, pendingMaterialChecks} from './materialReceipt.js';
+import {materialReadbackBytes, MaterialReadbacks, pendingMaterialChecks} from './materialReceipt.js';
 import { createTimeQuery, GPUTraceQueue } from './GPUTraceQueue.js';
 import { makeRenderPipeline, type TraceSettings, type RenderPipeline } from './renderPipeline.js';
 import { textureBytes } from './gpuMemory.js';
@@ -313,29 +314,25 @@ output.color = color;
   const readbacks = new MaterialReadbacks(scratch.get('material receipts', () => new GPUReadbackPool(device, materialReadbackBytes)));
   const {receipts} = readbacks;
   function sample(clear: boolean, columns: number, rows: number, x = 0, y = 0, last = true) {
-    const parts = rayTracePass.materialQueue ? materialTileParts(renderWidth, renderHeight, columns, rows) : 1;
-    for (let i = 0; i < parts; i++) {
-      rayTracePass.setSampleTiles(columns, rows * parts, x, y + rows * i);
-      submitTile(clear && i === 0, [columns, rows * parts], last && i === parts - 1);
+    const parts = rayTracePass.materialQueue ? readbacks.tileParts(renderWidth, renderHeight, columns, rows, rayTracePass.materialStages?.stride, rayTracePass.materialQueue.size) : 1;
+    rayTracePass.setSampleCount(sampleCount + sampleSequenceOffset);
+    rayTracePass.setSampleSequenceOffset(sampleSequenceOffset, sqrtRoulette, execution?.volumeLightSamples, rows === 1 && parts > 1);
+    _updateSeed(rasterWindow?.fullWidth ?? renderWidth, rasterWindow?.fullHeight ?? renderHeight);
+    for (let i = 0; i < parts;) {
+      const count = rayTracePass.graphs?.verifying ? 1 : readbacks.groupSize(parts - i);
+      submitTile(clear && i === 0, [columns, rows * parts], last && i + count === parts, x, y + rows * i, rows, count);
+      i += count;
     }
   }
-  function submitTile(clear: boolean, tiles: [number, number], last: boolean) {
+  function submitTile(clear: boolean, tiles: [number, number], last: boolean, x: number, y: number, step: number, count: number) {
     const encoder = device.createCommandEncoder();
-    rayTracePass.setSampleCount(sampleCount + sampleSequenceOffset);
-    rayTracePass.setSampleSequenceOffset(sampleSequenceOffset, sqrtRoulette, execution?.volumeLightSamples);
-    _updateSeed(rasterWindow?.fullWidth ?? renderWidth, rasterWindow?.fullHeight ?? renderHeight);
     const activeTimeQuery = timeQuery;
     const isUnmapped = activeTimeQuery?.resultBuffer.mapState === 'unmapped';
     // Timestamps are attributed to the graph variant that traced them (upgrade verification).
     const graphVariant = rayTracePass.graphs?.verifying ? rayTracePass.graphs.activeShaderKey : '';
     const graphTimestamp = graphVariant && activeTimeQuery ? graphTimestamps?.acquire(8) : undefined;
-    const measuredCausticBatch=rayTracePass.createPass(
-      encoder,
-      clear,
-      tiles,
-      activeTimeQuery ? { querySet: activeTimeQuery.querySet } : undefined,
-      sampleCount, readbacks.singleWave
-    );
+    const measuredCausticBatch = encodeTraceTiles(device, scratch, encoder, rayTracePass, readbacks,
+      tiles, x, y, step, count, clear, last, sampleCount, activeTimeQuery?.querySet);
     sampledOutput = rayTracePass.getOutputBuffer();
     if (activeTimeQuery) {
       encoder.resolveQuerySet(
@@ -357,8 +354,6 @@ output.color = color;
       if (graphTimestamp) encoder.copyBufferToBuffer(activeTimeQuery.resolveBuffer, 0, graphTimestamp, 0, 16);
     }
 
-    const queue = rayTracePass.materialQueue;
-    if (queue) readbacks.capture(encoder, queue, last);
     device.queue.submit([encoder.finish()]);
 
     if (graphTimestamp) {
@@ -838,7 +833,7 @@ label: 'Render complete image', size: { width, height }, format: displayTexture.
     }
 
     const frameSampleCount = sampleCount;
-    readbacks.beginBatch(frameSampleCount);
+    readbacks.beginBatch(frameSampleCount, rayTracePass.materialStages?.paired && (!!previewJitter || (offlineSamplesPerBatch > 1 && maxSamples > 1)));
     const sampleTimeMs = lastGpuTraceTiming?.estimatedFullFrameTimeMs;
     const realtime = offlineSamplesPerBatch === 0 && batchSamples;
     const realtimeBudget = Math.min(maxTimePerTile, realtimeBatchBudgetMs);

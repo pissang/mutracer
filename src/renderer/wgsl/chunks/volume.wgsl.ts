@@ -1,3 +1,4 @@
+import {queuedVolumeIntegrator, volumeReplayStorage} from './volumeReplay.wgsl.js';
 import {graphSlot} from '../../continuationLayout.js';
 import * as tail from './continuation.wgsl.js';
 import {SINGLE_SAMPLE_PREVIEW_BIT} from '../../previewJitter.js';
@@ -11,6 +12,10 @@ import {volumeTrackingWgsl} from './volumeTracking.wgsl.js';
 import {MAX_PATH_EVENTS_NATIVE, PATH_EVENTS_PER_BOUNCE} from '../../pathLimits.js';
 // Volume-only source. The no-volumes generator never includes these declarations.
 export type VolumeMode = 'analytic' | 'singleBox' | 'tracking';
+export interface VolumeShaderOptions {
+  hasVolumes?: boolean;
+  volumeMode?: VolumeMode;
+}
 
 // Both paths clip in centered coordinates, including explicit parallel slabs.
 // Multiplying a zero distance by a reciprocal direction can lose boundary hits.
@@ -275,7 +280,7 @@ fn volumeLightSamples(p: f32) -> u32 {
 
 export function createVolumeFlightWgsl(mode: VolumeMode = 'analytic', lighting = false) {
   const single = mode === 'singleBox', hasVolumeNoise = mode === 'tracking';
-  const redraw = lighting && !single ? 'resample || (lighting.extra && remaining < 0.0)' : 'resample';
+  const redraw = lighting ? 'resample || (lighting.extra && remaining < 0.0)' : 'resample';
   return /* wgsl */ `
 fn volumeFlightSample(i: i32, redraw: bool) -> f32 {
   // Preserve the sequential sampler's draw order on alpha continuations.
@@ -291,34 +296,32 @@ fn sampleVolumeEvent(path: ptr<function, Path>, si: ptr<function, SurfaceInterac
   let maximum = select(INF, (*si).rayT, (*si).hit);
   let miss = VolumeEvent(-1, maximum);
   if (!trace || (*si).mediumType > 0 || (*si).volumeSuppressed) { return miss; }
-${single ? /* wgsl */ `  var interval = cameraSpan;
-  // Alpha continuations can still be fromEye at depth zero with a new tMin.
-  if (!first) { interval = volumeBoxInterval((*path).ray, maximum); }
-  if (interval.y <= interval.x) { return miss; }
-  var u = volumeFlightSample(0, resample);${lighting ? `
-  if (lighting.extra) { u = lighting.probability * sample1D(bounceDim(MEDIUM_DISTANCE)); }` : ''}
-  let nearest = interval.x + (-log(1.0 - u)) / rtUniform.volumeRecords[0].params.x;
-  let winner = select(-1, 0, nearest < interval.y);` : /* wgsl */ `  var nearest = maximum; var winner = -1;${lighting ? `
+  var nearest = maximum; var winner = -1;${lighting ? `
   // Concatenate optical intervals in record order to pick the first
   // nonempty record. Later records compete in world distance using
   // fresh draws because the original draws were conditioned on survival.
   var remaining = -1.0;
   if (lighting.extra) { remaining = -log(1.0 - lighting.probability * sample1D(bounceDim(MEDIUM_DISTANCE))); }` : ''}
-  for (var i = 0; i < rtUniform.volumeCount; i++) {
-    let volume = rtUniform.volumeRecords[i];
+  ${single ? '{ let i = 0;' : 'for (var i = 0; i < rtUniform.volumeCount; i++) {'}
+    let volume = rtUniform.volumeRecords[i];${single ? `
+    // A null sheet can advance tMin while the path is still at depth zero.
+    var interval = cameraSpan;
+    if (!first) { interval = volumeBoxInterval((*path).ray, maximum); }
+    if (interval.y <= interval.x) { return miss; }` : `
     let interval = volumeInterval((*path).ray, volume, ${hasVolumeNoise ? 'nearest' : 'maximum'});
-    if (interval.y <= interval.x || volume.params.x <= 0.0) { continue; }
+    if (interval.y <= interval.x || volume.params.x <= 0.0) { continue; }`}
     var u = volumeFlightSample(i, ${redraw});${lighting ? `
     if (remaining >= 0.0) {
-      let tau = volumeOpticalDepth((*path).ray, volume, interval);
-      if (remaining >= tau) { remaining -= tau; continue; }
+      // Keep the conditioned draw in optical depth even for one box.
+      let tau = ${single ? 'volumeBoxDepth(interval)' : 'volumeOpticalDepth((*path).ray, volume, interval)'};
+      if (remaining >= tau) { ${single ? 'return miss;' : 'remaining -= tau; continue;'} }
       u = 1.0 - exp(-remaining);
       remaining = -1.0;
     }` : ''}
-    ${hasVolumeNoise ? /* wgsl */ `var candidate = volumeDistance((*path).ray, volume, interval, -log(1.0 - u));
+    ${single ? 'let candidate = interval.x + (-log(1.0 - u)) / volume.params.x;' : hasVolumeNoise ? /* wgsl */ `var candidate = volumeDistance((*path).ray, volume, interval, -log(1.0 - u));
     if (volumeModulated(volume)) { candidate = volumeDeltaDistance((*path).ray, volume, interval, u, 0xc910u + u32(i) * 256u); }` : 'let candidate = volumeDistance((*path).ray, volume, interval, -log(1.0 - u));'}
     if (candidate < interval.y && candidate < nearest) { nearest = candidate; winner = i; }
-  }`}
+  }
   if (winner < 0) { return miss; }
   return VolumeEvent(winner, nearest);
 }
@@ -436,7 +439,47 @@ export function createVolumeIntegratorWgsl(
   const activate = /* wgsl */ `spFork(&path, &si);
     primarySi.spectralChannel = spChannel; primarySi.wavelength = spWavelength;
     back = vec4f(sampling_spectral_rgb_filter(back.rgb, spChannel), back.a);`;
-  return createVolumePrimaryWgsl(maxPathEvents, materialHooks) + /* wgsl */ `
+  const primarySetup = /* wgsl */ `  var si: SurfaceInteraction; var ma: OpenPbrResolvedMaterial;
+  var maximum = INF;
+${checkpoint ? `  var guideTr:f32;${singleBox ? '\n  var cameraSpan: vec2f;' : ''}
+  if (graphFast) {
+    let tail = &${graphSlot('graphLast-1u', 'tails')};
+    maximum = (*tail).maximum; guideTr = (*tail).path.tr;${singleBox ? '\n    cameraSpan = volumeBoxInterval(ray, maximum);' : ''}
+    (*outAux).albedo = (*tail).path.albedo; (*outAux).normal = (*tail).path.normal;
+  } else {
+` : ''}${resume ? tail.primary(tracking) + '\n' : ''}  volumePrimary(ray, &si, &ma);${materialHooks.deferred ? `\n  if (graphSuspended) { ${checkpoint ? 'saveVolumeReplay(saved); ' : ''}return vec4f(0); }` : ''}
+  if (si.hit && HAS_BEVEL && rtUniform.bevel != 0 && ma.bevel > 0.0) { si.normal = getBevelNormal(si, ma.bevel); }
+${primaryInput}  if (si.hit && (ma.materialType == STANDARD || ma.materialType == UNLIT)) {
+    (*outAux).albedo = select(ma.baseColor, vec3f(1.0), ma.transmissionWeight > 0.5);
+    (*outAux).normal = select(si.normal, -si.normal, dot(si.normal, si.position - cameraUniform.viewInv[3].xyz) > 0.0);
+    si.albedoSampled = ma.transmissionWeight > 0.5;
+    resetMetalGuide(outAux);
+  }
+  if (${hasShadowCatcher ? 'si.hit && ma.materialType == SHADOW_CATCHER' : 'false'}) {
+    (*outAux).albedo = vec3f(1.0);
+    (*outAux).normal = select(si.normal, -si.normal, dot(si.normal, ray.d) > 0.0);
+    si.albedoSampled = true;
+  }
+  if (si.hit) { maximum = si.rayT; }
+${singleBox ? `  ${resume || checkpoint ? '' : 'let '}cameraSpan = volumeBoxInterval(ray, maximum);\n` : ''}  ${resume || checkpoint ? '' : 'let '}guideTr = ${guide};
+${resume || checkpoint ? '  }\n' : ''}  let originalAux = *outAux;
+  // Rough surfaces/glass already have a stable fallback. Coverage paths and
+  // metals that blend in their reflected guide need their ordinary
+  // continuation even when volumes scatters before it; the replay without
+  // volumes applies the same metal guide blend as the surface integrator.
+  let replayGuides = guideTr < 1.0 && si.hit && !si.albedoSampled &&
+    (ma.alpha < 1.0 || metalGuideWeight(ma.specularRoughness, ma.baseMetalness) > 0.0);
+${checkpoint ? `
+  graphMax = maximum; graphTr = guideTr;
+  graphAlbedo = originalAux.albedo; graphNormal = originalAux.normal;
+` : ''}${tail.probing(continuation) ? `
+  canSuspend = !replayGuides;
+  primaryTr = guideTr;
+` : continuation ? `
+  canSuspend = queue.resume == 0u && !replayGuides;
+  primaryTr = guideTr; primaryAlbedo = originalAux.albedo; primaryNormal = originalAux.normal;
+` : ''}`;
+  return createVolumePrimaryWgsl(maxPathEvents, materialHooks) + (checkpoint ? volumeReplayStorage : '') + /* wgsl */ `
 ${sharePrefix ? prefixCheckpoint('spVolume', bindings) : ''}fn integrateVolumePath(uv: vec2f, ray: Ray, initialSi: SurfaceInteraction, initialMa: OpenPbrResolvedMaterial, traceVolume: bool${spanParameter}, outAux: ptr<function, RayTraceAuxiliary>) -> vec4f {
   var si = initialSi; var ma = initialMa;${sharePrefix ? /* wgsl */ `
   if (spEnabled) { si.spectralChannel = select(spChannel, 0, spActive); si.wavelength = spWavelength; }` : ''}
@@ -492,7 +535,13 @@ ${sharePrefix ? '    }\n' : ''}    let trace = ${sharePrefix ? '!spResume && ' :
     let exhausted = event >= limit || (isOpaque && depth > bounceLimit);
 ${lighting ? volumeDraws(maxPathEvents) : '    loop {'}
       let hit = sampleVolumeEvent(&path, &si, resample, ${lighting ? 'n > 0u' : 'trace'}${singleBox ? ', first, cameraSpan' : ''}${lighting ? ', draw' : ''});
-      let collision = hit.index >= 0;
+      let collision = hit.index >= 0;${checkpoint ? `
+      // With indexed samples the guide and beauty walks share an exact
+      // prefix. Only a collision or a changed variable draw stream before
+      // the guide ends requires replay. Extra lighting draws restore both.
+      if (!draw.extra && guideEnd == 0u && (collision || hashedCounter != counter)) {
+        guideEnd = GUIDE_DIVERGED;
+      }` : ''}
       let surface = !collision${lighting ? ' && !draw.extra' : ''};
       if (surface) {
 ${deterministicPrimaryAlpha ? `        if (first && path.fromEye && si.hit && alphaCoverageMaterial(ma.materialType, true) && ma.alpha < 1.0) {
@@ -541,7 +590,8 @@ ${lighting ? '        if (weight < 1.0) { flight.li = vec3f(0.0); }\n' : ''}    
           vertex.mediumAnisotropy = si.mediumAnisotropy;
           finishVolumeScatter(&flight, &nextDepth);
         } else {
-          resample = ignored;
+          resample = ignored;${checkpoint ? `
+          if (guideEnd == 0u && vertex.albedoSampled) { guideEnd = samplingBounce + 1u; }` : ''}
           if (!ignored) { nextDepth++; }${diagnostics ? '' : `
           if (!traceVolume && !SPECTRAL && ${deterministicPrimaryAlpha ? '!split && ' : ''}vertex.albedoSampled) { flight.abort = true; }`}
         }
@@ -583,46 +633,7 @@ ${radianceOutputs ? '      resetRadianceSplit();\n' : ''}      *outAux = origina
   return ${sharePrefix ? 'spFinish(spSlot, vec4f(path.li, path.alpha), *outAux)' : 'vec4f(path.li, path.alpha)'};
 }
 fn integrator(uv: vec2f, ray: Ray, outAux: ptr<function, RayTraceAuxiliary>) -> vec4f {
-  var si: SurfaceInteraction; var ma: OpenPbrResolvedMaterial;
-  var maximum = INF;
-${checkpoint ? `  var guideTr:f32;${singleBox ? '\n  var cameraSpan: vec2f;' : ''}
-  if (graphFast) {
-    let tail = &${graphSlot('graphLast-1u', 'tails')};
-    maximum = (*tail).maximum; guideTr = (*tail).path.tr;${singleBox ? '\n    cameraSpan = volumeBoxInterval(ray, maximum);' : ''}
-    (*outAux).albedo = (*tail).path.albedo; (*outAux).normal = (*tail).path.normal;
-  } else {
-` : ''}${resume ? tail.primary(tracking) + '\n' : ''}  volumePrimary(ray, &si, &ma);${materialHooks.deferred ? '\n  if (graphSuspended) { return vec4f(0); }' : ''}
-  if (si.hit && HAS_BEVEL && rtUniform.bevel != 0 && ma.bevel > 0.0) { si.normal = getBevelNormal(si, ma.bevel); }
-${primaryInput}  if (si.hit && (ma.materialType == STANDARD || ma.materialType == UNLIT)) {
-    (*outAux).albedo = select(ma.baseColor, vec3f(1.0), ma.transmissionWeight > 0.5);
-    (*outAux).normal = select(si.normal, -si.normal, dot(si.normal, si.position - cameraUniform.viewInv[3].xyz) > 0.0);
-    si.albedoSampled = ma.transmissionWeight > 0.5;
-    resetMetalGuide(outAux);
-  }
-  if (${hasShadowCatcher ? 'si.hit && ma.materialType == SHADOW_CATCHER' : 'false'}) {
-    (*outAux).albedo = vec3f(1.0);
-    (*outAux).normal = select(si.normal, -si.normal, dot(si.normal, ray.d) > 0.0);
-    si.albedoSampled = true;
-  }
-  if (si.hit) { maximum = si.rayT; }
-${singleBox ? `  ${resume || checkpoint ? '' : 'let '}cameraSpan = volumeBoxInterval(ray, maximum);\n` : ''}  ${resume || checkpoint ? '' : 'let '}guideTr = ${guide};
-${resume || checkpoint ? '  }\n' : ''}  let originalAux = *outAux;
-  // Rough surfaces/glass already have a stable fallback. Coverage paths and
-  // metals that blend in their reflected guide need their ordinary
-  // continuation even when volumes scatters before it; the replay without
-  // volumes applies the same metal guide blend as the surface integrator.
-  let replayGuides = guideTr < 1.0 && si.hit && !si.albedoSampled &&
-    (ma.alpha < 1.0 || metalGuideWeight(ma.specularRoughness, ma.baseMetalness) > 0.0);
-${checkpoint ? `
-  graphMax = maximum; graphTr = guideTr; graphEligible = !replayGuides;
-  graphAlbedo = originalAux.albedo; graphNormal = originalAux.normal;
-` : ''}${tail.probing(continuation) ? `
-  canSuspend = !replayGuides;
-  primaryTr = guideTr;
-` : continuation ? `
-  canSuspend = queue.resume == 0u && !replayGuides;
-  primaryTr = guideTr; primaryAlbedo = originalAux.albedo; primaryNormal = originalAux.normal;
-` : ''}  let wavelengthSample = sample1D(CAMERA_WAVELENGTH);
+${checkpoint ? queuedVolumeIntegrator(primarySetup, singleBox) : `${primarySetup}  let wavelengthSample = sample1D(CAMERA_WAVELENGTH);
   let rng = s0; let counter = hashedCounter;
   let single = rtUniform.dispersionWavelengths == 1;
   let dispersive = si.hit && ma.transmissionWeight > 0.001 && ma.transmissionDispersionScale > 0.001;
@@ -668,7 +679,7 @@ ${materialHooks.deferred ? `      if (graphSuspended) { return vec4f(0); }\n` : 
   (*outAux).albedo = guides / f32(count); (*outAux).normal = normals / f32(count);
   (*outAux).isBlank = allBlank;
   volumeGuides(${singleBox ? 'cameraSpan, guideTr' : 'ray, maximum'}, outAux);
-  return vec4f(color, alpha);
+  return vec4f(color, alpha);` }
 }
 `;
 }

@@ -913,22 +913,22 @@ it.each([false, true])('replays unexpected secondary hits before publishing a ba
     mapAsync: async () => {}, getMappedRange, unmap() {}, destroy() {}
   }) as unknown as GPUBuffer);
   pipeline.setOfflineRenderOptions({samplesPerBatch: 2, deferPostProcess: true, sampleSequenceOffset: 7});
-  async function submit(singleWave: boolean) {
+  async function submit(waveBudget: number) {
     expect(pipeline.trace(camera, 2)).toBe(true);
-    expect(pass.createPass.mock.calls.at(-1)?.at(-1)).toBe(singleWave);
+    expect(pass.createPass.mock.calls.at(-1)?.at(5)).toBe(waveBudget);
     await pipeline.pendingTraceChecks!();
   }
-  await submit(false);
+  await submit(0);
   expect(pipeline.trace(camera, 2)).toBe(false);
   pipeline.restartSamples();
   extra = true;
-  await submit(true);
+  await submit(1);
   expect(pipeline.trace(camera, 2)).toBe(true);
   expect(pipeline.getTotalSamplesRendered()).toBe(0);
   expect(pass.rejectMaterialQueue).toHaveBeenCalledTimes(Number(fault));
   if (!fault) {
     extra = false;
-    await submit(false);
+    await submit(0);
     expect(pipeline.trace(camera, 2)).toBe(false);
     expect(pipeline.getTotalSamplesRendered()).toBe(2);
   }

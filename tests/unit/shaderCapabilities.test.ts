@@ -32,6 +32,16 @@ describe('shader capabilities', () => {
       .toBe(MATERIAL_SHADER_CAPABILITIES.metal | MATERIAL_SHADER_CAPABILITIES.transmission);
   });
 
+  it('keeps solid transmission distinct from thin panes', () => {
+    const glass = new OpenPBRMaterial({transmissionWeight: 1});
+    const {transmission, thinWalled} = MATERIAL_SHADER_CAPABILITIES;
+    expect(materialCapabilities([glass])).toBe(transmission);
+    glass.geometryThinWalled = true;
+    expect(materialCapabilities([glass])).toBe(transmission | thinWalled);
+    glass.geometryThinWalled = false;
+    expect(materialCapabilities([glass])).toBe(transmission);
+  });
+
   it('specializes the current transport combination after parameter edits', () => {
     const pass = Object.create(WGPURayTracePass.prototype) as any;
     pass._constants = {};

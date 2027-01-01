@@ -40,6 +40,9 @@ fn mtTriangle(index: vec3i) -> Triangle {
     vertexPosition(index.y),
     vertexPosition(index.z));
 }
+fn mtTriangleNormal(tri: Triangle) -> vec3f {
+  return normalize(cross(tri.p1 - tri.p0, tri.p2 - tri.p0));
+}
 fn mtWorldToLocal(instance: i32) -> mat4x4f {
   return mat4x4f(instancesBuffer[instance * 10 + 1], instancesBuffer[instance * 10 + 2],
     instancesBuffer[instance * 10 + 3], instancesBuffer[instance * 10 + 4]);
@@ -84,7 +87,7 @@ ${flat ? flatTriangleCandidate(features) : /* wgsl */ `
     let w2l = mtWorldToLocal(instance);
     let o = (w2l * vec4f(ray.o, 1.0)).xyz;
     let d = (w2l * vec4f(ray.d, 0.0)).xyz;
-    var normal = normalize(cross(tri.p1 - tri.p0, tri.p2 - tri.p0));
+    var normal = mtTriangleNormal(tri);
     var barycentric = vec3f(1.0 - candidate.barycentrics.x - candidate.barycentrics.y, candidate.barycentrics);
     var t = candidate.t;
     var micro = false;
@@ -99,7 +102,7 @@ ${features.hasDisplacement ? /* wgsl */ `
       tri.p0 += n0 * matData.displacementBias;
       tri.p1 += n1 * matData.displacementBias;
       tri.p2 += n2 * matData.displacementBias;
-      normal = normalize(cross(tri.p1 - tri.p0, tri.p2 - tri.p0));
+      normal = mtTriangleNormal(tri);
       let minMaxH = bitcast<i32>(bvhBuffer[record].w);
       if (abs(insData.w) > 0.0 && minMaxH > 0) {
         let map = i32(matData.displacementMapIndex);
@@ -168,9 +171,10 @@ ${diagnostic ? `    if (instance == mtWantedInstance && record == mtWantedRecord
   if (hit.kind == RAY_QUERY_INTERSECTION_GENERATED) { return generated; }
   let instance = i32(hit.instance_custom_data);
   let record = mtRecord(instance, hit.primitive_index);
-  let tri = mtTriangle(mtIndices(instance, record));
   let barycentric = vec3f(1.0 - hit.barycentrics.x - hit.barycentrics.y, hit.barycentrics);
-  let normal = normalize(cross(tri.p1 - tri.p0, tri.p2 - tri.p0));
+  // A flat hit only needs identity and barycentrics until tie resolution
+  // finishes. mtComplete loads its vertices once for both normal and shading.
+  let normal = ${flat ? 'vec3f(0.0)' : 'mtTriangleNormal(mtTriangle(mtIndices(instance, record)))'};
   return MtHit(hit.kind, hit.t, instance, record, barycentric, normal, false);
 }
 
@@ -203,8 +207,10 @@ fn mtComplete(ray: Ray, si: ptr<function, SurfaceInteraction>, hit: MtHit) {
   (*si).triangleIndex = hit.record;
   (*si).rayT = hit.t;
   (*si).sourceOrder = hit.instance;
-  completeSurfaceInteraction(si, mtTriangle(index), hit.barycentric, index, hit.micro,
-    hit.instance, hit.normal, o + hit.t * d, -1);
+  let tri = mtTriangle(index);
+  let normal = ${flat ? 'mtTriangleNormal(tri)' : 'hit.normal'};
+  completeSurfaceInteraction(si, tri, hit.barycentric, index, hit.micro,
+    hit.instance, normal, o + hit.t * d, -1);
 }
 fn intersectScene(ray: Ray, si: ptr<function, SurfaceInteraction>, bounces: i32, doubleSided: bool, isRefractionRay: bool, resolveCoincident: bool) {
   let hit = mtClosest(ray, RAY_MAX_DISTANCE, -1, (*si).triangleIndex, (*si).instanceIndex, doubleSided, isRefractionRay, resolveCoincident);
@@ -251,26 +257,23 @@ function flatTriangleCandidate(features: WGPUShaderFeatures): string {
       i32(materialsBuffer[triangleMaterial(materialIndex, record)].alphaMode) != ${materialAlphaModeConstants.opaque};
     ${panes ? `// Test eligibility before loading geometry for an otherwise opaque candidate.
     let checkPane = shadow && shadowPaneEligible(triangleMaterial(materialIndex, record));
-    ` : ''}var normal: vec3f;
-    if (${checks} || resolveTie) {
+    ` : ''}if (${checks}) {
       let index = mtIndices(instance, record);
       let tri = mtTriangle(index);
-      normal = normalize(cross(tri.p1 - tri.p0, tri.p2 - tri.p0));
-      if (${checks}) {
-        let w2l = mtWorldToLocal(instance);
-        let d = (w2l * vec4f(ray.d, 0.0)).xyz;
-        if (checkSide && dot(normal, d) > 0.0) { continue; }
-        if (checkAlpha) {
-          let o = (w2l * vec4f(ray.o, 1.0)).xyz;
-          if (!intersectionAlphaPasses(materialIndex, index, barycentric, o + t * d, normal, record${features.materialHooks?.graph?.opacity ? ', instance' : ''})) {${panes ? '\n            shadowRemaining.x--;' : ''}
-            continue;
-          }
-        }${panes ? `
-        if (checkPane && transmitShadowPane(triangleMaterial(materialIndex, record), index, barycentric, normal, w2l, ray.d)) { continue; }` : ''}
-      }
+      let normal = mtTriangleNormal(tri);
+      let w2l = mtWorldToLocal(instance);
+      let d = (w2l * vec4f(ray.d, 0.0)).xyz;
+      if (checkSide && dot(normal, d) > 0.0) { continue; }
+      if (checkAlpha) {
+        let o = (w2l * vec4f(ray.o, 1.0)).xyz;
+        if (!intersectionAlphaPasses(materialIndex, index, barycentric, o + t * d, normal, record${features.materialHooks?.graph?.opacity ? ', instance' : ''})) {${panes ? '\n          shadowRemaining.x--;' : ''}
+          continue;
+        }
+      }${panes ? `
+      if (checkPane && transmitShadowPane(triangleMaterial(materialIndex, record), index, barycentric, normal, w2l, ray.d)) { continue; }` : ''}
     }
     if (resolveTie) {
-      best = MtHit(candidate.kind, t, instance, record, barycentric, normal, false);
+      best = MtHit(candidate.kind, t, instance, record, barycentric, vec3f(0.0), false);
       bestCatcher = catcher;
     } else { rayQueryConfirmIntersection(&query); }
 `;
