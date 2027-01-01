@@ -20,9 +20,9 @@ export function queuedResults(fields: string[], frames: boolean, compactHit = fa
         if (i < scalars.length) members += 'out_' + scalars[i] + ': f32, ';
     }
     for (let i = vectors.length; i < scalars.length; i++) members += 'out_' + scalars[i] + ': f32, ';
-    // Without tangent frames, two scalar results can follow by/layer or source/layer.
+    // Compact hits leave two words after layer/bz, as do unframed hits after by/layer.
     // A vector instead starts a fresh aligned row.
-    const free = vectors.length || (compactHit ? 3 : frames ? 0 : 2);
+    const free = vectors.length || (frames && !compactHit ? 0 : 2);
     const rows = vectors.length + Math.ceil(Math.max(0, scalars.length - free) / 4);
     return {members, bytes: rows * 16};
 }

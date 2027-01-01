@@ -4,7 +4,7 @@ import OpenPBRMaterial from '../../src/scene/OpenPBRMaterial';
 import {sceneGraphProgram} from '../../src/renderer/materialGraph/fixed';
 import {flattenGraph} from '../../src/renderer/materialGraph/flatten';
 import {normalizeGraph} from '../../src/renderer/materialGraph/normalize';
-import {editableSurface, packSurfaceOffsets, packSurfaceScalars} from '../../src/renderer/materialGraph/surfaceParameters';
+import {editableSurface, editingScalarPrefix, packSurfaceOffsets, packSurfaceScalars} from '../../src/renderer/materialGraph/surfaceParameters';
 import {MATERIAL_FLOAT_COUNT, materialLayoutFields} from '../../src/renderer/materialLayoutSchema';
 import {largeSurfaceGraph} from '../fixtures/largeSurfaceGraph';
 import {materialGraphShader} from '../../src/renderer/materialGraph/shader';
@@ -295,7 +295,7 @@ it('mirrors scalar offset groups without touching the inline parameters or adjac
   });
   const offset = materialLayoutFields().find(field => field.name === 'emission')!.offset / 4;
   const stride = MATERIAL_FLOAT_COUNT;
-  for (let i = 1; i <= 7; i++) {
+  for (let i = 1; i <= 17; i++) {
     const node = 'n' + i;
     graph.setNode({id: node, category: 'add', type: 'float',
       inputs: {in1: {connection: {node: 'n' + (i - 1)}}, in2: {value: i}}});
@@ -320,6 +320,12 @@ it('mirrors scalar offset groups without touching the inline parameters or adjac
       expect(slot - 3).toBeGreaterThan(count);
       expect(slot).toBeLessThan(count * 4);
       expected.set(values, stride * (1 + Math.floor(slot / 4)) + offset);
+      const edit = materialLayoutFields().find(field => field.name === 'ior')!.offset / 4;
+      const tail = Array(16).fill(0);
+      for (let j = 0; j < i % 16; j++) tail[j] = i - i % 16 + j + 1;
+      tail[15] = gain ? .5 : 1;
+      expected.set(tail, stride + edit);
+      expect(editingScalarPrefix(program)!.nodes.length / 5).toBe(1 + i - i % 16);
       expect(packed).toEqual(expected);
     }
   }

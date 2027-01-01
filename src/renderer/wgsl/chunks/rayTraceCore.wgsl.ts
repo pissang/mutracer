@@ -127,7 +127,7 @@ ${hasAnisotropyDirections ? /* wgsl */ `
   // RGB channel a spectral path carries, 1 to 3. Zero keeps full RGB.
   spectralChannel: i32,
 
-  mediumType: i32,
+  mediumType: i32,${materialHooks.compactHit ? '\n  barycentricZ: f32,' : ''}
   mediumExtinction: vec3f,
   mediumScattering: vec3f,
   mediumAnisotropy: f32,

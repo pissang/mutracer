@@ -537,7 +537,7 @@ it('reserves three waves after a single-wave transmissive frame to avoid grazing
   } finally { vi.unstubAllGlobals(); }
 });
 
-it('packs compact geometry-ID hits into 64 bytes across frame and attribute layouts', () => {
+it('keeps exact hit weights and two scalar outputs in 64 bytes across frame and attribute layouts', () => {
   vi.stubGlobal('GPUShaderStage', {COMPUTE: 4});
   try {
     const attributes = {shading: true, coatNormal: true, tangent: true, vertexColor: true, compactHit: true};
@@ -549,7 +549,7 @@ it('packs compact geometry-ID hits into 64 bytes across frame and attribute layo
           const trace = makeShaderDataDefinitions(deferredTrace(options, frames)).structs;
           const evalMod = makeShaderDataDefinitions(deferredModule('', '', [], options, true)).structs;
           expect(evalMod.GraphBlock).toEqual(trace.GraphBlock);
-          expect(trace.GraphHit.size).toBe(64);
+          expect(trace.GraphHit.size).toBe(fields.length > 2 ? 80 : 64);
           expect(trace.GraphBlock.size).toBe(graphBlock * graphRecordBytes(frames, [...fields], state));
         }
       }

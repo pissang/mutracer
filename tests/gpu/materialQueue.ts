@@ -159,12 +159,42 @@ async function checkLeanViewport() {
 }
 
 async function checkEditingGraphs() {
+  // Amplify interpolation errors before quantizing to the half-float HDR target.
+  const uvGraph = new MaterialGraph({nodes: [
+    {id: 'uv', category: 'texcoord', type: 'vector2'},
+    {id: 'u', category: 'extract', type: 'float', inputs: {in: {type: 'vector2', connection: {node: 'uv'}}, index: {type: 'integer', value: 0}}},
+    {id: 'scale', category: 'multiply', type: 'float', inputs: {in1: {connection: {node: 'u'}}, in2: {value: 8192}}},
+    {id: 'stripe', category: 'sin', type: 'float', inputs: {in: {connection: {node: 'scale'}}}}
+  ], terminal: {specularRoughness: {node: 'stripe'}}});
+  const uvMaterial = new OpenPBRMaterial({graph: uvGraph});
+  const reference = planeScene(uvMaterial, 'inline');
+  function transformPlane(e: Engine) {
+    const plane = e.scene!.meshes[0];
+    if (!(plane instanceof Mesh)) throw Error('Expected a plane mesh');
+    plane.transform[0] = 1.23;
+    plane.transform[5] = 1.17;
+    plane.position = [.127, .071, 0];
+  }
+  transformPlane(reference);
+  const direct = new Render(reference, {...planeOptions, maxSamples: 1});
+  let expected, projected;
+  try {
+    await reference.init();
+    expected = await capturePlane(reference, direct);
+    uvMaterial.uvProjection = 'triplanar';
+    projected = await capturePlane(reference, direct);
+  } finally {
+    direct.dispose();
+    reference.dispose();
+  }
+
   const graph = new MaterialGraph({
     nodes: [{id: 'n0', category: 'noise3d', type: 'float'}],
     terminal: {specularRoughness: {node: 'n0'}}
   });
   const material = new OpenPBRMaterial({graph});
   const engine = planeScene(material, 'editing');
+  transformPlane(engine);
   const render = new Render(engine, {...planeOptions, maxSamples: 1});
   const create = GPUDevice.prototype.createComputePipelineAsync;
   const bind = GPUComputePassEncoder.prototype.setPipeline;
@@ -205,23 +235,43 @@ async function checkEditingGraphs() {
       await capturePlane(engine, render);
       if (dispatches === prior) throw Error('Structure edit skipped the queue');
     }
-    if (queued.size - initialEvaluators !== 4) throw Error('Expected one evaluator per three scalar offsets');
+    if (queued.size !== initialEvaluators) throw Error('Scalar offsets did not reuse the warmed evaluator');
     const edited = await capturePlane(engine, render);
     graph.setNode({id: 'gain', category: 'multiply', type: 'float',
       inputs: {in1: {connection: {node: 'n12'}}, in2: {value: .25}}});
     graph.setTerminalInput('specularRoughness', {node: 'gain'});
     const scaled = await capturePlane(engine, render);
-    if (queued.size - initialEvaluators !== 4 || !scaled.some((v, i) => v !== edited[i]))
+    if (queued.size !== initialEvaluators || !scaled.some((v, i) => v !== edited[i]))
       throw Error('Trailing gain did not reuse the offset evaluator');
     graph.setInput('gain', 'in2', {value: 1});
     if (!(await capturePlane(engine, render)).every((v, i) => v === edited[i]))
       throw Error('Restoring the gain changed HDR');
+    material.bevelSize = .02;
+    await capturePlane(engine, render);
+    material.bevelSize = 0;
     material.displacementScale = .05;
     material.displacementMap = new Texture({width: 1, height: 1, data: new Uint8Array([128, 128, 128, 255])});
     await capturePlane(engine, render);
     material.displacementMap = undefined;
     if (!(await capturePlane(engine, render)).every((v, i) => v === edited[i]))
       throw Error('Removing displacement changed the restored surface');
+    material.graph = uvGraph;
+    const beforeUv = dispatches;
+    const uv = await capturePlane(engine, render);
+    if (beforeUv === dispatches || !uv.every((v, i) => v === expected[i])) throw Error('Queued UV interpolation changed HDR');
+    material.uvProjection = 'triplanar';
+    const mapped = await capturePlane(engine, render);
+    if (!mapped.every((v, i) => v === projected[i]) || mapped.every((v, i) => v === uv[i]))
+      throw Error('Queued projection lost the local hit position');
+    material.uvProjection = 'none';
+    material.graph = new MaterialGraph({nodes: [
+      {id: 't', category: 'tangent', type: 'vector3'},
+      {id: 'x', category: 'extract', type: 'float', inputs: {in: {type: 'vector3', connection: {node: 't'}}, index: {type: 'integer', value: 0}}}
+    ], terminal: {specularRoughness: {node: 'x'}}});
+    const beforeFrame = dispatches;
+    await capturePlane(engine, render);
+    if (beforeFrame === dispatches) throw Error('Tangent edit skipped the queue');
+    material.graph = graph;
     // The warmed editing queue serves both targets without specializing
     // a new main for the edited graph or the viewport.
     await checkViewportSwitch(engine, render, await capturePlane(engine, render, 4));

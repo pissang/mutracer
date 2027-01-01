@@ -102,13 +102,21 @@ has been stable for two seconds and the compile queue is idle. When lean
 serves a fixed graph first, the next update or idle job starts preparing
 the shared editing pipeline so the first frame can submit promptly.
 
-A fixed graph with runtime vertex offsets uses separate editing kernels
-for scenes with and without displacement maps. Scenes without maps skip
-microtriangle traversal. Both keep the full hit record so they can
-share the evaluator and preserve the shading frame and UVs across edits.
-After preparing the current traversal, idle prefetch requests the other
-one. Other candidates cover bevel, spectral transport and, on layouts with
-static vertex offsets, generated tangents.
+Fixed graphs with runtime vertex offsets have two editing kernels. Without
+displacement, the Web queue saves the triangle, local hit position and
+all three intersection weights. The evaluator uses the local point for
+projected UVs and transforms it to world space for graph evaluation.
+A round trip through world space can shift projected UVs. Recomputing
+the last weight from the first two can also shift interpolated UVs.
+The evaluator and trace read the same UV and tangent layout flags.
+Displaced hits retain the full shading frame because the base triangle
+cannot reproduce a microtriangle hit.
+
+Idle prefetch prepares the other traversal and its matching evaluator.
+Both RGB editing kernels include bevel support, gated by the render
+setting and material radius. This saves a separate bevel pipeline at the
+cost of more code in the shared kernels. Spectral transport still has a
+separate variant. Static vertex layouts may also need a tangent variant.
 
 Consider a fixed graph A followed by two changes to its connections, B and C.
 
@@ -129,18 +137,25 @@ missing graph evaluation.
 
 ### Reusing a queued scalar evaluator
 
-For a single float terminal, the Web queue can group a trailing chain of
-scalar additions into sets of three. One spare four-lane row holds up to
-three offsets and an optional final gain. Missing offsets are zero and a
-missing gain is one. The evaluator applies the additions in authored order
-before multiplying, preserving intermediate rounding. The original records
-remain available for inline, shadow and light queries.
+For a single float terminal, the Web queue can reuse an evaluator across
+edits to a chain of additions and an optional final gain. Each addition
+must consume the preceding node and a scalar parameter. The parameters
+must occupy consecutive slots at the end of the program. Folded
+parameters and shared intermediate outputs limit reuse.
 
-The additions must form a contiguous suffix with consecutive parameter
-slots. Folded parameters, shared outputs or insufficient space in the
-existing records disable grouping. Appending another offset within a
-group can reuse `graphPass`. Starting a new group or changing an input
-connection can require another evaluator.
+With runtime vertex offsets and compact hits, the evaluator reserves
+15 additions and a gain in four spare rows of the first parameter record.
+It can serve zero through 15 offsets without another compile. At 16, the
+first block becomes part of the compiled graph and a new block starts.
+The evaluator applies each offset in order, with zero for missing offsets
+and one for a missing gain. Inline, shadow and light queries continue to
+read the original parameters.
+
+Graphs that read UVs, normals or tangent frames use the shorter groups
+of up to three offsets, as do displaced hits and static vertex layouts.
+Extending the arithmetic after interpolation changed rounding in GPU
+comparisons. Edits to earlier connections or operations can still require
+a new `graphPass` even when the trace is cached.
 
 ## Interpreter tier
 

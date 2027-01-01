@@ -3,7 +3,7 @@ import {graphSlot} from '../continuationLayout.js';
 import {uvProjectionConstants} from '../materialConstants.js';
 import {vertexAttributeReaders} from '../wgsl/chunks/vertexAttributes.wgsl.js';
 import uvProjectionWgsl from '../wgsl/chunks/uvProjection.wgsl.js';
-import {runtimeVertexLayoutSource, WGPU_RUNTIME_VERTEX_CONSTANTS} from '../wgpuVertexLayout.js';
+import {runtimeVertexFlag, runtimeVertexLayoutSource, WGPU_RUNTIME_VERTEX_CONSTANTS} from '../wgpuVertexLayout.js';
 import {graphCategories, graphGeometry, GraphSource, type GraphIR} from './ir.js';
 
 export interface CompactVertexConfig {
@@ -121,7 +121,7 @@ ${needs.frame ? anisotropyAxesHelper : ''}
     return code;
 }
 
-export function compactGraphPassLoad(needs: GraphGeometryNeeds): string {
+export function compactGraphPassLoad(needs: GraphGeometryNeeds, vertex?: CompactVertexConfig): string {
     if (!needs.uv && !needs.normal && !needs.frame) {
         return /* wgsl */ `  let mx_uv = vec2f(0.0);
   let mx_uv1 = vec2f(0.0);
@@ -130,7 +130,7 @@ export function compactGraphPassLoad(needs: GraphGeometryNeeds): string {
   let mx_gb = vec3f(0.0, 1.0, 0.0);`;
     }
     return /* wgsl */ `  let mx_idx = mx_tri_indices(instance, (*h).triangle);
-  let mx_bary = vec3f((*h).bx, (*h).by, 1.0 - (*h).bx - (*h).by);
+  let mx_bary = vec3f((*h).bx, (*h).by, (*h).bz);
   let mx_w2l_m = mx_w2l(instance);
   let mx_l2w_m = mx_l2w(instance);
   let mx_fallback = bitcast<i32>(instancesBuffer[instance * ${INSTANCE_VEC4_STRIDE}].z) >> 8;
@@ -143,7 +143,7 @@ export function compactGraphPassLoad(needs: GraphGeometryNeeds): string {
   let mx_n = ${needs.normal ? 'normalize(transpose(mat3x3<f32>(mx_w2l_m[0].xyz, mx_w2l_m[1].xyz, mx_w2l_m[2].xyz)) * mx_localN)' : 'vec3f(0.0, 0.0, 1.0)'};
 ${needs.uv ? /* wgsl */ `  var mx_uv0 = vec2f(0.0); var mx_uv1v = vec2f(0.0); var mx_uv2 = vec2f(0.0);
   var mx_uv = vec2f(0.0); var mx_uv1 = vec2f(0.0);
-  if (USE_UV) {
+  if (${vertex?.runtimeVertexLayout ? runtimeVertexFlag('HAS_VERTEX_UV') : 'USE_UV'}) {
     mx_uv0 = vertexUv(mx_idx.x); mx_uv1v = vertexUv(mx_idx.y); mx_uv2 = vertexUv(mx_idx.z);
     mx_uv = mx_bary.x * mx_uv0 + mx_bary.y * mx_uv1v + mx_bary.z * mx_uv2;
     if (USE_UV1) {
@@ -151,7 +151,7 @@ ${needs.uv ? /* wgsl */ `  var mx_uv0 = vec2f(0.0); var mx_uv1v = vec2f(0.0); va
     }
   }
   if (mx_uvProj > 0) {
-    let mx_localPos = (mx_w2l_m * vec4f((*h).position, 1.0)).xyz;
+    let mx_localPos = ${vertex?.hwrtIndexed ? '(mx_w2l_m * vec4f((*h).position, 1.0)).xyz' : '(*h).position'};
     mx_uv = projectUV(mx_uvProj, mx_localPos, mx_localN);
     mx_uv1 = mx_uv;
   }
@@ -160,7 +160,7 @@ ${needs.uv ? /* wgsl */ `  var mx_uv0 = vec2f(0.0); var mx_uv1v = vec2f(0.0); va
   if (mx_uvProj == ${uvProjectionConstants.triplanar}) { mx_uv = fract(mx_uv); }` : '  let mx_uv = vec2f(0.0); let mx_uv1 = vec2f(0.0);'}
 ${needs.frame ? /* wgsl */ `  let mx_p0 = vertexPosition(mx_idx.x); let mx_p1 = vertexPosition(mx_idx.y); let mx_p2 = vertexPosition(mx_idx.z);
   var mx_inT = vec4f(0.0);
-  if (USE_TANGENT) {
+  if (${vertex?.runtimeVertexLayout ? runtimeVertexFlag('HAS_VERTEX_TANGENT') : 'USE_TANGENT'}) {
     mx_inT = mx_bary.x * vertexTangent(mx_idx.x) + mx_bary.y * vertexTangent(mx_idx.y) + mx_bary.z * vertexTangent(mx_idx.z);
   }
   let mx_axes = mx_anisotropy_axes(mx_localN, mx_p0 - mx_p2, mx_p1 - mx_p2, mx_uv0 - mx_uv2, mx_uv1v - mx_uv2, mx_inT);
@@ -174,10 +174,8 @@ export function compactIntersectRestoreWgsl(): string {
   if (graphReady) {
     let h = &${graphSlot('graphLast-1u')};
     hitInsIdx = (*h).instance; let triIdx = (*h).triangle; let hitT = (*h).distance;
-    hitBarycentric = vec3f((*h).bx, (*h).by, 1.0 - (*h).bx - (*h).by);
-    let w2l = mat4x4<f32>(instancesBuffer[hitInsIdx * ${INSTANCE_VEC4_STRIDE} + 1], instancesBuffer[hitInsIdx * ${INSTANCE_VEC4_STRIDE} + 2],
-      instancesBuffer[hitInsIdx * ${INSTANCE_VEC4_STRIDE} + 3], instancesBuffer[hitInsIdx * ${INSTANCE_VEC4_STRIDE} + 4]);
-    hitPosition = (w2l * vec4f(ray.o, 1.0)).xyz + hitT * (w2l * vec4f(ray.d, 0.0)).xyz;
+    hitBarycentric = vec3f((*h).bx, (*h).by, (*h).bz);
+    hitPosition = (*h).position;
     hitIndex = bitcast<vec3i>(bvhBuffer[triIdx].xyz) + vec3i(bitcast<i32>(instancesBuffer[hitInsIdx * ${INSTANCE_VEC4_STRIDE}].y));
     hitTri = Triangle(vertexPosition(hitIndex.x), vertexPosition(hitIndex.y), vertexPosition(hitIndex.z));
     hitNormal = normalize(cross(hitTri.p1 - hitTri.p0, hitTri.p2 - hitTri.p0));
@@ -191,10 +189,13 @@ export function compactIntersectDeferWgsl(compactVertices: boolean): string {
       let queuedFallback = i32(unpackMaterialIndex(bitcast<i32>(instancesBuffer[hitInsIdx * ${INSTANCE_VEC4_STRIDE}].z)).x);
       resolvedMat = resolveSurfaceMaterialIndex(queuedFallback, hitIndex, hitBarycentric${compactVertices ? ', (*si).triangleIndex' : ''});
       if (materialsBuffer[resolvedMat]._padding1 != 0.0) {
-        let l2w = mat4x4<f32>(instancesBuffer[hitInsIdx * ${INSTANCE_VEC4_STRIDE} + 5], instancesBuffer[hitInsIdx * ${INSTANCE_VEC4_STRIDE} + 6],
-          instancesBuffer[hitInsIdx * ${INSTANCE_VEC4_STRIDE} + 7], instancesBuffer[hitInsIdx * ${INSTANCE_VEC4_STRIDE} + 8]);
         (*si).hit = true; (*si).instanceIndex = hitInsIdx; (*si).materialIndex = resolvedMat;
-        (*si).barycentrics = hitBarycentric.xy; (*si).position = (l2w * vec4f(hitPosition, 1.0)).xyz;
+        // The intersection computes all three weights independently. Rebuilding
+        // z from x and y can change UVs and the resumed shading frame.
+        (*si).barycentrics = hitBarycentric.xy; (*si).barycentricZ = hitBarycentric.z;
+        // Save the original local point. Projecting after a round trip through
+        // world space can move a texture lookup on transformed instances.
+        (*si).position = hitPosition;
         return;
       }
     }

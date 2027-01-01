@@ -1,3 +1,4 @@
+import {scalarTailShader} from './surfaceParameters.js';
 import {claimTicket, CONTINUATION_BINDING, graphBins, graphBlock, graphSlot, graphCounters, queueHeaderFields, WORKGROUP_SIZE} from '../continuationLayout.js';
 import {guideStorage} from '../wgsl/chunks/queuedGuides.wgsl.js';
 import {needsTailOriginRow, stateMembers, type GraphStateLayout} from './guideState.js';
@@ -27,7 +28,7 @@ struct GraphHit {
 ${layout.compactHit ? `  position: vec3f, material: i32,
   bx: f32, by: f32, distance: f32, source: i32,
   pixel: u32, counter: u32, triangle: i32, instance: i32,
-  layer: i32,
+  layer: i32, bz: f32,
   ${queuedResults(fields, frames, true).members}` : `  position: vec3f, material: i32,
   normal: vec3f, bx: f32,
   uv: vec4f,
@@ -179,6 +180,7 @@ ${layout.compactHit ? `  ${layout.medium ? `(*tail).mediumType = (*si).mediumTyp
   (*h).material = material;
   (*h).position = (*si).position;
   (*h).bx = (*si).barycentrics.x; (*h).by = (*si).barycentrics.y;
+  (*h).bz = ${layout.compactVertex?.hwrtIndexed ? '1.0 - (*si).barycentrics.x - (*si).barycentrics.y' : '(*si).barycentricZ'};
   (*h).distance = (*si).rayT; (*h).source = (*si).sourceOrder;` : `  ${layout.shading ? 'if (USE_NORMAL_MAPS) { (*h).shading = (*si).normal; }' : ''}${coat ? `
   ${layout.coatNormal ? 'if (USE_COAT_NORMAL_MAPS) { (*h).extra = (*si).coatNormal; }' : ''}` : ''}
   // Reject a hit if a compact frame or medium cannot be reconstructed exactly.
@@ -252,16 +254,21 @@ fn graphRequest(material: i32) -> u32 {
 `;
 }
 
-function storeResults(g: GraphIR) {
+function storeResults(g: GraphIR, tail: boolean) {
     const output = graphSlot('index', 'outputs');
-    return terminalNames(g).map(field => `${resultSlot(field, '(*h)', output)} = r.${field};`).join(' ');
+    return terminalNames(g).map(field => {
+        const value = tail ? `mx_tail(base, r.${field})` : `r.${field}`;
+        return `${resultSlot(field, '(*h)', output)} = ${value};`;
+    }).join(' ');
 }
 
-export function deferredModule(helpers: string, functions: string, structures: GraphIR[], layout: QueueLayout, direct: boolean) {
+export function deferredModule(helpers: string, functions: string, structures: GraphIR[], layout: QueueLayout, direct: boolean, tails = new Set<number>()) {
     const {frames} = layout;
     const compact = !!layout.compactHit;
     const allNeeds = compact ? graphGeometryNeeds(structures, frames) : undefined;
     const compactDecls = compact && allNeeds ? compactGraphPassDecls(allNeeds, layout.compactVertex ?? {compactVertices: true}, frames) : '';
+    const position = compact && !layout.compactVertex?.hwrtIndexed
+        ? '(mx_l2w(instance) * vec4f((*h).position, 1.0)).xyz' : '(*h).position';
     const tangents = compact ? 'mx_gt,mx_gb' : frames ? 'normalize((*h).geomT),normalize((*h).geomB)' : 'vec3f(1,0,0),vec3f(0,1,0)';
     return /* wgsl */ `
 ${materialBufferWgsl()}
@@ -270,6 +277,7 @@ ${materialBufferWgsl()}
 ${compactDecls}${queue(layout)}
 
 ${helpers}
+${tails.size ? scalarTailShader : ''}
 ${functions}
 @compute @workgroup_size(${WORKGROUP_SIZE},${WORKGROUP_SIZE},1)
 fn graphPass(@builtin(global_invocation_id) g: vec3u) {
@@ -289,8 +297,8 @@ ${layout.splitPair ? `  // A new guide already carries all its inputs.
   if (id <= 0 || id > ${structures.length}) { atomicAdd(&graphQ.mismatch, 1u); return; }
   let instance = (*h).instance;
 ${structures.map((graph, i) => `  if (id == ${i + 1}) {
-${compact ? compactGraphPassLoad(graphGeometryNeeds([graph], frames)) + '\n' : ''}    let r = mx_eval_${i + 1}(base,${compact ? 'mx_uv,mx_uv1,(*h).position,mx_n' : '(*h).uv.xy,(*h).uv.zw,(*h).position,(*h).normal'},${tangents},mx_w2l(instance),mx_l2w(instance),MXResult());
-    ${storeResults(graph)}
+${compact ? compactGraphPassLoad(graphGeometryNeeds([graph], frames), layout.compactVertex) + '\n' : ''}    let r = mx_eval_${i + 1}(base,${compact ? `mx_uv,mx_uv1,${position},mx_n` : '(*h).uv.xy,(*h).uv.zw,(*h).position,(*h).normal'},${tangents},mx_w2l(instance),mx_l2w(instance),MXResult());
+    ${storeResults(graph, tails.has(i))}
   }`).join('\n')}
   atomicAdd(&graphQ.medium, 1u);
 }

@@ -816,6 +816,7 @@ class WGPURayTracePass {
     const runtimeVertexLayout = (universalGraph || queuedEditing) && !!this._rtUniform.vertexLayout;
     const canonical = editing && universalGraph && runtimeVertexLayout && !this._causticKey && !this._transport;
     const source = canonical ? universalEditingConstants(planConstants) : editing ? {...planConstants, ...editingStructure(universalGraph, geometry, queuedEditing)} : planConstants;
+    if (runtimeVertexLayout && plan.shape?.fixed && !source.SPECTRAL) source.HAS_BEVEL = true;
     const hasAlpha = Boolean(source.HAS_ALPHA_BLEND) && this._alphaBlendStrategy === 'deterministic-source-over';
     const viewportCapture = !source.HAS_VOLUMES && (editing || this._viewportGuides);
     if (plan.key && viewportCapture) requireViewportGuides(source, hasAlpha);
@@ -858,8 +859,7 @@ class WGPURayTracePass {
       this._materialPrefetch?.prepared(this._traceVariants, structureKey, requiredCapabilities) ??
       retainedShaderCapabilities(planConstants, structureKey === this._retainedShaderStructure ? this._retainedShaderCapabilities : undefined);
     Object.assign(constants, capabilities);
-    // Runtime feature values live in uniforms, so edits can share a pipeline
-    // as long as its compiled defines and overrides are the same.
+    // Uniform values can differ when compiled defines and overrides match.
     const constantEntries = pipelineConstantsKeys.map((key) => [key, constants[key]]);
     const baseSignature = JSON.stringify({...structure, defineCode, constants: constantEntries});
     const editingFamily = canonical ? JSON.stringify({...structure, defineCode,
@@ -981,7 +981,7 @@ class WGPURayTracePass {
           split && !shader.inlineGraph && shader.graphPlan.key && !continuation && !bindless && !transport && !causticKey &&
           !captureReflections && bake && !unifiedEditingQueries &&
           !lightTracing && !photonMapping && causticDiagnostics.debugGroup < 0 &&
-          fitsMaterialQueue(device.limits, WORKGROUP_SIZE) ? materialQueueOptions(constants, constants.SAMPLING_PATTERN, hasAlpha, {runtimeVertexLayout, lightTree: shader.lightTree, compactHit: !hasDisplacement && !runtimeVertexLayout}) : undefined, shader.inlineGraph),
+          fitsMaterialQueue(device.limits, WORKGROUP_SIZE) ? materialQueueOptions(constants, constants.SAMPLING_PATTERN, hasAlpha, {runtimeVertexLayout, lightTree: shader.lightTree, compactHit: !hasDisplacement}) : undefined, shader.inlineGraph),
         packedEnergyLut: true,
         materialXNormals: !!constants.USE_MATERIALX_NORMAL_MAPS,
         causticGraphFlags

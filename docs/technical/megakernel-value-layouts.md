@@ -33,6 +33,11 @@ fit in `SurfaceInteraction` padding.
 | `SurfaceInteraction` | 23 / 192 | 28 / 272 |
 | `Path` | 11 / 96 | 11 / 96 |
 
+Compact material queues add one `barycentricZ` member in the padding
+after `mediumType`. The byte sizes above stay unchanged. The compact
+`GraphHit` stores all three weights and still fits two additional scalar
+outputs in 64 bytes. A third scalar needs another 16-byte row.
+
 WebGPU spatial light selection adds the unoffset scattering position to
 `Path` (12 members, 112 bytes) for replaying the selection probability on a
 light hit. The ordinary power sampler keeps the layout above.

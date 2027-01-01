@@ -178,8 +178,8 @@ interface Preparation {
 function* requests(job: Preparation) {
   if (job.first) {
     yield job.first;
-    // Fixed editing kernels share the full hit record and graphPass. Warm
-    // the other traversal before a displacement map is added or removed.
+    // Displaced hits retain the complete shading frame. Warm the alternate
+    // trace and its matching evaluator before a map is added or removed.
     if (job.displacement && job.first.runtimeVertexLayout && job.first.graphPlan.shape?.fixed)
       yield job.displacement(!job.first.hasDisplacement);
   }
