@@ -1,4 +1,5 @@
 import {Engine, Camera, Mesh, OpenPBRMaterial, Render, createCubeGeometry, createPlaneGeometry, type SceneVolume} from '../../src/main';
+import {SPECULAR_GUIDE_ROUGHNESS_RANGE} from '../../src/renderer/denoisingGuidePolicy';
 import {TemporalDenoiser, type TemporalSequence, type OIDNTemporalModel} from '../../src/temporal';
 import type {TemporalModelGuide, TemporalModelInputs} from '../../src/temporal/interactiveModel';
 
@@ -232,6 +233,11 @@ export async function verifyViewportPairedGuides(engine: Engine) {
     const mixed = await frame(28, 3, 16);
     const mixedAlbedo = (await render.readPixels('albedo')).data;
     near(mixed.diffuseAlbedo[0], mixedAlbedo[center] - mixedAlbedo[center + 1], .002, 'Shared partial reflection tint');
+    // The receiver contributes no specular. The local mirror share is
+    // independent of whether a rough reflection misses the receiver.
+    const [full, zero] = SPECULAR_GUIDE_ROUGHNESS_RANGE;
+    const t = (metal.specularRoughness - full) / (zero - full);
+    near(mixed.specularAlbedo[1], .8 * t * t * (3 - 2 * t), .002, 'Local mirror reflectance');
     if (mixed.diffuseAlbedo[0] <= 0 || mixed.diffuseAlbedo[0] >= .8) throw Error('Missing partial reflection blend');
     near(mixed.depth[0], 3, .001, 'Broad reflection keeps surface depth');
     metal.specularRoughness = .3;

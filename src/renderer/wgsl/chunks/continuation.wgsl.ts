@@ -236,7 +236,7 @@ ${graphRestore(true, lightTree, viewport, paired)}  for (var event = startEvent;
 }
 
 export function surfaceMaterial(hooks: MaterialShaderHooks, lightTree: boolean, viewport: boolean, paired: boolean) {
-  return `    ${graphQuery(true, lightTree, viewport, paired)}
+  return `    ${graphQuery('surface', lightTree, viewport, paired)}
     graphMiss = !si.hit;
     ${materialCall('&ma', 'si', hooks)}
     graphMiss = false;
@@ -271,16 +271,19 @@ ${lightTree ? '    path.lightTreeOrigin = (*tail).origin;' : ''}
 `;
 }
 
-export function graphQuery(surface: boolean, lightTree: boolean, viewport = false, paired = false) {
+export function graphQuery(kind: 'surface' | 'volume' | 'secondary', lightTree: boolean, viewport = false, paired = false) {
+  const surface = kind === 'surface';
+  const camera = kind === 'volume';
   const flags = pathFlags(surface);
   if (surface) flags.push('sampleIgnored');
   else flags.push('resample', 'previewLighting');
-  return /* wgsl */ `if (graphReady) {
+  return /* wgsl */ `if (graphReady) {${!camera ? '' : `
+        if (first) { layer = ${graphSlot('graphLast-1u')}.layer; }`}
         restoreSurface(&si);
       } else {
-        intersectScene(path.ray, &si, depth, event != 0, path.isNextRefraction, ${surface ? 'event == 0' : 'false'});
-        if (saveSurface(&si,-1)) {
-          if (graphSave != 0u) {
+        intersectScene(path.ray, &si, depth, event != 0, path.isNextRefraction, ${surface ? 'event == 0' : camera ? 'first && layer == 0' : 'false'});
+        if (saveSurface(&si,${camera ? 'select(-1, layer, first)' : '-1'})) {
+          if (graphSave != 0u${camera ? ' && !first' : ''}) {
             ${surface ? '' : 'if (split) { atomicAdd(&graphQ.misses,1u); }'}
             let h = &${graphSlot('graphSave-1u')};
             // Nonnegative layers belong to the volume walk. Reserve -1 for

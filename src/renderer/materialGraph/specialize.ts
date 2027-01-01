@@ -376,6 +376,10 @@ fn mx_nee_random(candidate:u32) -> vec3f {
     if (directGraph) hooks.directGraph = true;
     if (layout) {
         if (layout.guides === 'pair') hooks.queuedPair = layout.splitPair ? 'split' : 'inline';
+        // Sharing traversal avoids inlining the frame and material dispatch twice.
+        // Keep camera state out of the bounce loop for single-program queues
+        // and compact hits, where the extra live state costs more than it saves.
+        if (layout.volume && frames && structures.length > 1) hooks.sharedVolumeQuery = true;
         hooks.graphStride = graphRecordBytes(frames, layout.fields, layout);
         const maps = layout.maps;
         const sample = maps && structures.some(g => hasCategory(g, ['image','tiledimage','gltf_image','gltf_colorimage','gltf_normalmap']))

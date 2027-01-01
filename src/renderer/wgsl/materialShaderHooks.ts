@@ -17,6 +17,8 @@ export interface MaterialShaderHooks {
   queuedPair?: 'inline' | 'split';
   /** Evaluate tickets in arrival order without the histogram and sort passes. */
   directGraph?: boolean;
+  /** Use a single traversal site for the camera and volume continuation. */
+  sharedVolumeQuery?: boolean;
   environment?: string;
   graph?: {declarations: string; evaluate: string; opacity: boolean; coatNormal?: boolean; emission?: boolean; interpreter?: boolean;
     /** `getMaterialPrecomputed` body: graph results come from `mx_vertex`, the integrator's

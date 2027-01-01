@@ -4,7 +4,8 @@ import {TemporalDenoiser} from '../../src/temporal.js';
 export async function run() {
   const region = await checkPipelines(checkRegion);
   const replay = await checkPipelines(checkReplay);
-  const layers = await checkPipelines(checkLayers);
+  const layers = await checkPipelines(() => checkLayers(false));
+  const framedLayers = await checkPipelines(() => checkLayers(true));
   const coincident = await checkPipelines(checkCoincidentLayers);
   const tangents = await checkTangents();
   const coatNormal = await checkPipelines(checkCoatNormal);
@@ -12,7 +13,7 @@ export async function run() {
   const targetSwitch = await checkPipelines(checkTargetSwitch);
   const guides = await checkPipelines(() => checkQueuedGuides(false), {mains: 2, guides: 2, orders: 0});
   const sortedGuides = await checkPipelines(() => checkQueuedGuides(true), {mains: 1, guides: 1, orders: 1});
-  return {region, replay, layers, coincident, tangents, coatNormal, normalEdit, targetSwitch, guides, sortedGuides};
+  return {region, replay, layers, framedLayers, coincident, tangents, coatNormal, normalEdit, targetSwitch, guides, sortedGuides};
 }
 
 function planeScene(material: OpenPBRMaterial) {
@@ -311,7 +312,7 @@ async function checkCoincidentLayers() {
 
 // Null sheets consume primary queries independently of the scattering budget.
 // A short queue used to discard the frame and compile a second trace pipeline.
-async function checkLayers() {
+async function checkLayers(framed: boolean) {
   const engine = new Engine({backend: 'webgpu', canvas: document.createElement('canvas')});
   const camera = new Camera({projection: 'perspective', aspect: 16 / 9});
   camera.position = [0, 0, 3];
@@ -328,7 +329,13 @@ async function checkLayers() {
     mesh.position = [0, 0, 1.7 - i * 0.05];
     return mesh;
   });
-  const receiver = new Mesh(plane, new OpenPBRMaterial({graph}));
+  const receiverGraph = framed ? new MaterialGraph({
+    nodes: [{id: 'tint', category: 'constant', type: 'color3', inputs: {value: {type: 'color3', value: [0, .5, 1]}}}],
+    terminal: {baseColor: {node: 'tint'}}
+  }) : graph;
+  const receiver = new Mesh(plane, new OpenPBRMaterial({
+    graph: receiverGraph, baseColor: [0, .5, 1], specularAnisotropy: framed ? .2 : 0, specularAnisotropyRotation: .3
+  }));
   engine.scene = {
     meshes: [...sheets, receiver], lights: [new DirectionalLight({intensity: 2})],
     volumes: [{bounds: {min: [-2, -2, -2], max: [2, 2, 2]}, density: 0.1}]
@@ -344,6 +351,13 @@ async function checkLayers() {
         throw Error('Invalid HDR behind transparent sheets');
       }
     }
+    // Null sheets advance the surface query only. The camera-to-receiver
+    // segment used for volume guides must still start at the original camera origin.
+    const before = (await render.readPixels('albedo')).data.slice();
+    for (const sheet of sheets) sheet.position = [10, 0, 0];
+    await capturePlane(engine, render, 4);
+    const after = (await render.readPixels('albedo')).data;
+    if (!before.every((v, i) => v === after[i])) throw Error('Null sheets shortened the volume guide segment');
     return {pixels: render.width * render.height};
   } finally {
     render.dispose();

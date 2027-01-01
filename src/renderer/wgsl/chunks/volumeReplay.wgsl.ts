@@ -26,8 +26,27 @@ fn saveVolumeReplay(saved: GraphReplay) {
 
 // Queue work can interrupt either the beauty path or the surface-only
 // guide replay. Retain the beauty result while the replay visits materials.
-export function queuedVolumeIntegrator(primary: string, singleBox: boolean) {
+export function queuedVolumeIntegrator(singleBox: boolean, primary?: string) {
   const tail = graphSlot('graphLast-1u', 'tails');
+  const start = primary ? /* wgsl */ `    ${primary}
+    if (replayGuides) { saved.flags |= GUIDE_FOLLOW; }
+    followGuide = (saved.flags & GUIDE_FOLLOW) != 0u;
+    guideEnd = select(saved.counter, 0u, replay);
+    var aux = originalAux;
+    let result = integrateVolumePath(uv, ray, si, ma, !replay${singleBox ? ', cameraSpan' : ''}, &aux);` : /* wgsl */ `    var aux = initialAux;
+    if (graphFast) {
+      let tail = &${tail};
+      graphMax = (*tail).maximum; graphTr = (*tail).path.tr;
+      graphAlbedo = (*tail).path.albedo; graphNormal = (*tail).path.normal;
+      aux.albedo = graphAlbedo; aux.normal = graphNormal;${singleBox ? '\n      graphCameraSpan = volumeBoxInterval(ray, graphMax);' : ''}
+    }
+    followGuide = (saved.flags & GUIDE_FOLLOW) != 0u;
+    guideEnd = select(saved.counter, 0u, replay);
+    let result = integrateVolumePath(uv, ray, !replay, &aux);
+    if (followGuide) { saved.flags |= GUIDE_FOLLOW; }`;
+  const tr = primary ? 'guideTr' : 'graphTr';
+  const maximum = primary ? 'maximum' : 'graphMax';
+  const span = primary ? 'cameraSpan' : 'graphCameraSpan';
   return /* wgsl */ `
   var saved: GraphReplay;
   if (graphReady) {
@@ -41,12 +60,7 @@ export function queuedVolumeIntegrator(primary: string, singleBox: boolean) {
   let initialCounter = hashedCounter;
   for (var attempt = 0; attempt < 2; attempt++) {
     let replay = (saved.flags & GUIDE_REPLAY) != 0u;
-    ${primary}
-    if (replayGuides) { saved.flags |= GUIDE_FOLLOW; }
-    followGuide = (saved.flags & GUIDE_FOLLOW) != 0u;
-    guideEnd = select(saved.counter, 0u, replay);
-    var aux = originalAux;
-    let result = integrateVolumePath(uv, ray, si, ma, !replay${singleBox ? ', cameraSpan' : ''}, &aux);
+${start}
     if (graphSuspended) {
       if (!replay) { saved.counter = guideEnd; }
       saveVolumeReplay(saved);
@@ -61,8 +75,7 @@ export function queuedVolumeIntegrator(primary: string, singleBox: boolean) {
         saved.flags |= GUIDE_REPLAY;
         hashedCounter = initialCounter;
         samplingBounce = 0u;
-        *outAux = initialAux;
-        graphFast = false;
+${primary ? '        *outAux = initialAux;\n' : ''}        graphFast = false;
         continue;
       }
     } else {
@@ -70,12 +83,12 @@ export function queuedVolumeIntegrator(primary: string, singleBox: boolean) {
     }
     // Tracking consumes the bounce dimension left by the guide walk.
     if (!replay && followGuide && guideEnd != 0u) { samplingBounce = guideEnd - 1u; }
-    (*outAux).albedo = select(aux.albedo, originalAux.albedo, !followGuide && guideTr < 1.0);
-    (*outAux).normal = select(aux.normal, originalAux.normal, !followGuide && guideTr < 1.0);
+    (*outAux).albedo = select(aux.albedo, ${primary ? 'originalAux.albedo' : 'graphAlbedo'}, !followGuide && ${tr} < 1.0);
+    (*outAux).normal = select(aux.normal, ${primary ? 'originalAux.normal' : 'graphNormal'}, !followGuide && ${tr} < 1.0);
     (*outAux).isBlank = (saved.flags & GUIDE_BLANK) != 0u;
     (*outAux).isShadowCatcher = (saved.flags & GUIDE_CATCHER) != 0u;
     (*outAux).shadowCounts = saved.shadow;
-    volumeGuides(${singleBox ? 'cameraSpan, guideTr' : 'ray, maximum'}, outAux);
+    volumeGuides(${singleBox ? `${span}, ${tr}` : `ray, ${maximum}`}, outAux);
     return saved.radiance;
   }
   atomicAdd(&graphQ.mismatch, 1u);

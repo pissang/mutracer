@@ -187,7 +187,7 @@ ${frames ? '  (*h).geomT = (*si).geometryTangent; (*h).geomB = (*si).geometryBit
   (*h).bx = (*si).barycentrics.x; (*h).by = (*si).barycentrics.y;
   ${layout.vertexColor ? 'if (USE_VERTEX_COLOR) { (*tail).vertexColor = (*si).vertexColor; }' : ''}
 ${volume ? `  if (layer >= 0) {
-    // volumePrimary runs before shading, guide setup or a medium transition.
+    // Camera layers precede shading, guide setup and medium transitions.
     // main reconstructs the initial bounce and surface flags on resume.
     (*h).layer = layer;
   }` : ''}
