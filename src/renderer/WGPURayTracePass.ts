@@ -780,18 +780,18 @@ class WGPURayTracePass {
       this._dispatchState = materialDispatchState(graphConstants);
       this._rtUniform.views.sceneFeatureFlags[0] = this._dispatchState.flags;
       this._installTraceVariant(variant, pipelineInputs);
-      if (this.shaderPrefetch !== 'off' && chosen === lean && !this._transport && !this._causticKey) {
+      if (this.shaderPrefetch !== 'off' && !this._transport && !this._causticKey) {
         (this._materialPrefetch ??= new MaterialPrefetch()).prepare({
           queue: this._device.queue, variants: this._traceVariants, failed: this._failedPrefetch,
-          ready: () => !this._activeCompiles && !this._queuedCompiles.length && !this._pendingMaterialUpdate,
-          candidates: materialEdits({...this._constants}), editing: variant.idlePrefetch ? this._editingRequest : undefined,
+          ready: running => this._activeCompiles === running && !this._queuedCompiles.length && !this._pendingMaterialUpdate,
+          candidates: materialEdits({...this._constants}), first: this._leanRequest ?? (variant.idlePrefetch ? this._editingRequest : undefined),
           request: scene => this._traceRequest(false, graphPlan, fallbackSignature, scene),
           start: r => this._startTraceVariant(r.signature, r.constants, r, 'prefetch')
         });
       }
       // Background compile of the editing interpreter (see MaterialGraphState.prefetch); an
       // editing variant with the universal interpreter covers it.
-      const prefetch = this.shaderPrefetch === 'editing' && editingRequest() ? undefined : this.graphs.prefetch(this._activeCompiles + this._queuedCompiles.length);
+      const prefetch = this.shaderPrefetch === 'off' || editingRequest() ? undefined : this.graphs.prefetch(this._activeCompiles + this._queuedCompiles.length);
       if (prefetch && JSON.stringify(materialGraphConstants(this._constants, prefetch, geometry)) === JSON.stringify(graphConstants)) {
         if (this.shaderPrefetch === 'editing') {
           // The editing variant compiles it, with every lobe (see _maintainShaderPrefetch).
@@ -858,10 +858,9 @@ class WGPURayTracePass {
     }
     const capabilities = canonical ? requiredCapabilities : editing ? editingShaderCapabilities(requiredCapabilities, universalGraph) :
       this._shaderCapabilities.find(structureKey, requiredCapabilities, scene === this._constants) ??
-      retainedShaderCapabilities(
-        planConstants,
-        structureKey === this._retainedShaderStructure ? this._retainedShaderCapabilities : undefined
-      );
+      this._materialPrefetch?.prepared(this._traceVariants, structureKey, requiredCapabilities) ??
+      retainedShaderCapabilities(planConstants,
+        structureKey === this._retainedShaderStructure ? this._retainedShaderCapabilities : undefined);
     Object.assign(constants, capabilities);
     // Runtime feature values live in uniforms, so edits can share a pipeline
     // as long as its compiled defines and overrides are the same.
@@ -1171,9 +1170,10 @@ class WGPURayTracePass {
     return variant;
   }
 
-  /** Starts queued compiles in the order of `nextGraphCompile`. */
+  // Only admitted idle requests expand the budget. Keep a slot for a new edit.
   private _pumpCompiles() {
-    for (let index; (index = nextGraphCompile(this._queuedCompiles, this._activeCompiles, MAX_CONCURRENT_COMPILES, EDIT_RESERVED_COMPILES)) >= 0;) {
+    const limit = Math.max(MAX_CONCURRENT_COMPILES, (this._materialPrefetch?.inFlight ?? 0) + EDIT_RESERVED_COMPILES);
+    for (let index; (index = nextGraphCompile(this._queuedCompiles, this._activeCompiles, limit, EDIT_RESERVED_COMPILES)) >= 0;) {
       const job = this._queuedCompiles.splice(index, 1)[0];
       this._activeCompiles++;
       void job.run().finally(() => {

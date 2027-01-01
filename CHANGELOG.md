@@ -54,7 +54,7 @@ Material graphs, UDIM textures, disk and cylinder lights, and a separate Three.j
 
 - `MaterialGraph` drives OpenPBR inputs from a node network built on MaterialX categories. WebGPU evaluates procedural graphs; both backends render compatible image graphs through texture slots. `engine.waitForMaterialGraphs()` reports when committed edits are installed. See [material graphs](docs/material-graphs.md).
 - `parseMaterialX` from `@meimu/mutracer/materialx` reads a surface material from `.mtlx` text and returns OpenPBR values, an optional graph and image references. See [MaterialX parsing](docs/materialx.md).
-- `new Engine({shaderPrefetch: 'editing'})` prepares a WebGPU shader variant that serves material and graph edits without waiting for compilation. See [editing prefetch](docs/updates.md#editing-prefetch).
+- `new Engine({shaderPrefetch: 'editing'})` prepares WebGPU shaders for interactive material and graph edits. Prefetch is off by default. See [editing prefetch](docs/updates.md#editing-prefetch).
 - `UdimTexture` combines loaded RGBA tiles into one material texture. See [UDIM textures](docs/materials.md#udim-textures) for addressing and memory costs.
 - `DiskLight` and `CylinderLight` area lights, with optional power normalization. See [lights](docs/getting-started.md#lights).
 - `centerNormal`, `centerDepth` and `centerPosition` AOVs return the unjittered pixel-center hit on both backends. See [surface outputs](docs/api.md#surface-outputs).

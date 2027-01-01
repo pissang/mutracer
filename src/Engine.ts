@@ -58,7 +58,7 @@ export interface EngineParams {
   /** Try compacting long Sobol surface paths on WebGPU. Default false. Uses up to 64 MiB extra and can slow short paths. */ pathCompaction?: boolean;
   /** Caller-owned WebGPU device. Default undefined uses a shared device. */ device?: GPUDevice;
   /** Material texture bindings. Default atlas; auto tries WebGPU bindless textures and falls back to atlas when unavailable. Fixed at construction. */ textureBinding?: 'atlas' | 'auto';
-  /** WebGPU shader prefetch, fixed at construction. Default `idle` prepares likely material edits after rendering stops. `editing` also prepares a general editing shader that can temporarily slow sampling. Both cost background compilation and memory. `off` disables material prefetch. */ shaderPrefetch?: import('./renderer/materialPrefetch.js').ShaderPrefetch;
+  /** WebGPU shader prefetch, fixed at construction. Default `off`. `idle` prepares likely material edits after rendering stops. `editing` also prepares a general editing shader that can temporarily slow sampling. Both cost background compilation and memory. */ shaderPrefetch?: import('./renderer/materialPrefetch.js').ShaderPrefetch;
 }
 /** Material-atlas device limits. */
 export interface TextureAtlasLimits { maxTextureArrayLayers: number; maxTextureDimension2D: number; }
@@ -204,7 +204,7 @@ export default class Engine {
     this._textureBinding = params.textureBinding ?? 'atlas';
     this._pathCompaction = params.pathCompaction ?? false;
     this._lightSampling = params.lightSampling ?? 'auto';
-    this._shaderPrefetch = params.shaderPrefetch ?? 'idle';
+    this._shaderPrefetch = params.shaderPrefetch ?? 'off';
     this._ownsDeviceSelection = !params.device;
     this._sceneChangeDetector = new SceneChangeDetector();
     this.display = Display._create(this, params.canvas ?? createCanvas());

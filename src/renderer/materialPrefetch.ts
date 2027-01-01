@@ -1,5 +1,5 @@
 import {generatedTangentLayout} from './compactVertices.js';
-import {LIGHT_SHADER_CAPABILITIES, MATERIAL_SHADER_CAPABILITIES} from './shaderCapabilities.js';
+import {LIGHT_SHADER_CAPABILITIES, MATERIAL_SHADER_CAPABILITIES, type ShaderCapabilities} from './shaderCapabilities.js';
 import type {TraceRequest, TraceVariant} from './traceCompilation.js';
 
 type Constants = Record<string, number | boolean>;
@@ -27,7 +27,6 @@ export function* materialEdits(scene: Constants) {
     {MATERIAL_CAPABILITIES: mask ^ thinWalled},
     scene.HAS_SUBSURFACE ? {HAS_SUBSURFACE: false, HAS_MEDIUM: false} : scatter,
     scene.HAS_ALPHA ? {HAS_ALPHA: false, HAS_ALPHA_BLEND: false, HAS_ALPHA_MASK: false} : alpha,
-    {HAS_MEDIUM: !scene.HAS_MEDIUM},
     {...glass, HAS_MEDIUM: true},
     {...glass, SPECTRAL: true},
     {...glass, ...coat},
@@ -41,6 +40,9 @@ export function* materialEdits(scene: Constants) {
     {...layout, USE_TANGENT: false},
     {HAS_ALPHA: true, HAS_ALPHA_MASK: true, HAS_ALPHA_BLEND: false}
   ];
+  // A medium needs transmission or subsurface scattering. Adding either
+  // from a plain surface is already covered by the paired candidates.
+  if (mask & transmission || scene.HAS_SUBSURFACE) changes.push({HAS_MEDIUM: !scene.HAS_MEDIUM});
   if (scene.HAS_MEDIUM) {
     changes.push({...solid, HAS_MEDIUM: false}, {MATERIAL_CAPABILITIES: mask | thinWalled, HAS_MEDIUM: false});
   }
@@ -55,6 +57,10 @@ export function* materialEdits(scene: Constants) {
 // long batches, including a renderer alternating between two views.
 const idleDelay = 2500;
 const variantLimit = 32;
+const idleParallelism = 4;
+// Pipeline creation front-loads work on the driver thread. Space out
+// submissions so a frame resuming mid-prefetch need not wait behind a burst.
+const launchSpacing = 80;
 
 export function trimTraceVariants(variants: Map<string, TraceVariant>, active?: TraceVariant, editing?: string) {
   // Never evict a previously used pipeline for speculative work.
@@ -70,29 +76,46 @@ export function trimTraceVariants(variants: Map<string, TraceVariant>, active?: 
 
 interface Preparation {
   queue: GPUQueue;
-  ready(): boolean;
+  ready(inFlight: number): boolean;
   candidates: Iterable<Constants>;
-  editing?: TraceRequest;
+  first?: TraceRequest;
   request(scene: Constants): TraceRequest;
   variants: Map<string, TraceVariant>;
   failed: Set<string>;
   start(request: TraceRequest): TraceVariant;
 }
 
-// Once a warmed specialization serves an edit, the shared editing
-// shader for the new configuration is just another idle candidate.
+// Either shader may win the race to the first frame. Prepare its counterpart
+// even if the renderer stops before another update can request it.
 function* requests(job: Preparation) {
-  if (job.editing) yield job.editing;
+  if (job.first) yield job.first;
   for (const scene of job.candidates) yield job.request(scene);
 }
 
-// At most one asynchronous driver request is issued at a time. Wait for
+// Refill free slots without waiting for the slowest compile. Wait for
 // both an idle main thread and a drained GPU queue. A new frame postpones
 // the remaining work, even if a driver request cannot be cancelled.
 export class MaterialPrefetch {
+  // Unlike the current job's running count, this includes uncancellable
+  // requests from a previous scene until they release their slots.
+  private pending = 0;
+  get inFlight() { return this.pending; }
+
   private lastFrame = 0;
   private cancel?: () => void;
   private firstFrame?: () => void;
+
+  // A direct switch between two lobes can otherwise grow the last shader
+  // even when the exact next one is ready. Only use resident matches.
+  prepared(variants: ReadonlyMap<string, TraceVariant>, structure: string, required: ShaderCapabilities) {
+    for (const variant of variants.values()) {
+      if (variant.idlePrefetch !== 'unused' || variant.status !== 'ready' || variant.structureKey !== structure) continue;
+      const caps = variant.capabilities;
+      if (caps.SCENE_CAPABILITIES === required.SCENE_CAPABILITIES &&
+          caps.MATERIAL_CAPABILITIES === required.MATERIAL_CAPABILITIES &&
+          caps.LIGHT_CAPABILITIES === required.LIGHT_CAPABILITIES) return caps;
+    }
+  }
 
   frame() {
     if (!this.cancel) return;
@@ -111,6 +134,9 @@ export class MaterialPrefetch {
     const needed = new Set<string>();
     const candidates = requests(job);
     let stopped = false;
+    let scheduled = false;
+    let running = 0;
+    let nextLaunch = 0;
     let drainedFrame: number | undefined;
     let timer: ReturnType<typeof setTimeout>;
     let idle: number | undefined;
@@ -120,10 +146,11 @@ export class MaterialPrefetch {
       if (idle !== undefined) cancelIdleCallback(idle);
     };
     const schedule = () => {
-      if (stopped) return;
-      const remaining = idleDelay - (performance.now() - this.lastFrame);
-      if (remaining > 0 || !job.ready()) {
-        timer = setTimeout(schedule, remaining > 0 ? remaining : idleDelay);
+      if (stopped || scheduled) return;
+      scheduled = true;
+      const remaining = Math.max(this.lastFrame + idleDelay, nextLaunch) - performance.now();
+      if (remaining > 0 || !job.ready(running)) {
+        timer = setTimeout(retry, remaining > 0 ? remaining : idleDelay);
         return;
       }
       const next = () => {
@@ -133,17 +160,42 @@ export class MaterialPrefetch {
       if (typeof requestIdleCallback === 'function') idle = requestIdleCallback(next);
       else timer = setTimeout(next, 0);
     };
+    const retry = () => {
+      scheduled = false;
+      schedule();
+    };
+    const compile = (request: TraceRequest) => {
+      this.pending++;
+      running++;
+      const release = () => {
+        this.pending--;
+        running--;
+      };
+      try {
+        const variant = job.start(request);
+        variant.idlePrefetch = 'unused';
+        void variant.settled.then(() => {
+          release();
+          // Concurrent completions release their slots in the same turn.
+          queueMicrotask(schedule);
+        });
+      } catch (error) {
+        release();
+        throw error;
+      }
+    };
     const advance = () => {
       if (stopped) return;
-      if (performance.now() - this.lastFrame < idleDelay || !job.ready()) return schedule();
+      if (performance.now() - this.lastFrame < idleDelay || !job.ready(running)) return retry();
       // Long batches may still be executing when the CPU first looks
       // idle. Require a second quiet period after the GPU fence. Once
       // confirmed, the idle window lasts until another frame is encoded.
       if (drainedFrame !== this.lastFrame) {
         drainedFrame = this.lastFrame;
-        timer = setTimeout(schedule, idleDelay);
+        timer = setTimeout(retry, idleDelay);
         return;
       }
+      scheduled = false;
       for (;;) {
         const candidate = candidates.next();
         if (candidate.done) break;
@@ -156,9 +208,9 @@ export class MaterialPrefetch {
           if (!stale) break;
           job.variants.delete(stale[0]);
         }
-        const variant = job.start(request);
-        variant.idlePrefetch = 'unused';
-        void variant.settled.then(schedule);
+        compile(request);
+        nextLaunch = performance.now() + launchSpacing;
+        if (running < idleParallelism) schedule();
         return;
       }
       this.stop();

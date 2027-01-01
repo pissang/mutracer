@@ -17,7 +17,7 @@ function preparation() {
   return {
     job: {
       queue: {onSubmittedWorkDone: drain} as unknown as GPUQueue, ready: () => true,
-      candidates: [1, 1, 2, 3].map(id => ({id})), variants, failed: new Set(['2']),
+      candidates: [1, 1, 2].map(id => ({id})), variants, failed: new Set(['2']),
       request: ({id}: Record<string, boolean | number>) => ({signature: String(id)}) as TraceRequest, start
     }, start, drain, finish, variants
   };
@@ -27,9 +27,10 @@ describe('idle material pipelines', () => {
   beforeEach(() => { vi.useFakeTimers({toFake: ['setTimeout', 'clearTimeout', 'performance']}); });
   afterEach(() => { vi.useRealTimers(); });
 
-  it('waits for a frame, a quiet period and an idle device, then submits one distinct request at a time', async () => {
+  it('waits for a frame, a quiet period and an idle device, then refills only free slots', async () => {
     const scheduler = new MaterialPrefetch();
     const {job, drain, start, finish, variants} = preparation();
+    job.candidates.push(...[3, 4, 5, 6, 7, 8, 9].map(id => ({id})));
     let busy = true;
     scheduler.prepare({...job, ready: () => !busy});
     await vi.advanceTimersByTimeAsync(7000);
@@ -42,18 +43,43 @@ describe('idle material pipelines', () => {
     await vi.advanceTimersByTimeAsync(1100);
     expect(start).not.toHaveBeenCalled();
     await vi.advanceTimersByTimeAsync(7000);
-    expect(start).toHaveBeenCalledTimes(1);
+    expect([...variants.keys()]).toEqual(['1', '3', '4', '5']);
+    expect(scheduler.inFlight).toBe(4);
     expect(variants.get('1')?.idlePrefetch).toBe('unused');
+    finish.splice(1, 1)[0]();
+    await vi.advanceTimersByTimeAsync(10);
+    expect(start).toHaveBeenCalledTimes(5);
+    expect(scheduler.inFlight).toBe(4);
     scheduler.frame();
-    finish.shift()!();
+    finish.splice(0, 2).forEach(done => done());
+    await vi.advanceTimersByTimeAsync(4900);
+    expect(start).toHaveBeenCalledTimes(5);
+    await vi.advanceTimersByTimeAsync(200);
+    expect([...variants.keys()]).toEqual(['1', '3', '4', '5', '6', '7', '8']);
+    expect(scheduler.inFlight).toBe(4);
+    scheduler.stop();
+    finish.forEach(done => done());
+    await vi.runAllTimersAsync();
+    expect(start).toHaveBeenCalledTimes(7);
+    expect(scheduler.inFlight).toBe(0);
+  });
+
+  it('yields between driver submissions and stops the next one when rendering resumes', async () => {
+    const scheduler = new MaterialPrefetch();
+    const {job, start, finish} = preparation();
+    job.candidates.push({id: 3});
+    scheduler.prepare(job);
+    scheduler.frame();
+    await vi.advanceTimersByTimeAsync(5020);
+    expect(start).toHaveBeenCalledTimes(1);
+    scheduler.frame();
     await vi.advanceTimersByTimeAsync(1000);
     expect(start).toHaveBeenCalledTimes(1);
-    await vi.advanceTimersByTimeAsync(4500);
-    expect([...variants.keys()]).toEqual(['1', '3']);
     scheduler.stop();
-    finish.shift()!();
+    finish[0]();
     await vi.runAllTimersAsync();
-    expect(drain).toHaveBeenCalledTimes(4);
+    expect(start).toHaveBeenCalledTimes(1);
+    expect(scheduler.inFlight).toBe(0);
   });
 
   it('does not mistake a long GPU batch for an idle renderer', async () => {
@@ -122,5 +148,7 @@ describe('idle material pipelines', () => {
     }
     expect(scene).toEqual({...constants, MATERIALINDEX_OFF: plane.vertexCount * stride, MATERIAL_CAPABILITIES: 0});
     expect(plane.tangent).toBeFalsy();
+    expect(edits.filter(edit => edit.HAS_MEDIUM).every(edit => edit.HAS_SUBSURFACE ||
+      Number(edit.MATERIAL_CAPABILITIES) & MATERIAL_SHADER_CAPABILITIES.transmission)).toBe(true);
   });
 });

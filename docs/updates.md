@@ -246,27 +246,26 @@ engine releases them.
 
 On WebGPU, choose `shaderPrefetch` when constructing the engine.
 
-- `'idle'` (default) prepares common edits such as enabling coat, dispersion
-  or transparency after rendering pauses for at least five seconds. Rendering
-  resumes with the scene's usual shader. Continuous rendering can postpone
-  preparation indefinitely.
-- `'off'` skips this background work to save memory and power.
+- `'off'` (default) skips preparation for future edits to save memory and power.
+- `'idle'` prepares common edits such as enabling coat, dispersion or
+  transparency after rendering pauses for at least five seconds. Continuous
+  rendering can postpone this work indefinitely.
 - `'editing'` also prepares a shared shader for interactive material and graph
-  edits. Call `engine.init()` before loading the model to overlap preparation
-  with loading on D3D12 and Metal. Other WebGPU backends start with the
-  committed scene. Sampling can be slower until the scene has been stable
-  for about two seconds and its specialized shader is ready.
+  edits. The Web editor uses this mode. Call `engine.init()` before loading the
+  model to overlap preparation with loading on D3D12 and Metal. Other WebGPU
+  backends start with the committed scene. Sampling can be slower until the
+  scene has been stable for about two seconds and its specialized shader is ready.
 
 The shared editing shader supports up to 250 atlas entries with the default
 BVH2 layout. Larger atlases, other BVH layouts, bevel, dispersion, caustics,
 different sampling or transparency settings and some graph structures can
 require separate shaders.
 
-Background compilation can take tens of seconds on a cold device. A compiler
-job already running can compete with new work. Edits reuse prepared shaders
-while cached. An early edit or a new combination of features can still trigger
-compilation. Geometry preparation, texture uploads and BVH construction still
-take their usual time.
+Idle preparation compiles up to four variants at once. When rendering resumes,
+new prefetch requests stop. Work in progress can still compete with rendering.
+Compilation time depends on the device, scene and driver cache. An early edit,
+a new combination of features or an evicted shader can still require compilation.
+Geometry preparation, texture uploads and BVH construction still take their usual time.
 
 To show the first image after the committed scene is ready, call
 `await render.converge({samples: 1})`. This does not wait for future edits.

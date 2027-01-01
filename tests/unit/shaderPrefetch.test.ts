@@ -46,6 +46,16 @@ function fixture(shaderPrefetch: ShaderPrefetch, runtimeVertexLayout = false, lo
   return {pass, compile, trace, constants, complete, fail: (value: boolean) => { failing = value; }};
 }
 
+function observePrefetch() {
+  let scheduler!: MaterialPrefetch;
+  const prepare = MaterialPrefetch.prototype.prepare;
+  vi.spyOn(MaterialPrefetch.prototype, 'prepare').mockImplementation(function (this: MaterialPrefetch, job) {
+    scheduler = this;
+    prepare.call(this, job);
+  });
+  return () => scheduler.frame();
+}
+
 const thinFilm = WGPU_SCENE_FEATURE_BITS.HAS_THIN_FILM;
 
 describe('editing shader prefetch', () => {
@@ -203,18 +213,15 @@ describe('editing shader prefetch', () => {
     } finally { setMaterialGraphPlanner(); }
   });
 
-  it.each(['idle', 'editing'] as const)('installs warmed specializations without new requests on edit or undo in %s mode', async mode => {
+  it.each([['idle', false], ['editing', false], ['editing', true]] as const)('warms edits in %s mode (editing ready first: %s)', async (mode, editingFirst) => {
     vi.useFakeTimers({toFake: ['setTimeout', 'clearTimeout', 'performance']});
     try {
-      let scheduler!: MaterialPrefetch;
-      const prepare = MaterialPrefetch.prototype.prepare;
-      vi.spyOn(MaterialPrefetch.prototype, 'prepare').mockImplementation(function (this: MaterialPrefetch, job) {
-        scheduler = this;
-        prepare.call(this, job);
-      });
-      const {trace, compile, complete, constants} = fixture(mode);
+      const frame = observePrefetch();
+      if (editingFirst) setMaterialGraphPlanner({compileBackend: 'metal'});
+      const {pass, trace, compile, complete, constants} = fixture(mode, editingFirst, false);
       Object.assign(constants, {SPECTRAL: false, HAS_ALPHA: false, HAS_MEDIUM: false, HAS_BEVEL: false});
-      expect(trace()).toBe('waiting');
+      if (editingFirst) pass.startEditingPrefetch();
+      else expect(trace()).toBe('waiting');
       await complete();
       expect(trace()).toBe('sampling');
       await complete();
@@ -222,13 +229,21 @@ describe('editing shader prefetch', () => {
       await vi.advanceTimersByTimeAsync(5000);
       expect(compile).toHaveBeenCalledTimes(count);
       // Model a submitted trace without encoding GPU commands in this test.
-      scheduler.frame();
+      frame();
       for (let n = 0; n < 32; n++) {
         await vi.runAllTimersAsync();
         await complete();
       }
       const prepared = compile.mock.calls.length;
       expect(prepared).toBeGreaterThan(count);
+      // A single commit can disable one feature and enable another.
+      constants.HAS_SHADOW_CATCHER = true;
+      expect(trace()).toBe('sampling');
+      constants.HAS_SHADOW_CATCHER = false;
+      constants.LIGHT_CAPABILITIES = LIGHT_SHADER_CAPABILITIES.emissive;
+      expect(trace()).toBe('sampling');
+      constants.LIGHT_CAPABILITIES = 0;
+      expect(trace()).toBe('sampling');
       for (const flag of ['HAS_COAT', 'HAS_FUZZ', 'HAS_THIN_FILM', 'SPECTRAL', 'HAS_BEVEL', 'HAS_SHADOW_CATCHER']) {
         constants[flag] = true;
         expect(trace(), flag).toBe('sampling');
@@ -236,14 +251,38 @@ describe('editing shader prefetch', () => {
         expect(trace(), flag + ' undo').toBe('sampling');
       }
       expect(compile).toHaveBeenCalledTimes(prepared);
+    } finally { vi.useRealTimers(); setMaterialGraphPlanner(); }
+  });
+
+  it('starts a foreground edit while all four idle compiles are pending', async () => {
+    vi.useFakeTimers({toFake: ['setTimeout', 'clearTimeout', 'performance']});
+    try {
+      const frame = observePrefetch();
+      const {trace, compile, constants, complete} = fixture('idle');
+      expect(trace()).toBe('waiting');
+      await complete();
+      expect(trace()).toBe('sampling');
+      const count = compile.mock.calls.length;
+      frame();
+      await vi.advanceTimersByTimeAsync(5400);
+      expect(compile).toHaveBeenCalledTimes(count + 4);
+      Object.assign(constants, {HAS_BEVEL: true, SPECTRAL: true});
+      expect(trace()).toBe('waiting');
+      expect(compile).toHaveBeenCalledTimes(count + 5);
+      await complete();
+      expect(trace()).toBe('sampling');
+      await vi.advanceTimersByTimeAsync(6000);
+      expect(compile).toHaveBeenCalledTimes(count + 5);
     } finally { vi.useRealTimers(); }
   });
 
   it('compiles nothing extra when off', async () => {
     const {pass, compile, trace, complete} = fixture('off');
+    const prefetch = vi.spyOn(pass.graphs, 'prefetch');
     trace(); await complete();
     expect(trace()).toBe('sampling');
     expect(compile).toHaveBeenCalledTimes(1);
+    expect(prefetch).not.toHaveBeenCalled();
     pass._constants.HAS_THIN_FILM = true;
     expect(trace()).toBe('waiting');
     expect(compile).toHaveBeenCalledTimes(2);
