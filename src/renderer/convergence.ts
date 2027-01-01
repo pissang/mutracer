@@ -1,6 +1,14 @@
 import type Camera from '../scene/Camera.js';
 import type {OfflineAdaptiveSamplingOptions, OfflineVarianceHistory} from './OfflineAdaptiveSampling.js';
 
+/** Execution overrides for one refine call. Accumulated samples are retained. */
+export interface RefineOptions {
+  /** @internal A preview is not the end of the render. */ deferPrefetch?: boolean;
+  /** Batch several samples in this call. Default this render's batchSamples. */ batchSamples?: boolean;
+  /** @deprecated Use refineUntil. Positive finite WebGPU queue budget in milliseconds, capped by timeBudgetMs. Default timeBudgetMs. */ targetBatchTimeMs?: number;
+  /** @deprecated Use refineUntil. Leave the displayed image unchanged between display frames. The next presentation or pixel read updates it once with every new sample. Default false. */ deferResolve?: boolean;
+}
+
 /** Deterministic offline execution options. */
 export interface ConvergeOptions {
   /** Samples per pixel, an adaptive cap or the fixed-budget average. Required. */ samples: number;

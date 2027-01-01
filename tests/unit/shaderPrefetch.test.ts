@@ -53,7 +53,7 @@ function observePrefetch() {
     scheduler = this;
     prepare.call(this, job);
   });
-  return () => scheduler.frame();
+  return () => scheduler.finish();
 }
 
 const thinFilm = WGPU_SCENE_FEATURE_BITS.HAS_THIN_FILM;
@@ -216,7 +216,7 @@ describe('editing shader prefetch', () => {
   it.each([['idle', false], ['editing', false], ['editing', true]] as const)('warms edits in %s mode (editing ready first: %s)', async (mode, editingFirst) => {
     vi.useFakeTimers({toFake: ['setTimeout', 'clearTimeout', 'performance']});
     try {
-      const frame = observePrefetch();
+      const finish = observePrefetch();
       if (editingFirst) setMaterialGraphPlanner({compileBackend: 'metal'});
       const {pass, trace, compile, complete, constants} = fixture(mode, editingFirst, false);
       Object.assign(constants, {SPECTRAL: false, HAS_ALPHA: false, HAS_MEDIUM: false, HAS_BEVEL: false});
@@ -228,8 +228,8 @@ describe('editing shader prefetch', () => {
       const count = compile.mock.calls.length;
       await vi.advanceTimersByTimeAsync(5000);
       expect(compile).toHaveBeenCalledTimes(count);
-      // Model a submitted trace without encoding GPU commands in this test.
-      frame();
+      // Signal completion without encoding GPU commands in this test.
+      finish();
       for (let n = 0; n < 32; n++) {
         await vi.runAllTimersAsync();
         await complete();
@@ -257,14 +257,14 @@ describe('editing shader prefetch', () => {
   it('starts a foreground edit while all four idle compiles are pending', async () => {
     vi.useFakeTimers({toFake: ['setTimeout', 'clearTimeout', 'performance']});
     try {
-      const frame = observePrefetch();
+      const finish = observePrefetch();
       const {trace, compile, constants, complete} = fixture('idle');
       expect(trace()).toBe('waiting');
       await complete();
       expect(trace()).toBe('sampling');
       const count = compile.mock.calls.length;
-      frame();
-      await vi.advanceTimersByTimeAsync(5400);
+      finish();
+      await vi.advanceTimersByTimeAsync(400);
       expect(compile).toHaveBeenCalledTimes(count + 4);
       Object.assign(constants, {HAS_BEVEL: true, SPECTRAL: true});
       expect(trace()).toBe('waiting');

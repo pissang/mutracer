@@ -56,6 +56,7 @@ const mocks = vi.hoisted(() => {
     graphs = {status: 'idle' as MaterialGraphCompilationState['status'], diagnostics: [] as MaterialGraphCompilationState['diagnostics'],
       generation: 0, recordFrame: vi.fn(), recordGpuSample: vi.fn()};
     startEditingPrefetch = vi.fn();
+    renderFinished = vi.fn();
     prepareAovs() { return true; }
     renderAovs() { return true; }
     setSampleSequenceOffset = vi.fn();

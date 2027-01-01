@@ -248,8 +248,10 @@ On WebGPU, choose `shaderPrefetch` when constructing the engine.
 
 - `'off'` (default) skips preparation for future edits to save memory and power.
 - `'idle'` prepares common edits such as enabling coat, dispersion or
-  transparency after rendering pauses for at least five seconds. Continuous
-  rendering can postpone this work indefinitely.
+  transparency once the final image is ready and the GPU queue drains.
+  Preview frames and temporal sequences do not trigger this work. After a
+  blocking `converge()`, preparation allows about 80 ms for readback and
+  the next render.
 - `'editing'` also prepares a shared shader for interactive material and graph
   edits. The Web editor uses this mode. Call `engine.init()` before loading the
   model to overlap preparation with loading on D3D12 and Metal. Other WebGPU
@@ -261,8 +263,10 @@ BVH2 layout. Larger atlases, other BVH layouts, bevel, dispersion, caustics,
 different sampling or transparency settings and some graph structures can
 require separate shaders.
 
-Idle preparation compiles up to four variants at once. When rendering resumes,
-new prefetch requests stop. Work in progress can still compete with rendering.
+Idle preparation compiles up to four variants at once. After an edit uses a
+prepared shader, at most two more related variants are prepared for that
+shader. Resuming rendering stops new requests. Work in progress can still
+compete with rendering.
 Compilation time depends on the device, scene and driver cache. An early edit,
 a new combination of features or an evicted shader can still require compilation.
 Geometry preparation, texture uploads and BVH construction still take their usual time.

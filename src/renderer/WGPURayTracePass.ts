@@ -98,12 +98,7 @@ import {WGPUEnvMapDistribution} from './WGPUEnvMapDistribution.js';
 import {WGPUShaderCache, retainedShaderCapacity} from './WGPUShaderCache.js';
 import {WGPUShaderCapabilities} from './WGPUShaderCapabilities.js';
 import {samplingFlags} from './WGPUSceneFeatures.js';
-import {
-  lightShaderCapabilities,
-  retainedShaderCapabilities,
-  MATERIAL_SHADER_CAPABILITIES,
-  type ShaderCapabilities
-} from './shaderCapabilities.js';
+import {lightShaderCapabilities, retainedShaderCapabilities, MATERIAL_SHADER_CAPABILITIES, type ShaderCapabilities} from './shaderCapabilities.js';
 import {mat4} from '../math.js';
 import Mesh from '../scene/Mesh.js';
 import DirectionalLight from '../scene/DirectionalLight.js';
@@ -215,6 +210,10 @@ class WGPURayTracePass {
   private _graphs?: GraphState;
   shaderPrefetch: ShaderPrefetch = 'off';
   private _materialPrefetch?: MaterialPrefetch;
+  renderFinished(target: object, finished: boolean | 'offline') {
+    if (target !== this._activeTarget || !this._materialPrefetch) return;
+    if (finished) this._materialPrefetch.finish(finished === 'offline'); else this._materialPrefetch.frame();
+  }
   private _editingRequest?: TraceRequest;
   private _editingFallbackRequest?: TraceRequest;
   private _hasUniversalVariant = false;
@@ -780,15 +779,6 @@ class WGPURayTracePass {
       this._dispatchState = materialDispatchState(graphConstants);
       this._rtUniform.views.sceneFeatureFlags[0] = this._dispatchState.flags;
       this._installTraceVariant(variant, pipelineInputs);
-      if (this.shaderPrefetch !== 'off' && !this._transport && !this._causticKey) {
-        (this._materialPrefetch ??= new MaterialPrefetch()).prepare({
-          queue: this._device.queue, variants: this._traceVariants, failed: this._failedPrefetch,
-          ready: running => this._activeCompiles === running && !this._queuedCompiles.length && !this._pendingMaterialUpdate,
-          candidates: materialEdits({...this._constants}), first: this._leanRequest ?? (variant.idlePrefetch ? this._editingRequest : undefined),
-          request: scene => this._traceRequest(false, graphPlan, fallbackSignature, scene),
-          start: r => this._startTraceVariant(r.signature, r.constants, r, 'prefetch')
-        });
-      }
       // Background compile of the editing interpreter (see MaterialGraphState.prefetch); an
       // editing variant with the universal interpreter covers it.
       const prefetch = this.shaderPrefetch === 'off' || editingRequest() ? undefined : this.graphs.prefetch(this._activeCompiles + this._queuedCompiles.length);
@@ -802,6 +792,16 @@ class WGPURayTracePass {
             this._startTraceVariant(prefetchSignature, constants, {...chosen, graphPlan: prefetch, baseSignature: fallbackSignature,
               structureKey: JSON.stringify({...JSON.parse(structureKey), graph: graphShaderKey(prefetch)})}, 'prefetch');
         }
+      }
+      if (this.shaderPrefetch !== 'off' && !this._transport && !this._causticKey) {
+        (this._materialPrefetch ??= new MaterialPrefetch()).prepare({
+          queue: this._device.queue, variants: this._traceVariants, failed: this._failedPrefetch,
+          ready: running => this._activeCompiles === running && !this._queuedCompiles.length && !this._pendingMaterialUpdate,
+          source: chosen === lean ? variant : undefined, first: this._leanRequest ?? (variant.idlePrefetch ? undefined : this._editingRequest),
+          candidates: materialEdits({...this._constants}, {followUp: !!variant.idlePrefetch, graphs: graphPlan.graphs}),
+          request: scene => this._traceRequest(false, graphPlan, fallbackSignature, scene),
+          start: r => this._startTraceVariant(r.signature, r.constants, r, 'prefetch')
+        });
       }
       this._maintainShaderPrefetch();
     } catch (error) {
@@ -859,8 +859,7 @@ class WGPURayTracePass {
     const capabilities = canonical ? requiredCapabilities : editing ? editingShaderCapabilities(requiredCapabilities, universalGraph) :
       this._shaderCapabilities.find(structureKey, requiredCapabilities, scene === this._constants) ??
       this._materialPrefetch?.prepared(this._traceVariants, structureKey, requiredCapabilities) ??
-      retainedShaderCapabilities(planConstants,
-        structureKey === this._retainedShaderStructure ? this._retainedShaderCapabilities : undefined);
+      retainedShaderCapabilities(planConstants, structureKey === this._retainedShaderStructure ? this._retainedShaderCapabilities : undefined);
     Object.assign(constants, capabilities);
     // Runtime feature values live in uniforms, so edits can share a pipeline
     // as long as its compiled defines and overrides are the same.

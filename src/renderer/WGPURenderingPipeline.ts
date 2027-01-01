@@ -1644,11 +1644,11 @@ label: 'Render complete image', size: { width, height }, format: displayTexture.
         bytes: aov.bytes + rayTracePass.getTargetMemoryBytes(targetKey) + rayTraceOutputPass.getMemoryBytes() + textureBytes(presentationTexture) + displayPostProcess.getMemoryBytes() + (denoisedBuffer?.size ?? 0)
 };
     },
-    isFirstFrame() {
-      return isFirstFrame;
-    },
+    isFirstFrame() { return isFirstFrame; },
+    setRenderFinished(finished) { rayTracePass.renderFinished(targetKey, finished); },
 
     restartSamples() {
+      rayTracePass.renderFinished(targetKey, false);
       aov.reset();
       // Input edits reset accumulation, not learned throughput. Re-arming a
       // hidden probe here starves continuously changing scenes of visible samples.

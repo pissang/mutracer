@@ -27,22 +27,20 @@ describe('idle material pipelines', () => {
   beforeEach(() => { vi.useFakeTimers({toFake: ['setTimeout', 'clearTimeout', 'performance']}); });
   afterEach(() => { vi.useRealTimers(); });
 
-  it('waits for a frame, a quiet period and an idle device, then refills only free slots', async () => {
+  it('only starts after completion and a GPU fence, then refills free slots', async () => {
     const scheduler = new MaterialPrefetch();
     const {job, drain, start, finish, variants} = preparation();
     job.candidates.push(...[3, 4, 5, 6, 7, 8, 9].map(id => ({id})));
     let busy = true;
     scheduler.prepare({...job, ready: () => !busy});
-    await vi.advanceTimersByTimeAsync(7000);
-    expect(drain).not.toHaveBeenCalled();
     scheduler.frame();
-    await vi.advanceTimersByTimeAsync(3000);
+    await vi.advanceTimersByTimeAsync(10000);
     expect(drain).not.toHaveBeenCalled();
-    busy = false;
-    scheduler.frame();
-    await vi.advanceTimersByTimeAsync(1100);
+    scheduler.finish();
+    await vi.advanceTimersByTimeAsync(200);
     expect(start).not.toHaveBeenCalled();
-    await vi.advanceTimersByTimeAsync(7000);
+    busy = false;
+    await vi.advanceTimersByTimeAsync(400);
     expect([...variants.keys()]).toEqual(['1', '3', '4', '5']);
     expect(scheduler.inFlight).toBe(4);
     expect(variants.get('1')?.idlePrefetch).toBe('unused');
@@ -52,11 +50,11 @@ describe('idle material pipelines', () => {
     expect(scheduler.inFlight).toBe(4);
     scheduler.frame();
     finish.splice(0, 2).forEach(done => done());
-    await vi.advanceTimersByTimeAsync(4900);
+    await vi.advanceTimersByTimeAsync(10000);
     expect(start).toHaveBeenCalledTimes(5);
-    await vi.advanceTimersByTimeAsync(200);
+    scheduler.finish();
+    await vi.advanceTimersByTimeAsync(150);
     expect([...variants.keys()]).toEqual(['1', '3', '4', '5', '6', '7', '8']);
-    expect(scheduler.inFlight).toBe(4);
     scheduler.stop();
     finish.forEach(done => done());
     await vi.runAllTimersAsync();
@@ -64,13 +62,18 @@ describe('idle material pipelines', () => {
     expect(scheduler.inFlight).toBe(0);
   });
 
-  it('yields between driver submissions and stops the next one when rendering resumes', async () => {
+  it('coalesces repeated completions and yields between driver submissions', async () => {
     const scheduler = new MaterialPrefetch();
     const {job, start, finish} = preparation();
     job.candidates.push({id: 3});
     scheduler.prepare(job);
+    scheduler.finish();
     scheduler.frame();
-    await vi.advanceTimersByTimeAsync(5020);
+    await vi.advanceTimersByTimeAsync(100);
+    expect(start).not.toHaveBeenCalled();
+    scheduler.finish();
+    scheduler.finish();
+    await vi.advanceTimersByTimeAsync(40);
     expect(start).toHaveBeenCalledTimes(1);
     scheduler.frame();
     await vi.advanceTimersByTimeAsync(1000);
@@ -82,20 +85,41 @@ describe('idle material pipelines', () => {
     expect(scheduler.inFlight).toBe(0);
   });
 
-  it('does not mistake a long GPU batch for an idle renderer', async () => {
+  it('leaves room for offline readback and resumes only after the last output', async () => {
+    const scheduler = new MaterialPrefetch();
+    const {job, drain, start, finish} = preparation();
+    scheduler.prepare(job);
+    for (let i = 0; i < 3; i++) {
+      scheduler.finish(true);
+      await vi.advanceTimersByTimeAsync(50);
+      scheduler.frame();
+    }
+    expect(drain).not.toHaveBeenCalled();
+    scheduler.finish(true);
+    await vi.advanceTimersByTimeAsync(100);
+    expect(start).toHaveBeenCalledTimes(1);
+    scheduler.stop();
+    finish[0]();
+    await vi.runAllTimersAsync();
+  });
+
+  it('requires a new fence if rendering resumes and finishes during a long GPU batch', async () => {
     const scheduler = new MaterialPrefetch();
     const {job, start, drain} = preparation();
-    let done!: () => void;
-    drain.mockImplementationOnce(() => new Promise<void>(resolve => { done = resolve; }));
+    const fences: (() => void)[] = [];
+    drain.mockImplementation(() => new Promise<void>(resolve => fences.push(resolve)));
     scheduler.prepare(job);
-    scheduler.frame();
+    scheduler.finish();
     await vi.advanceTimersByTimeAsync(8000);
-    done();
-    await vi.advanceTimersByTimeAsync(500);
     scheduler.frame();
-    await vi.advanceTimersByTimeAsync(3000);
+    scheduler.finish();
+    await vi.advanceTimersByTimeAsync(100);
+    fences.shift()!();
+    await vi.advanceTimersByTimeAsync(100);
     expect(start).not.toHaveBeenCalled();
-    await vi.advanceTimersByTimeAsync(3000);
+    expect(drain).toHaveBeenCalledTimes(2);
+    fences.shift()!();
+    await vi.advanceTimersByTimeAsync(1);
     expect(start).toHaveBeenCalledTimes(1);
     scheduler.stop();
   });
@@ -106,10 +130,10 @@ describe('idle material pipelines', () => {
     let reject!: () => void;
     old.drain.mockImplementation(() => new Promise<void>((_, fail) => { reject = fail; }));
     scheduler.prepare(old.job);
-    scheduler.frame();
+    scheduler.finish();
     await vi.advanceTimersByTimeAsync(3000);
     scheduler.prepare(next.job);
-    scheduler.frame();
+    scheduler.finish();
     reject();
     await vi.advanceTimersByTimeAsync(5500);
     expect(old.start).not.toHaveBeenCalled();
@@ -127,10 +151,59 @@ describe('idle material pipelines', () => {
     trimTraceVariants(variants);
     expect([...variants.keys()]).toEqual(used);
     scheduler.prepare(job);
-    scheduler.frame();
+    scheduler.finish();
     await vi.runAllTimersAsync();
     expect(start).not.toHaveBeenCalled();
     expect([...variants.keys()]).toEqual(used);
+  });
+
+  it('finishes a deferred editing shader before predictions and skips it on undo', async () => {
+    const scheduler = new MaterialPrefetch();
+    const {job, variants, start, finish} = preparation();
+    const source = {status: 'ready'} as TraceVariant;
+    const first = {signature: 'editing'} as TraceRequest;
+    variants.set('original', source);
+    let busy = true;
+    scheduler.prepare({...job, source, first, ready: () => !busy});
+    scheduler.finish();
+    await vi.advanceTimersByTimeAsync(200);
+    expect(start).not.toHaveBeenCalled();
+    busy = false;
+    await vi.advanceTimersByTimeAsync(500);
+    expect([...variants.keys()]).toEqual(['original', 'editing', '1']);
+    finish.forEach(done => done());
+    await vi.runAllTimersAsync();
+    scheduler.prepare({...job, source, first});
+    scheduler.finish();
+    await vi.runAllTimersAsync();
+    expect(start).toHaveBeenCalledTimes(2);
+  });
+
+  it('limits a warmed pipeline to two new suggestions across edits and undo', async () => {
+    const scheduler = new MaterialPrefetch();
+    const {job, variants, start, finish} = preparation();
+    const source = {status: 'ready', idlePrefetch: 'adopted'} as TraceVariant;
+    variants.set('1', source);
+    job.candidates.push(...[3, 4, 5, 6].map(id => ({id})));
+    for (let i = 0; i < 2; i++) {
+      scheduler.prepare({...job, source});
+      scheduler.finish();
+      await vi.advanceTimersByTimeAsync(500);
+      finish.splice(0).forEach(done => done());
+      await vi.runAllTimersAsync();
+      expect(start).toHaveBeenCalledTimes(2);
+      expect(scheduler.inFlight).toBe(0);
+    }
+    expect([...variants.keys()]).toEqual(['1', '3', '4']);
+  });
+
+  it('skips the plain tangent pipeline only when all materials use graphs', () => {
+    const scene = compactVertexLayout([createPlaneGeometry()]).constants;
+    const plain = (graphs: readonly unknown[]) => [...materialEdits(scene, {graphs})]
+      .some(edit => edit.USE_TANGENT && !edit.USE_ANISOTROPY_DIRECTIONS);
+    expect(plain([])).toBe(true);
+    expect(plain([{}, undefined])).toBe(true);
+    expect(plain([{}, {}])).toBe(false);
   });
 
   it('predicts both installed tangent layouts without changing the active features or packing any vertices', () => {

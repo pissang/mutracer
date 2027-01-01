@@ -53,7 +53,12 @@ describe('per-render denoising', () => {
   });
   it.each(['converged', 'progressive', 'every-sample'] as const)('schedules %s on each independent target', async schedule => {
     const {engine, targets} = renderFixture(); const render = new Render(engine, {maxSamples: 8, denoiser: {type: 'jnlm', schedule}});
-    for (let i = 0; i < 8; i++) {render.refine(); await settle();}
+    for (let i = 0; i < 8; i++) {
+      render.refine();
+      expect(targets[0].setRenderFinished).not.toHaveBeenCalledWith(true);
+      await settle();
+    }
+    expect(targets[0].setRenderFinished).toHaveBeenCalledWith(true);
     expect(render.samples).toBe(8);
     // Progressive filters sample 1, then the final budget within its 500 ms floor.
     expect(targets[0].performDenoise).toHaveBeenCalledTimes(schedule === 'converged' ? 1 : schedule === 'progressive' ? 2 : 8); engine.dispose();

@@ -14,6 +14,29 @@ class Source extends Sync {
 afterEach(() => {vi.useRealTimers(); vi.restoreAllMocks(); vi.unstubAllGlobals();});
 
 describe('RenderLoop selection and presentation', () => {
+  it('only releases a completed final image for prefetch, never an interaction preview', () => {
+    const {engine, targets} = renderFixture();
+    const loop = new RenderLoop(engine, {preview: {maxSamples: 1}, final: {maxSamples: 2}});
+    loop.select = () => 'preview';
+    loop.tick();
+    expect(targets[0].setRenderFinished).not.toHaveBeenCalledWith(true);
+    loop.select = () => 'final';
+    loop.tick();
+    expect(targets[1].setRenderFinished).not.toHaveBeenCalledWith(true);
+    loop.tick();
+    expect(targets[1].setRenderFinished).toHaveBeenCalledWith(true);
+    loop.dispose(); engine.dispose();
+  });
+
+  it('only signals offline completion after the final sample, never between batches', async () => {
+    const {engine, targets} = renderFixture();
+    const render = new Render(engine, {maxSamples: 16});
+    await render.converge({samples: 3, samplesPerBatch: 1});
+    expect(targets[0].setRenderFinished).toHaveBeenCalledTimes(1);
+    expect(targets[0].setRenderFinished).toHaveBeenCalledWith('offline');
+    render.dispose(); engine.dispose();
+  });
+
   it('accumulates behind a held canvas image and presents a finished final after release', () => {
     const {engine, operations} = renderFixture();
     const loop = new RenderLoop(engine, {final: {maxSamples: 3}, preview: false});
