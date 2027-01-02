@@ -272,19 +272,20 @@ fn refresh_keeps_dispatch_and_counts_each_credited_target_once() {
 }
 
 #[test]
-fn viewport_queue_requires_opaque_hardware_surface_paths() {
+fn viewport_and_beauty_share_surface_and_volume_queues() {
     let _test = crate::abi_test_lock();
     let _entry = crate::entry_lock();
     runtime::init();
-    for ((input, offset), hardware, eligible) in [
-        (room(), true, true),
+    for ((input, offset), hardware, volume) in [
+        (room(), true, false),
         (room(), false, false),
-        (fog(&[0.3]), true, false),
+        (fog(&[0.3]), true, true),
+        (tracked_fog(), true, true),
     ] {
         let (_, _, retained) = scene::prepare_retained(&input, hardware).unwrap();
         for mode in [wire::ON, wire::PROBE] {
             for bounces in [5, 6, 7, 9, 10, 15] {
-                let packet = |mode| {
+                let packet = |mode, inputs| {
                     retained
                         .target_with_reflections(
                             &settings::RenderSettings {
@@ -297,7 +298,7 @@ fn viewport_queue_requires_opaque_hardware_surface_paths() {
                             hardware,
                             &input[offset..offset + 128],
                             &Default::default(),
-                            scene::TargetInputs::ViewportFrame,
+                            inputs,
                             false,
                             false,
                             None,
@@ -305,11 +306,14 @@ fn viewport_queue_requires_opaque_hardware_surface_paths() {
                         )
                         .unwrap()
                 };
-                let actual = packet(mode);
-                let plain = packet(0);
+                let actual = packet(mode, scene::TargetInputs::ViewportFrame);
+                let plain = packet(0, scene::TargetInputs::ViewportFrame);
+                let beauty = packet(mode, scene::TargetInputs::Beauty);
+                assert_eq!(actual.volume, beauty.volume);
                 assert_eq!(actual.trace, plain.trace);
                 assert_eq!(actual.camera, plain.camera);
-                if eligible && bounces >= 6 {
+                if hardware && if volume { bounces == 6 } else { bounces >= 6 } {
+                    assert_eq!(actual.shader == beauty.shader, volume);
                     assert_eq!(actual.volume, mode);
                     let module =
                         wgpu::naga::front::wgsl::parse_str(actual.shader.as_ref().unwrap())

@@ -183,7 +183,7 @@ impl State {
             && request.window.is_none()
         {
             self.continuation
-                .request(&snapshot.gpu, request.size, request.camera.try_into()?)
+                .request(&snapshot, request.size, request.camera.try_into()?)
         } else {
             Default::default()
         };
@@ -353,7 +353,7 @@ impl State {
             ..Default::default()
         };
         let (frame, dependency, dispatch) = self.producer.as_ref().unwrap().produce_snapshot(
-            &snapshot,
+            &mut snapshot,
             &mut self.history,
             metadata,
             geometry,
@@ -493,6 +493,8 @@ impl Oidn3 {
                     } else {
                         None
                     };
+                    #[cfg(test)]
+                    scene.gpu.compilation.preview.wait();
                     filter.prepare_preview(&scene.gpu, key.0, key.1, key.2)?;
                     Ok(Prepared { key, producer })
                 };

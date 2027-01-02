@@ -50,7 +50,9 @@ pub mod header {
     pub const ENVIRONMENT_SETTINGS: usize = 26;
     pub const GROUNDED_BACKGROUND: usize = 27;
     pub const VOLUMES: usize = 28;
-    pub const RESERVED_END: usize = 29;
+    pub const ENVIRONMENT_GRAPH: usize = 29;
+    pub const CAMERA_GRAPH: usize = 30;
+    pub const RESERVED_END: usize = 31;
     pub const WORDS: usize = 32;
 }
 pub mod volume_light {
@@ -417,13 +419,23 @@ pub(crate) mod light_sampling {
     pub const TREE: usize = 8192;
 }
 pub(crate) mod continuation {
-    pub const TARGET_PACKET: usize = 5;
+    pub const TARGET_PACKET: usize = 6;
     pub const BOX: usize = 64;
     pub const COMPACT: usize = 128;
     pub const COUNT: usize = 256;
     pub const SURFACE: usize = 512;
     pub const PROBE: usize = 1024;
     pub const ON: usize = 2048;
+    pub const MATERIAL: usize = 16384;
+    pub const SPATIAL_GUIDES: usize = 32768;
+    pub const GRAPH_MIB: usize = 128;
+    pub const GRAPH_MAX_MIB: usize = 2048;
+    pub const GRAPH_HEADER: usize = 176;
+    pub const GRAPH_RECEIPT: usize = 48;
+    pub const GRAPH_STRIDE: usize = 816;
+    pub const GRAPH_MIN_STRIDE: usize = 192;
+    pub const GRAPH_BLOCK: usize = 64;
+    pub const GRAPH_WAVES: usize = 211;
     pub const PROBE_GROUPS: usize = 2048;
     pub const PROBE_WORDS: usize = 4;
     pub const LIVE: usize = 0;

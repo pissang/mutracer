@@ -11,10 +11,10 @@ limits. Usage stays in the [guides](../).
   response, sampling, shared prefixes.
 - [Display upscale](./display-upscale.md): EASU and albedo detail compensation.
 - [Follow-ups](./follow-ups.md): deferred work and options decided against.
-- [Material graph specialization](./material-graph-codegen.md): IR, interpreter,
-  tier planner and compile cost.
-- [Metal denoising guides](./metal-denoising-guides.md): reflected-surface
-  guides for near-specular metals and the roughness transition.
+- [Material graph specialization](./material-graph-codegen.md) covers inline
+  evaluation, deferred queues, editing pipelines and interpreter tiers.
+- [Metal denoising guides](./metal-denoising-guides.md) covers reflected
+  surfaces, paired glass branches and viewport capture.
 - [Megakernel value layouts](./megakernel-value-layouts.md): WGSL value
   contracts and compiler sensitivity.
 - [Motion AOV](./motion-aov.md): previous-frame correspondence, visibility and

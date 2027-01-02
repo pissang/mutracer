@@ -27,7 +27,7 @@ function paneCandidate(data: Float32Array, base: number) {
   return true;
 }
 
-// WebGPU only. The regular thin-wall reader tests > 0.5, so both 1 and 2
+// The regular thin-wall reader tests > 0.5, so both 1 and 2
 // preserve thin-wall shading. Do not scan appended graph parameter records.
 export function packPaneFlags(data: Float32Array, count: number) {
   for (let base = 0; base < count * MATERIAL_FLOAT_COUNT; base += MATERIAL_FLOAT_COUNT) {

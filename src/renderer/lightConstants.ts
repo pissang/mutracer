@@ -1,5 +1,10 @@
 export const LIGHT_CHOICE_ENVIRONMENT = 1;
 export const LIGHT_CHOICE_ANALYTIC = 2;
+// Six texels of geometry and UVs, then optional instance and vertex references.
+export const EMITTER_TEXELS = 6;
+export const EMITTER_GRAPH_TEXELS = EMITTER_TEXELS + 1;
+// Store integer indices as finite, non-subnormal float bits even beyond 2^24 vertices.
+export const EMITTER_INDEX_BIAS = 0x00800000;
 export const LIGHT_CHOICE_EMISSIVE_TRIANGLE = 3;
 
 export const LIGHT_DOMAIN_ENVIRONMENT = 0;

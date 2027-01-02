@@ -24,7 +24,41 @@ extern "C" BuildResult* mt_native_tiny_blas(
   catch (...) { return nullptr; }
 }
 
-extern "C" BuildResult* mt_native_tiny_aabbs(const float* boxes, uint32_t count) noexcept {
+// A TLAS leaf costs a transform and a BLAS query per candidate. Bisect long
+// runs in TinyBVH's existing order and node pool. SplitLeafs would create a
+// chain with identical child bounds, which cannot cull any of those queries.
+static void boundInstanceLeaves(tinybvh::BVH& bvh, uint32_t index, uint32_t depthLeft) {
+  constexpr uint32_t maxInstances = 16;
+  auto& node = bvh.bvhNode[index];
+  if (depthLeft <= 1) return;
+  if (node.isLeaf()) {
+    if (node.triCount <= maxInstances) return;
+    // BuildAABB reserves two nodes per instance, enough for a full binary tree.
+    const uint32_t first = node.leftFirst, half = node.triCount / 2;
+    node.leftFirst = bvh.newNodePtr;
+    bvh.newNodePtr += 2;
+    for (uint32_t side = 0; side < 2; ++side) {
+      auto& child = bvh.bvhNode[node.leftFirst + side];
+      child.leftFirst = first + side * half;
+      child.triCount = side ? node.triCount - half : half;
+      const auto* ids = bvh.primIdx + child.leftFirst;
+      child.aabbMin = bvh.fragment[ids[0]].bmin;
+      child.aabbMax = bvh.fragment[ids[0]].bmax;
+      for (uint32_t i = 1; i < child.triCount; ++i) {
+        const auto& box = bvh.fragment[ids[i]];
+        growBounds(child.aabbMin, child.aabbMax, box.bmin);
+        growBounds(child.aabbMin, child.aabbMax, box.bmax);
+      }
+    }
+    node.triCount = 0;
+  }
+  boundInstanceLeaves(bvh, node.leftFirst, depthLeft - 1);
+  boundInstanceLeaves(bvh, node.leftFirst + 1, depthLeft - 1);
+}
+
+extern "C" BuildResult* mt_native_tiny_aabbs(
+  const float* boxes, uint32_t count, uint32_t maxDepth
+) noexcept {
   try {
     auto result = std::make_unique<BuildResult>();
     if (!count) return result.release();
@@ -36,6 +70,8 @@ extern "C" BuildResult* mt_native_tiny_aabbs(const float* boxes, uint32_t count)
       indices[i*3]=indices[i*3+1]=indices[i*3+2]=i; ids[i]=i;
     }
     tinybvh::BVH bvh; bvh.BuildAABB(bounds.data(),count);
+    boundInstanceLeaves(bvh, 0, maxDepth);
+    bvh.usedNodes = bvh.newNodePtr;
     serializeBvh(bvh,indices,ids,nullptr,BVH2_LAYOUT,true,*result);
     return result.release();
   } catch (...) { return nullptr; }

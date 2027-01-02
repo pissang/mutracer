@@ -323,35 +323,6 @@ impl Context {
         Ok(())
     }
 }
-/// Before the scene of `owner` changes: drain the jobs of the targets linked to
-/// it and mark them stale until they are set again.
-fn retire_targets(registry: &mut Registry, owner: u64) -> Result<()> {
-    registry.contexts.get_mut(&owner).unwrap().publication = Arc::new(());
-    for context in registry
-        .contexts
-        .values_mut()
-        .filter(|c| c.link.as_ref().is_some_and(|l| l.scene == owner))
-    {
-        if let Some(job) = context.job.as_mut().filter(|j| j.active()) {
-            job.stop(Stop::Superseded);
-            while job_active(context) {
-                advance_job(context, None, 0)?;
-                std::thread::yield_now();
-            }
-        }
-        context.link.as_mut().unwrap().current = false;
-        if let Some(history) = context
-            .target
-            .as_mut()
-            .and_then(|t| t.frame_inputs.as_mut())
-        {
-            // Until stable scene correspondence is produced, a scene publication
-            // must not reuse temporal history from the retired publication.
-            history.invalidate(denoiser_inputs::ResetReason::TargetRebuilt);
-        }
-    }
-    Ok(())
-}
 mod target;
 #[cfg(test)]
 pub(crate) use target::continuation_mode;
@@ -856,7 +827,7 @@ fn commit_inner(
             }
             match &steps {
                 Some(steps) => {
-                    retire_targets(registry, handle)?;
+                    target::retire_linked(registry, handle)?;
                     let context = registry.contexts.get_mut(&handle).unwrap();
                     if let Some(scene) = context.scene.as_mut() {
                         scene.continuation.invalidate(steps);
@@ -1099,7 +1070,7 @@ fn commit_inner(
         snapshot.gpu.loss.check()?;
         let (candidate, target, fallback_reason) = result?;
         cancelled(&cancel)?;
-        retire_targets(registry, handle)?;
+        target::retire_linked(registry, handle)?;
         let context = registry.contexts.get_mut(&handle).unwrap();
         // A pending render batch owns the old scene until its fence completes.
         if let Some(job) = context.job.as_mut() {

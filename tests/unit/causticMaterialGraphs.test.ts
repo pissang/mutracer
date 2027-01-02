@@ -7,7 +7,8 @@ import {createSphereGeometry} from '../../src/util/commonGeometry.js';
 import {causticCasterSpheres, graphAffectsCausticCaster, hasStochasticCausticCaster, isCausticCaster, isCausticSpecular, packCausticGraphFlags, type CausticCasterTest} from '../../src/renderer/caustics.js';
 import Texture from '../../src/scene/Texture.js';
 import {MATERIAL_FLOAT_COUNT, materialBufferWgsl, materialLayoutFields} from '../../src/renderer/materialLayoutSchema.js';
-import {MaterialGraphState, setMaterialGraphPlanner} from '../../src/renderer/materialGraph/state.js';
+import {TestGraphState} from '../helpers/graphCompiler.js';
+import {MaterialGraphState} from '../../src/renderer/materialGraph/state.js';
 import {materialGraphShader} from '../../src/renderer/materialGraph/shader.js';
 import {terminalTypes} from '../../src/renderer/materialGraph/nodes.js';
 import {causticLightCompute} from '../../src/renderer/wgsl/causticLight.compute.js';
@@ -22,14 +23,13 @@ function graph(port = 'baseColor') {
     terminal: {[port]: {node: type === 'vector3' ? 'normal' : 'value'}}});
 }
 function install(materials: OpenPBRMaterial[], tier: 'specialized' | 'interpreter') {
-  setMaterialGraphPlanner({tier, interim: false});
-  const state = new MaterialGraphState(); state.interpreterAvailable = true;
+  const state = new TestGraphState({tier}); state.interpreterAvailable = true;
   state.request(materials); state.install(state.requested, state.revision);
   expect(state.diagnostics).toEqual([]);
   return state;
 }
 beforeEach(() => {vi.stubGlobal('GPUShaderStage', {VERTEX: 1, FRAGMENT: 2, COMPUTE: 4});});
-afterEach(() => {setMaterialGraphPlanner(); vi.unstubAllGlobals();});
+afterEach(() => {vi.unstubAllGlobals();});
 
 describe('graph caustic ownership', () => {
   it.each([...Object.keys(terminalTypes), 'geometryNormal', 'geometryOpacity', 'specularRoughnessAnisotropy', 'coatRoughnessAnisotropy', 'unknownInput'])('classifies authored %s conservatively', port => {

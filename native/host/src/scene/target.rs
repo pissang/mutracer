@@ -10,6 +10,8 @@ pub(crate) struct TargetPacket {
     pub caustics: Option<crate::caustics::Packet>,
     pub capture_reflections: bool,
     pub volume: usize,
+    pub graph_stride: usize,
+    pub graph_waves: usize,
     pub(crate) scratch: Option<continuation::Queue>,
 }
 
@@ -17,6 +19,7 @@ pub(crate) struct TargetPacket {
 /// caustic beauty target have different output bindings.
 pub(crate) enum TargetInputs {
     Beauty,
+    Spatial,
     Independent,
     ViewportFrame,
     Viewport,
@@ -90,6 +93,7 @@ impl PreparedState {
         }
         let variants = match inputs {
             TargetInputs::Beauty => 15,
+            TargetInputs::Spatial => 15 | layout::continuation::SPATIAL_GUIDES as u32,
             TargetInputs::Independent => 31,
             TargetInputs::ViewportFrame => 31 | layout::viewport::CAPTURE_VARIANT as u32,
             TargetInputs::Viewport => 15 | layout::viewport::CAPTURE_VARIANT as u32,
@@ -128,7 +132,7 @@ impl PreparedState {
         let header = if extended {
             32
         } else if specialized {
-            20
+            28
         } else if w.u(0) == 1 {
             16
         } else {
@@ -138,13 +142,32 @@ impl PreparedState {
             return Err("Invalid native render target header".into());
         }
         let volume = if specialized {
-            if volume_request == 0 || w.u(4) != volume_request || shader == 0 || !hardware {
+            if volume_request == 0
+                || w.u(4) != volume_request
+                || shader == 0
+                || (!hardware && volume_request != layout::continuation::MATERIAL)
+            {
                 return Err("Unexpected volume target specialization".into());
             }
             volume_request
         } else {
             0
         };
+        let graph_stride = if specialized { w.u(5) } else { 0 };
+        let graph_waves = if specialized { w.u(6) } else { 0 };
+        if volume == layout::continuation::MATERIAL {
+            use layout::continuation::{GRAPH_MIN_STRIDE, GRAPH_STRIDE};
+            if !(1..=layout::continuation::GRAPH_WAVES).contains(&graph_waves) {
+                return Err("Invalid material wave limit".into());
+            }
+            if !(GRAPH_MIN_STRIDE..=GRAPH_STRIDE).contains(&graph_stride)
+                || !graph_stride.is_multiple_of(size_of::<[f32; 4]>())
+            {
+                return Err("Invalid material queue stride".into());
+            }
+        } else if graph_stride != 0 || graph_waves != 0 {
+            return Err("Unexpected material dispatch limits".into());
+        }
         let extra = if extended {
             w.u(4) + w.u(5) + w.u(6) + w.u(7)
         } else {
@@ -194,6 +217,8 @@ impl PreparedState {
         Ok(TargetPacket {
             scratch: None,
             volume,
+            graph_stride,
+            graph_waves,
             caustics,
             capture_reflections,
             camera: camera_bytes,

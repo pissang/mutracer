@@ -128,11 +128,38 @@ export default class RenderLoop {
       this._lastError = undefined;
       return status;
     } catch (value) {
-      const error = value instanceof Error ? value : new Error(String(value));
-      if (error.message !== this._lastError?.message) console.error(`RenderLoop tick failed: ${error.message}`, error);
-      this._lastError = error;
-      this._cancelRefill(); this._previewFrameOwner = undefined;
-      return this._setStatus('error');
+      return this._tickError(value);
+    }
+  }
+  private _tickError(value: unknown) {
+    const error = value instanceof Error ? value : new Error(String(value));
+    if (error.message !== this._lastError?.message) console.error(`RenderLoop tick failed: ${error.message}`, error);
+    this._lastError = error;
+    this._cancelRefill(); this._previewFrameOwner = undefined;
+    return this._setStatus('error');
+  }
+  private _canRefill() {
+    return ![...this._syncs].some(sync => sync.active) && this.select({changing: false}) === 'final';
+  }
+  // Wake only the trace that owns the receipts. The normal refine path
+  // still validates all tiles and handles retries before publishing.
+  private async _finishBatch(render: Render, batch: Promise<void>, signal: AbortSignal,
+    refine: (render: Render) => RenderStatus, refillUntil?: number) {
+    try {
+      await batch;
+      if (signal.aborted || render._pendingBatch !== batch || aovChannel(this.display.channel)) return;
+      const before = render.samples;
+      const status = refine(render);
+      if (status === 'error') { this._setStatus('error'); return; }
+      // A tick spent entirely waiting for the previous batch still has
+      // its submission available. Never chain more work from that submission.
+      if (refillUntil === undefined || signal.aborted || status !== 'converging' || render.samples <= before ||
+          render.denoising || performance.now() >= refillUntil || this.display.channel !== 'final' || !this._canRefill()) return;
+      if (refine(render) === 'error') this._setStatus('error');
+      const next = render._pendingBatch;
+      if (next && next !== batch && !signal.aborted) void this._finishBatch(render, next, signal, refine);
+    } catch (error) {
+      if (!signal.aborted) this._tickError(error);
     }
   }
   private _runTick(): RenderLoopStatus {
@@ -142,6 +169,7 @@ export default class RenderLoop {
     for (const sync of this._syncs) sync.update();
     const aov = aovChannel(this.display.channel);
     const refine = (render: Render) => render.refine(aov, {
+      deferPrefetch: this.changing || render === this.preview,
       batchSamples: render.batchSamples && !this.changing && render !== this.preview,
       targetBatchTimeMs: 4,
     });
@@ -194,14 +222,16 @@ export default class RenderLoop {
       current._restartAovs(); motion.phase = 'settling';
     }
     const refill = !aov && idle && current === this.final;
+    const previous = refill ? current._pendingBatch : undefined;
+    const deadline = performance.now() + 1000 / 60;
     let status: RenderStatus;
     if (refill) {
       // Keep the loop's short synchronous budget; the public helper uses an
       // ordinary refine(). Selection/activity are application policy, revoked
       // through the same signal as input, stop and the next display frame.
-      void current._refineUntil(performance.now() + 1000 / 60, controller.signal,
+      void current._refineUntil(deadline, controller.signal,
         {batchSamples: current.batchSamples, targetBatchTimeMs: 4}, () => {
-          if ([...this._syncs].some(sync => sync.active) || this.select({changing: false}) !== 'final') controller.abort();
+          if (!this._canRefill()) controller.abort();
         }).then(() => {
           if (!controller.signal.aborted && current.status === 'error') this._setStatus('error');
         });
@@ -220,9 +250,14 @@ export default class RenderLoop {
     // Execution may already be tracing final tiles while the canvas still shows
     // preview. Only a successful presentation transfers ownership of the image.
     const previewing = waitingForPreview || (!aov && current === this.preview && current.denoising) || (!!this.preview && this._presented === this.preview);
-    const next = status === 'error' ? 'error' : previewing ? 'previewing' : status;
+    // A checked image remains usable while its next sample awaits validation.
+    // Reporting shader compilation here would stall loading and autofocus.
+    const pending = !aov && current._pendingBatch;
+    const next = status === 'error' ? 'error' : previewing ? 'previewing' : pending && current.samples ? 'converging' : status;
     this._finishedImage = next === 'finished' ? loopImageState(this.final, this.display) : undefined;
-    if (refill && !previewing && !controller.signal.aborted && current._refilling) {
+    if (!controller.signal.aborted && (pending || (refill && !previewing && current._refilling))) {
+      if (pending) void this._finishBatch(current, pending, controller.signal, refine,
+        !previewing && pending === previous ? deadline : undefined);
       // Manual tick grants work only until the next display frame.
       this._cancelRefillFrame = scheduleFrame(() => this._cancelRefill());
     } else controller.abort();

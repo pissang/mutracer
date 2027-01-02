@@ -4,6 +4,7 @@ use crate::{CachedPipeline, GpuDevice, layout};
 use wgpu::util::DeviceExt;
 
 pub(super) struct FrameBindings<'a> {
+    pub(super) probe: Option<&'a crate::probe::Probe>,
     pub(super) gpu: &'a GpuDevice,
     pub(super) trace: &'a CachedPipeline,
     pub(super) queue: &'a Option<crate::continuation::Queue>,
@@ -37,15 +38,6 @@ impl FrameBindings<'_> {
     }
 
     pub(super) fn bind(&self, group: usize, buffers: &[&wgpu::Buffer]) -> wgpu::BindGroup {
-        self.bind_with_color(group, buffers, None)
-    }
-
-    pub(super) fn bind_with_color(
-        &self,
-        group: usize,
-        buffers: &[&wgpu::Buffer],
-        color: Option<&wgpu::TextureView>,
-    ) -> wgpu::BindGroup {
         let mut entries = buffers
             .iter()
             .enumerate()
@@ -54,13 +46,10 @@ impl FrameBindings<'_> {
                 resource: buffer.as_entire_binding(),
             })
             .collect::<Vec<_>>();
-        if let Some(view) = color {
-            entries.push(wgpu::BindGroupEntry {
-                binding: layout::frame_input_binding::PIXELS as u32,
-                resource: wgpu::BindingResource::TextureView(view),
-            });
-        }
         if group == layout::group::OUTPUT {
+            if let Some(probe) = self.probe {
+                entries.extend(probe.entries());
+            }
             crate::continuation::append_outputs(&mut entries, self.queue, &None, &None);
         }
         self.gpu

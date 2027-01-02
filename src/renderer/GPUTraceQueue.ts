@@ -31,3 +31,28 @@ export class GPUTraceQueue {
     this.pending.add(completion);
   }
 }
+
+export function createTimeQuery(device: GPUDevice) {
+  try {
+    const querySet = device.createQuerySet({
+      type: 'timestamp',
+      count: 16
+    });
+    const resolveBuffer = device.createBuffer({
+      size: querySet.count * 8,
+      usage: GPUBufferUsage.QUERY_RESOLVE | GPUBufferUsage.COPY_SRC
+    });
+    const resultBuffer = device.createBuffer({
+      size: resolveBuffer.size,
+      usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ
+    });
+    return {
+      querySet,
+      resolveBuffer,
+      resultBuffer
+    };
+  } catch (e) {
+    console.error(e);
+    return undefined;
+  }
+}

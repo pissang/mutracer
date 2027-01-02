@@ -1,3 +1,14 @@
+import type TextureState from '../scene/TextureState.js';
+import {isTextureDataSource} from '../scene/Texture.js';
+
+export function textureFloatStorage(texture: TextureState) {
+  const source = texture.image;
+  return isTextureDataSource(source) && !(source.data instanceof Uint8Array) && !(source.data instanceof Uint8ClampedArray);
+}
+export function textureColorLinear(texture: TextureState) {
+  return Number(texture.colorSpace ? texture.colorSpace === 'linear' : textureFloatStorage(texture));
+}
+
 export interface TexturePixelSource {
   data: Float32Array | Int32Array | Uint8Array | Uint8ClampedArray | Uint16Array;
   width: number;

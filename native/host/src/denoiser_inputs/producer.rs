@@ -26,6 +26,8 @@ pub(crate) struct ProducerScene {
     pub gpu: crate::GpuDevice,
     pub scene: crate::Scene,
     pub hwrt_shader: bool,
+    pub checked: bool,
+    pub hardware: bool,
     pub groups: Vec<wgpu::BindGroup>,
     pub buffers: std::collections::HashMap<usize, wgpu::Buffer>,
 }
@@ -40,6 +42,8 @@ impl ProducerScene {
             gpu: scene.gpu.clone(),
             scene: scene.scene.clone(),
             hwrt_shader: scene.hwrt_shader,
+            checked: scene.checked,
+            hardware: scene.hardware.is_some(),
             groups: scene.groups[..2].to_vec(),
             buffers: std::collections::HashMap::from([(
                 layout::resource::LIGHT_UNIFORM,
@@ -64,6 +68,7 @@ pub(crate) struct FrameProducer {
     resolve: Option<wgpu::ComputePipeline>,
     viewport: Option<super::viewport::Capture>,
     device: DeviceKey,
+    checked: bool,
 }
 impl FrameProducer {
     pub fn new(scene: &GpuScene, source: String) -> Result<Self> {
@@ -98,27 +103,24 @@ impl FrameProducer {
                 storage_layout(binding::BACKGROUND_MOTION as u32, false),
                 correspondence,
             ]);
-        } else {
-            output.push(wgpu::BindGroupLayoutEntry {
-                binding: binding::PIXELS as u32,
-                visibility: wgpu::ShaderStages::COMPUTE,
-                ty: wgpu::BindingType::StorageTexture {
-                    access: wgpu::StorageTextureAccess::WriteOnly,
-                    format: Guide::NoisyColor.format(),
-                    view_dimension: wgpu::TextureViewDimension::D2,
-                },
-                count: None,
-            });
         }
-        let scope = scene
-            .gpu
-            .device
-            .push_error_scope(wgpu::ErrorFilter::Validation);
-        if let Some(q) = &scene.continuation {
-            crate::continuation::extend(&mut description, q.mode());
-        }
-        let trace = compile_pipeline(&scene.gpu, &description, source, scene.hwrt_shader, false);
+        let mode = scene.continuation.as_ref().map_or(0, |q| q.mode());
+        crate::continuation::extend(&mut description, mode);
+        let checked = scene.checked && !records;
+        let (trace, _) = compile_pipeline(
+            &scene.gpu,
+            &description,
+            source,
+            scene.hardware,
+            checked,
+            false,
+            mode,
+        )?;
         let resolve = if records {
+            let scope = scene
+                .gpu
+                .device
+                .push_error_scope(wgpu::ErrorFilter::Validation);
             let shader = scene
                 .gpu
                 .device
@@ -140,31 +142,22 @@ impl FrameProducer {
                         compilation_options: Default::default(),
                         cache: None,
                     });
+            if let Some(error) = pollster::block_on(scope.pop()) {
+                return Err(error.to_string().into());
+            }
             Some(resolve)
         } else {
             None
         };
-        if let Some(error) = pollster::block_on(scope.pop()) {
-            // compile_pipeline caches the handle before the enclosing error
-            // scope resolves. Never let a rejected handle bypass validation on
-            // the next request for the same shader.
-            scene.gpu.pipelines.lock().unwrap().clear();
-            scene
-                .gpu
-                .compilation
-                .cached
-                .store(0, std::sync::atomic::Ordering::Release);
-            return Err(error.to_string().into());
-        }
-        let (trace, _) = trace?;
         let viewport = viewport
-            .then(|| super::viewport::Capture::new(&scene.gpu, &trace))
+            .then(|| super::viewport::Capture::new(scene, &trace, records))
             .transpose()?;
         Ok(Self {
             trace,
             resolve,
             viewport,
             device: scene.gpu.frame_device,
+            checked,
         })
     }
     /// The scene is borrowed only until its producer is submitted. Subsequent
@@ -180,7 +173,7 @@ impl FrameProducer {
         trace: &[u8],
     ) -> Result<(Arc<GpuFrame>, ProducerDependency)> {
         self.produce_snapshot(
-            &ProducerScene::snapshot(scene),
+            &mut ProducerScene::snapshot(scene),
             history,
             metadata,
             geometry,
@@ -193,7 +186,7 @@ impl FrameProducer {
     }
     pub fn produce_snapshot(
         &self,
-        scene: &ProducerScene,
+        scene: &mut ProducerScene,
         history: &mut GpuFrameHistory,
         mut metadata: FrameMetadata,
         geometry: GeometrySnapshot,
@@ -316,7 +309,7 @@ impl FrameProducer {
             0,
             0,
         )?;
-        let flat_background = crate::display::Metadata::from_trace(trace).flat_background;
+        let display = crate::display::Metadata::from_trace(trace);
         let mut trace = trace.to_vec();
         let viewport = self.viewport.is_some();
         let flags =
@@ -356,11 +349,14 @@ impl FrameProducer {
             }
             word(u::VARIANCE_MOMENTS, 0);
         }
+        let probe = crate::probe::Probe::new(gpu, self.checked && paired.is_none())?;
         let bindings = FrameBindings {
+            probe: probe.as_ref(),
             gpu,
             trace: &self.trace,
             queue: &scene.continuation,
         };
+        let camera_bytes = camera;
         let camera = bindings.uniform("Frame immutable camera", camera);
         let trace_bytes = trace;
         let trace = bindings.uniform("Frame immutable trace parameters", &trace_bytes);
@@ -389,7 +385,7 @@ impl FrameProducer {
             vec![0; 52]
         };
         let raster = Raster::new(size, layout::continuation::EDGE as u32)
-            .with_fragment(self.trace.pipeline.fragment());
+            .with_trace(&self.trace.pipeline, scene.continuation.as_ref());
         let mut tile_uniforms = Vec::new();
         // Both grids address the same raster. Share immutable uniforms whenever
         // their starting rows coincide, including the full-frame fast path.
@@ -437,6 +433,56 @@ impl FrameProducer {
             // Retire strips before lazy initialization of downstream textures.
             aborted = aborted || strips.drain();
         }
+        let retry_probe = !aborted && strips.retry_probe(probe.as_ref(), &mut commands)?;
+        if !retry_probe
+            && !aborted
+            && let Some(queue) = &scene.continuation
+            && let Some(packet) = queue.frame_retry(gpu)?
+        {
+            // Nothing has been published. Replay this input with the same
+            // jitter and sample index, before the AOV pass and history.prepare.
+            scene.continuation = None;
+            let producer = Self::new_snapshot(
+                scene,
+                packet.shader.ok_or("Missing inline frame shader")?,
+                true,
+            )?;
+            return producer.produce_snapshot(
+                scene,
+                history,
+                metadata,
+                geometry,
+                &packet.camera,
+                &packet.trace,
+                window,
+                aov_samples,
+            );
+        }
+        if retry_probe
+            || (!aborted
+                && scene
+                    .continuation
+                    .as_ref()
+                    .is_some_and(|q| q.take_wave_retry()))
+        {
+            scene.recovering |= retry_probe;
+            if let Some(queue) = &mut scene.continuation {
+                if retry_probe {
+                    queue.discard_material(gpu)?;
+                }
+                queue.plan_material(false);
+            }
+            return self.produce_snapshot(
+                scene,
+                history,
+                metadata,
+                geometry,
+                camera_bytes,
+                &trace_bytes,
+                window,
+                aov_samples,
+            );
+        }
         let viewport_buffers = if aborted {
             commands.clear();
             Vec::new()
@@ -453,7 +499,7 @@ impl FrameProducer {
                 &mut strips,
                 guides,
                 scene.beauty.as_ref(),
-                flat_background,
+                display.flat_background,
                 aov_samples,
                 metadata_words,
                 &metadata,
@@ -527,11 +573,7 @@ impl FrameProducer {
             allocate(pixels * 48),
         ];
         let Some(pipeline) = &self.resolve else {
-            let group = bindings.bind_with_color(
-                layout::group::OUTPUT,
-                &outputs.each_ref(),
-                Some(&resources.guide(Guide::NoisyColor).unwrap().view),
-            );
+            let group = bindings.bind(layout::group::OUTPUT, &outputs.each_ref());
             let aborted = self.encode_sweeps(
                 scene,
                 &group,
@@ -707,6 +749,7 @@ impl FrameProducer {
                             .create_command_encoder(&wgpu::CommandEncoderDescriptor {
                                 label: Some(TEMPORAL_BEAUTY),
                             });
+                    let mut readbacks = crate::continuation::MaterialReadbacks::new(trace.queue, 1);
                     if let crate::RayPipeline::Fragment(pipeline) = trace.pipeline {
                         crate::profiling::viewer::record(
                             crate::profiling::viewer::Stage::Trace,
@@ -717,7 +760,7 @@ impl FrameProducer {
                                     grid.extent,
                                     TEMPORAL_BEAUTY,
                                     writes,
-                                    trace.queue,
+                                    &mut readbacks,
                                 );
                             },
                         );
@@ -728,6 +771,8 @@ impl FrameProducer {
                             Some(TEMPORAL_BEAUTY),
                         );
                         trace.encode(&mut pass, grid, std::slice::from_ref(group));
+                        drop(pass);
+                        readbacks.capture(&gpu.device, &mut encoder, 1, grid.extent);
                     }
                     Some(encoder.finish())
                 },
@@ -735,7 +780,13 @@ impl FrameProducer {
             ) {
                 return true;
             }
-            if samples > 1 && !commands.is_empty() {
+            // Non-streaming devices must submit before frame_retry waits on the receipt.
+            if !commands.is_empty()
+                && (samples > 1
+                    || trace
+                        .queue
+                        .is_some_and(|q| q.mode() == layout::continuation::MATERIAL))
+            {
                 gpu.queue.submit(std::mem::take(commands));
             }
         }

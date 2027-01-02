@@ -1,11 +1,19 @@
-import {supportsSurfaceDepth} from '../../src/renderer/continuationLayout.js';
-import {CONTINUATION as V, WORD_BYTES} from './layout.js';
+import {MAX_PATH_EVENTS_NATIVE} from '../../src/renderer/pathLimits.js';
+import type {SceneShader} from './scene-shader.js';
+import {materialWaveLimit, supportsSurfaceDepth} from '../../src/renderer/continuationLayout.js';
+import {CONTINUATION as V, VIEWPORT, WORD_BYTES} from './layout.js';
 import {samplingPatternCode} from '../../src/renderer/sampling.js';
 import type {WGPUShaderFeatures} from '../../src/renderer/wgpuShaderSource.js';
 
 // Resolve generic requests here, after normalizing zero-density volumes.
 export function volumeTarget(variants: number, constants: Record<string, boolean | number>,
   features: WGPUShaderFeatures, bounces: number, singleBox: boolean | undefined, eligible: boolean) {
+  // The material queue carries its own path state and can also use the
+  // single-box integrator without enabling compact path continuation.
+  if (features.materialHooks?.deferred) {
+    if (singleBox) constants.SINGLE_VOLUME_BOX = true;
+    return V.MATERIAL;
+  }
   // The compact continuation record cannot store the spatial MIS origin.
   if (!eligible || features.lightTree || constants.SPECTRAL || constants.SAMPLING_PATTERN !== samplingPatternCode('sobol')) return 0;
   const request = variants & (V.BOX | V.COMPACT | V.COUNT | V.SURFACE | V.ON | V.PROBE);
@@ -27,10 +35,19 @@ export function volumeTarget(variants: number, constants: Record<string, boolean
   return request;
 }
 
-// A fifth header word acknowledges the actual specialization selected by AOT.
-export function targetPacket(camera: Uint8Array, trace: ArrayBuffer, shader: Uint8Array, volume: number) {
+export function materialLimits(scene: SceneShader, bounces: number, variants: number, stride?: number) {
+  if (!stride) return;
+  // The same pipeline can render with or without reflected guides. Only
+  // reserve the extra lobe walks for targets that actually request them.
+  const guides = !!(variants & (V.SPATIAL_GUIDES | VIEWPORT.CAPTURE_VARIANT));
+  return {stride, waves: materialWaveLimit(bounces, !!scene.constants.HAS_VOLUMES, !!scene.graphs?.opaque,
+    scene.constants.HAS_VOLUMES ? scene.graphs?.volumeReplay : guides && !scene.graphs?.opaque, scene.graphs?.alpha, MAX_PATH_EVENTS_NATIVE)};
+}
+
+// Specialized packets identify the selected mode and material dispatch limits.
+export function targetPacket(camera: Uint8Array, trace: ArrayBuffer, shader: Uint8Array, volume: number, limits?: {stride: number; waves: number}) {
   const header = [volume ? V.TARGET_PACKET : 1, shader.byteLength, camera.byteLength, trace.byteLength];
-  if (volume) header.push(volume);
+  if (volume) header.push(volume, limits?.stride ?? 0, limits?.waves ?? 0);
   const offset = header.length * WORD_BYTES;
   const result = new Uint8Array(offset + camera.byteLength + trace.byteLength + shader.byteLength);
   new Uint32Array(result.buffer, 0, header.length).set(header);

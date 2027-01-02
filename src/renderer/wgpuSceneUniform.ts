@@ -2,7 +2,7 @@ import {BOX_RECORD_FLOATS, VOLUME_FLOATS, isSingleVolumeBox, type PackedVolumes}
 import {MAX_VOLUMES} from '../scene/SceneVolume.js';
 import {matrixStorage} from '../math/storage.js';
 import type {ReadonlyMathArray} from '../math/types.js';
-import { getRectLightUOrV, getRectLightArea, getSphereLightArea, getSpotLightArea, getSpotLightRadiance, getLightDirection, getRigidLightFrame, validateSceneLights, getDiskLightArea, getCylinderLightArea, getAreaLightRadiance } from './lightsData.js';
+import { directionalConeWidth, getRectLightUOrV, getRectLightArea, getSphereLightArea, getSpotLightArea, getSpotLightRadiance, getLightDirection, getRigidLightFrame, validateSceneLights, getDiskLightArea, getCylinderLightArea, getAreaLightRadiance } from './lightsData.js';
 import { CONSTANT_DIRECTIONAL_LIGHT, CONSTANT_SPHERE_LIGHT, CONSTANT_RECT_LIGHT, CONSTANT_SPOT_LIGHT, CONSTANT_DISK_LIGHT, CONSTANT_CYLINDER_LIGHT } from './lightConstants.js';
 import type { AnalyticLightState as NativeAnalyticLight } from '../scene/lightState.js';
 import type DiskLight from '../scene/DiskLight.js';
@@ -199,6 +199,7 @@ export function packWgpuAnalyticLights(
         0
       ]);
     } else if (light.type === 'DirectionalLight') {
+      data[(off + 2) * 4 + 3] = directionalConeWidth(light);
       packVec3(off + 2, getLightDirection(light));
     }
     data[(off + 3) * 4 + 3] = light.type === 'SpotLight'

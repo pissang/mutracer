@@ -1,6 +1,9 @@
 //! Native binding to the same official TinyBVH adapter used by the browser.
 use super::Result;
 use std::{borrow::Cow, ffi::c_void, sync::OnceLock};
+
+const MAX_TRAVERSAL_DEPTH: u32 = 64;
+
 unsafe extern "C" {
     fn mt_native_tiny_parallel_for(
         count: u32,
@@ -17,7 +20,7 @@ unsafe extern "C" {
         scale: f32,
         ranges: *const f32,
     ) -> *mut c_void;
-    fn mt_native_tiny_aabbs(boxes: *const f32, count: u32) -> *mut c_void;
+    fn mt_native_tiny_aabbs(boxes: *const f32, count: u32, max_depth: u32) -> *mut c_void;
     fn tinybvh_result_data(result: *const c_void) -> usize;
     fn tinybvh_result_size(result: *const c_void) -> u32;
     fn tinybvh_result_max_depth(result: *const c_void) -> u32;
@@ -146,8 +149,9 @@ pub(super) fn blas(
     finish(pointer, indices.len() / 3)
 }
 pub(super) fn aabbs(boxes: &[f32]) -> Result<Built> {
+    let count = boxes.len() / 6;
     if boxes.len() % 6 != 0
-        || boxes.len() / 6 > crate::scene::instance_limit()
+        || count > crate::scene::instance_limit()
         || boxes.iter().any(|v| !v.is_finite())
         || boxes
             .chunks_exact(6)
@@ -155,10 +159,9 @@ pub(super) fn aabbs(boxes: &[f32]) -> Result<Built> {
     {
         return Err("Invalid native TinyBVH instance bounds".into());
     }
-    finish(
-        unsafe { mt_native_tiny_aabbs(boxes.as_ptr(), (boxes.len() / 6) as u32) },
-        boxes.len() / 6,
-    )
+    let pointer =
+        unsafe { mt_native_tiny_aabbs(boxes.as_ptr(), count as u32, MAX_TRAVERSAL_DEPTH) };
+    finish(pointer, count)
 }
 // Validated native packets are aligned by their owner allocation. Borrow them
 // directly on little-endian hosts; unaligned callers retain the safe copy path.
@@ -297,7 +300,7 @@ pub(super) fn jobs_with_ids(packet: &[u8], instances: bool, capture_ids: bool) -
         if total > crate::memory_budget::RESOURCE_WIRE_BYTES {
             return Err(format!("Software BVH requires {total} bytes; 32-bit resource offsets allow {} bytes. Use HWRT.", crate::memory_budget::RESOURCE_WIRE_BYTES).into());
         }
-        if bvh.depth > 64 {
+        if bvh.depth > MAX_TRAVERSAL_DEPTH {
             return Err("Software BVH exceeds traversal stack budget; use HWRT".into());
         }
         built.push(bvh);
@@ -480,6 +483,46 @@ mod tests {
         assert!(blas(&[f32::NAN, 0., 0.], None, &[0, 0, 0], 0., None).is_err());
         assert!(aabbs(&[2., 0., 0., 1., 1., 1.]).is_err());
     }
+
+    #[test]
+    fn coincident_centroids_keep_tight_balanced_instance_leaves() {
+        // The SAH builder has no centroid split for these nested instances.
+        let boxes: Vec<_> = (1..=513)
+            .flat_map(|i| {
+                let r = i as f32;
+                [-r, -r, -r, r, r, r]
+            })
+            .collect();
+        let tree = aabbs(&boxes).unwrap();
+        assert!(tree.leaf_primitives <= 16);
+        assert!(tree.depth <= 7);
+        let data = words(&tree.bytes);
+        let mut next = 0;
+        let mut at = 0;
+        while at < data.len() {
+            let count = data[at + 3] as i32;
+            at += 8;
+            if count >= 0 {
+                continue;
+            }
+            let end = next + count.unsigned_abs();
+            assert_eq!(f32::from_bits(data[at - 8]), -(end as f32));
+            assert_eq!(f32::from_bits(data[at - 4]), end as f32);
+            for id in next..end {
+                assert_eq!(data[at], id);
+                at += 4;
+            }
+            next = end;
+        }
+        assert_eq!(next, 513);
+
+        // A split must stop at the stack limit, even with oversized leaves.
+        let limited = unsafe { mt_native_tiny_aabbs(boxes.as_ptr(), 513, 2) };
+        let limited = finish(limited, 513).unwrap();
+        assert_eq!(limited.depth, 2);
+        assert_eq!(limited.leaf_primitives, 257);
+    }
+
     #[test]
     fn large_threaded_builds_keep_bounds_and_every_primitive() {
         // Cross the former 65,536-instance cap and upstream's worker threshold.

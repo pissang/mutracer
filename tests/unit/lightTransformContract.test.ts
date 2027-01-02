@@ -36,3 +36,11 @@ it('clamps invalid mutable options without throwing and reports once',()=>{
  light.radius=-2;validateSceneLights([light],error);expect(error).toHaveBeenCalledTimes(1);expect(warn).toHaveBeenCalledTimes(1);expect(packLightsToBuffer([light],[-1]).every(Number.isFinite)).toBe(true);
  }finally {warn.mockRestore();}
 });
+it('packs the directional cone from its full angular diameter in radians',()=>{
+ const sun=new DirectionalLight();
+ expect(packAnalyticsLightsToBuffer([sun],[-1],[1])[11]).toBe(0);
+ sun.angularDiameter=.037;
+ const width=1-Math.cos(.037/2);
+ expect(packAnalyticsLightsToBuffer([sun],[-1],[1])[11]).toBeCloseTo(width,9);
+ expect(packLightsToBuffer([sun],[-1])[16]).toBeCloseTo(width,9);
+});

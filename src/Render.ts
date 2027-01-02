@@ -16,7 +16,7 @@ import {acquireOIDN, type OwnedDenoiser} from './renderer/ownedDenoiser.js';
 import {OIDN_OPTION_KEYS, oidnDenoiserKey, snapshotOIDNOptions, validateOIDNOptions, type OIDNFilterOptions} from './oidnOptions.js';
 import { DEFAULT_JNLM_OPTIONS, createJNLMDenoiser, type JNLMOptions } from './renderer/jnlm.js';
 import {commonSamples, fixedTargets, maximumCount} from './renderer/fixedBudget.js';
-import type {ConvergeOptions, ConvergeResult} from './renderer/convergence.js';
+import {OfflineBatch, waitForTraceProgress, type RefineOptions, type ConvergeOptions, type ConvergeResult} from './renderer/convergence.js';
 import {expandOfflineSampleTiles, type OfflineSampleTiles} from './renderer/OfflineAdaptiveSampling.js';
 import { PreviewScaleHistory } from './renderer/previewScaleHistory.js';
 import {nextProgressiveDenoiseTarget} from './renderer/progressiveScheduler.js';
@@ -27,12 +27,6 @@ import {rasterWindow, validateRegion, WEBGPU_RASTER_ALIGNMENT, windowProjection}
 export interface SampleEvent { samples: number; isFirstFrame: boolean; frameTimeMs: number; }
 /** State of one independent accumulation. Default preparing. */
 export type RenderStatus = 'preparing' | 'compiling' | 'converging' | 'denoising' | 'finished' | 'error';
-/** Execution overrides for one refine call; accumulated samples are retained. */
-export interface RefineOptions {
-  /** Batch several samples in this call. Default this render's batchSamples. */ batchSamples?: boolean;
-  /** @deprecated Use refineUntil; this option will be removed in a later release. Positive finite WebGPU queue budget in milliseconds; capped by timeBudgetMs. Default timeBudgetMs. */ targetBatchTimeMs?: number;
-  /** @deprecated Use refineUntil; this option will be removed in a later release. Leave the displayed image unchanged, for calls between display frames; the next presentation or pixel read updates it once with every new sample. Default false. */ deferResolve?: boolean;
-}
 /** When a render filters its complete samples. Default converged. */
 export type DenoiseSchedule = 'converged' | 'progressive' | 'every-sample';
 /** Caller-owned WebGPU filter. Render/Engine never dispose it; calls on one engine are serialized. */
@@ -138,7 +132,7 @@ export type RenderOptions = RenderSettings & (
   }
   | { /** Canvas-relative resolution scale. Default 1. */ resolutionScale?: number; width?: never; height?: never; region?: never }
 );
-export type {ConvergeOptions, ConvergeResult} from './renderer/convergence.js';
+export type {RefineOptions, ConvergeOptions, ConvergeResult} from './renderer/convergence.js';
 
 function validateDenoiserOptions(options: DenoiserOptions) {
   if (!options || typeof options !== 'object' || (options.type !== 'jnlm' && options.type !== 'oidn' && options.type !== 'custom')) throw new Error('Denoiser type must be jnlm, oidn or custom.');
@@ -329,9 +323,9 @@ export default class Render {
   get _denoisedSampleCount() { return this._current ? this._denoisedSamples : 0; }
   /** @internal Fixed export crop, applied before display passes. */ get _exportCrop() { return this._regionCrop ?? this._fixed; }
   /** @internal Explicit crop used for on-screen region presentation. */
-  get _regionCrop() {
-    if (!this._raster) return undefined;
-    return this._raster.crop;
+  get _regionCrop() { return this._raster?.crop; }
+  /** @internal */ get _pendingBatch() {
+    return !this._busy && this._current && this._engine._ready && this.status === 'compiling' ? this._target?.pendingTraceBatch?.() : undefined;
   }
   /** @internal */ get _output() { if (this._disposed) throw new Error('Render is disposed.'); return this._target; }
   /** @internal Reads packed pixel-center AOV records for offline geometry prediction. */
@@ -743,6 +737,7 @@ export default class Render {
     if (this._denoisePending) return this._status = this.converged ? 'denoising' : 'converging';
     if (this._filterPending && this.converged) return this._status = 'preparing';
     this._adaptResolution();
+    if (this.converged && !this._refineOptions?.deferPrefetch) target.setRenderFinished?.(true);
     return this._status = this.converged ? 'finished' : 'converging';
   }
   private _refineOne() {
@@ -807,7 +802,7 @@ export default class Render {
   }
 
   private _cancelDenoise() { this._denoiseController?.abort(); this._denoiseController = undefined; this._denoiseRevision++; this._target?.cancelDenoise?.(); this._denoisePending = undefined; this._denoisedSamples = 0; }
-  /** @internal */ _inputsChanged(resetTiming = false) { this._refillController?.abort(); this._cancelDenoise(); if (resetTiming) this._target?.invalidateTiming?.(); }
+  /** @internal */ _inputsChanged(resetTiming = false) { this._target?.setRenderFinished?.(false); this._refillController?.abort(); this._cancelDenoise(); if (resetTiming) this._target?.invalidateTiming?.(); }
   /** @internal */ _deviceLost(recovering: boolean) {
     this._refillController?.abort();
     this._cancelAdaptiveFrames();
@@ -824,6 +819,7 @@ export default class Render {
     if (!force && this._schedule() === 'progressive' && this.samples < sampleTarget) return;
     this._engine.display._configure(this);
     target.activate(); target.drawPostProcess();
+    const deferPrefetch = this._busy || this._refineOptions?.deferPrefetch;
     const revision = ++this._denoiseRevision, samples = this.samples, frameStart = this._frameStart;
     const controller = this._denoiseController = new AbortController();
     // One shared scratch lease across all renders; queued stale jobs do no GPU work.
@@ -856,6 +852,7 @@ export default class Render {
       if (this._denoisePending === task) {
         this._denoiseController = undefined; this._denoisePending = undefined;
         this._status = this.converged ? 'finished' : 'converging'; this._adaptResolution();
+        if (this._status === 'finished' && !deferPrefetch) target.setRenderFinished?.(true);
       }
     });
   }
@@ -968,11 +965,11 @@ export default class Render {
       const stage = async (cap: number, name: 'pilot' | 'final', offset: number, resume = false) => {
         check(); this._cancelDenoise(); target!.activate(); if (!resume) target!.restartSamples();
         target!.configure({...this._settings(fixed ? maximumCount(samples) : cap), batchSamples: true});
-        let batch = options.targetBatchTimeMs && this._engine.device ? 1 : Math.min(batchLimit, cap);
+        const batch = new OfflineBatch(batchLimit, cap, this._engine.device ? options.targetBatchTimeMs : undefined);
         let previous = -1, lastPreview = performance.now(); const started = performance.now();
         for (;;) {
           check(); if (performance.now() - started > timeout) throw new Error(`Timed out rendering the offline ${name} pass.`);
-          target!.activate(); target!.setOfflineRenderOptions({samplesPerBatch: batch, deferPostProcess: true, sampleSequenceOffset: offset,
+          target!.activate(); target!.setOfflineRenderOptions({samplesPerBatch: batch.size, deferPostProcess: true, sampleSequenceOffset: offset,
             ...(options.roulette === 'sqrt' && this._engine.device ? {sqrtRoulette: true} : {}),
             ...(jitter && (fixed || name === 'final' ? {previewJitter: jitter} : {skipAovs: true}))});
           const before = target!.getTotalSamplesRendered(), batchStarted = performance.now();
@@ -984,11 +981,8 @@ export default class Render {
           }
           if (count >= cap) break;
           if (count > before && this._engine.device) await this._engine._awaitDevice(this._engine.device.queue.onSubmittedWorkDone());
-          else await new Promise(resolve => setTimeout(resolve, 0));
-          if (options.targetBatchTimeMs && this._engine.device && count > before) {
-            const desired = Math.max(1, Math.min(batchLimit, Math.round(options.targetBatchTimeMs * (count - before) / Math.max(1, performance.now() - batchStarted))));
-            batch = desired > batch ? Math.min(desired, batch * 2) : desired;
-          }
+          else await waitForTraceProgress(batch.submitted(batchStarted, target!.pendingTraceChecks?.()), started + timeout, options.signal);
+          if (count > before) batch.complete(batchStarted, count - before);
         }
         // Temporal capture is submitted to this queue after the final trace.
         if (waitForCompletion) await this._engine._awaitDevice(Promise.resolve(this._engine.device?.queue.onSubmittedWorkDone()));
@@ -1031,6 +1025,7 @@ export default class Render {
       this._lastPreviewJitter = jitter;
       this._lastSampleTiles = sampleTiles;
       this._temporalFrameSequence++;
+      if (waitForCompletion && !temporal) target.setRenderFinished?.('offline');
       this._status = 'finished'; return result;
     } catch (error) { if (this._engine._deviceGeneration === deviceGeneration) this._status = 'error'; throw error; }
     finally {

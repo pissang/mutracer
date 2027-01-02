@@ -213,7 +213,7 @@ impl Canary {
         Ok(true)
     }
 
-    fn missed(&self, gpu: &GpuDevice) -> Result<bool> {
+    pub(super) fn missed(&self, gpu: &GpuDevice) -> Result<bool> {
         #[cfg(target_os = "macos")]
         if let Some(shared) = &self.shared {
             return Ok(shared.flag());
@@ -235,16 +235,20 @@ impl Target {
         })
     }
 
+    pub(super) fn can_checkpoint(&self, gpu: &GpuDevice) -> bool {
+        gpu.queue.observed.available()
+            && self
+                .probe
+                .as_ref()
+                .is_some_and(|p| !p.canary.retried.load(Ordering::Relaxed))
+    }
+
     fn checkpoint(&self, gpu: &GpuDevice, start: u32) -> Option<wgpu::CommandBuffer> {
-        let probe = self.probe.as_ref()?;
         // A caustic flight submits several samples. Save its prefix only once.
-        if start == 0
-            || start != self.samples
-            || !gpu.queue.observed.available()
-            || probe.canary.retried.load(Ordering::Relaxed)
-        {
+        if start == 0 || start != self.samples || !self.can_checkpoint(gpu) {
             return None;
         }
+        let probe = self.probe.as_ref()?;
         let copies = probe.checkpoint.get_or_init(|| {
             self.sums()
                 .chain(self.caustics.iter().flat_map(|c| c.light_sums()))
@@ -333,12 +337,24 @@ impl Target {
     }
 
     pub(super) fn reset_accumulation(&mut self, gpu: &GpuDevice, retry: bool) -> Result<()> {
+        if retry && let Some(queue) = &mut self.continuation {
+            queue.discard_material(gpu)?;
+        }
         self.restore_sums(gpu, retry, retry)
     }
 
     pub(super) fn abandon_strips(&mut self, gpu: &GpuDevice) -> Result<()> {
         // An incomplete sample did not fail. Roll back without consuming
         // the canary's retry or crediting any of the partial raster.
+        if let Some(queue) = &mut self.continuation {
+            queue.discard_material(gpu)?;
+        }
+        self.rollback_wave(gpu)
+    }
+
+    // A verified material retry already consumed its receipt and retained
+    // useful coverage and wave history. Roll back only the accumulation.
+    pub(super) fn rollback_wave(&mut self, gpu: &GpuDevice) -> Result<()> {
         self.restore_sums(gpu, true, false)
     }
 
@@ -374,6 +390,7 @@ impl Target {
         if saved.is_none() {
             self.samples = 0;
         }
+        self.plan_material(self.samples == 0 && !retry);
         self.batch().reset_accumulation();
         Ok(())
     }

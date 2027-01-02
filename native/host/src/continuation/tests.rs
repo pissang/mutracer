@@ -69,6 +69,29 @@ fn automatic_default_overrides_and_device_limits() {
     assert_eq!(mode(Some("unknown")), 0);
     assert_eq!(mode(Some("surface")), wire::SURFACE);
     assert_eq!(mode(Some("compact")), wire::COMPACT);
+    assert_eq!(mode(Some("count")), wire::COUNT);
+    let automatic = Config::parse(None, None);
+    assert_eq!(automatic.for_target(false), automatic);
+    let material = automatic.for_target(true);
+    assert_eq!(material.mode, wire::MATERIAL);
+    assert_eq!(material.budget, automatic.budget);
+    for mib in TIERS {
+        let capped = Config::parse(None, Some(&mib.to_string())).for_target(true);
+        assert_eq!(capped.mode, wire::MATERIAL);
+        assert_eq!(capped.budget, mib);
+    }
+    assert_eq!(
+        Config::parse(None, Some(&(TIERS[0] - 1).to_string()))
+            .for_target(true)
+            .mode,
+        wire::PROBE
+    );
+    assert_eq!(Config::parse(Some("off"), None).for_target(true).mode, 0);
+    assert_eq!(
+        argument_bytes(true, wire::MATERIAL),
+        wire::DRAW_ARGS + wire::ARGS
+    );
+    assert_eq!(argument_bytes(false, wire::MATERIAL), wire::ARGS);
     let mut limits = wgpu::Limits::default();
     assert!(fits(
         &limits,
@@ -526,7 +549,7 @@ fn check_queue(gpu: &GpuDevice, target: &Target, layout: (usize, usize, usize)) 
     }
     let args: Vec<u32> = bytemuck::pod_collect_to_vec(&read(
         &q.dispatch().unwrap().args,
-        argument_bytes(target.raster.fragment),
+        argument_bytes(target.raster.fragment, q.mode),
     ));
     if target.raster.fragment {
         assert_eq!(head[1], wire::RESUME_WIDTH as u32);
@@ -580,13 +603,13 @@ fn bounded_target(
         .try_packet(
             |_| Ok(packet.borrow_mut().take().unwrap()),
             |plan, mode| {
-                Ok(Queue::new(
+                Queue::new(
                     &plan.device,
                     mode,
                     wire::HEADER + TEST_SLOTS * wire::STRIDE,
                     plan.controls.as_ref(),
                     plan.fragment,
-                ))
+                )
             },
         )
         .unwrap();
@@ -768,13 +791,13 @@ fn budget_uses_the_tightest_binding_buffer_or_dispatch_limit() {
     let mut limits = wgpu::Limits::default();
     limits.max_buffer_size = u32::MAX as u64;
     limits.max_storage_buffer_binding_size = u32::MAX as u64;
-    for m in [wire::DEFAULT_MIB, 128, 256, 512] {
+    for m in TIERS {
         let size = allocation(&limits, m).unwrap();
         let slots = (size - wire::HEADER) / wire::STRIDE;
         let per_group = wire::EDGE * wire::EDGE;
         let max = limits.max_compute_workgroups_per_dimension as usize;
         let budget = m * 1024 * 1024;
-        assert!(size + wire::ARGS <= budget);
+        assert!(size + argument_bytes(true, wire::MATERIAL) <= budget);
         assert!(slots.div_ceil(per_group) <= max);
         assert!(slots == max * per_group || size + wire::ARGS + wire::STRIDE > budget);
     }

@@ -6,11 +6,8 @@ import {Engine, Render, Camera, Mesh, OpenPBRMaterial, AmbientLight, SphereLight
 import { THREESync } from '../../src/three.js';
 import {normalizeGraph} from '../../src/renderer/materialGraph/normalize.js';
 import {evaluateGraph} from '../../src/renderer/materialGraph/evaluate.js';
-import {flattenGraphUnchecked} from '../../src/renderer/materialGraph/flatten.js';
-import {GraphOp, buildGraphProgram, graphProgramFamilies} from '../../src/renderer/materialGraph/interpreter.js';
-import {DEFAULT_GRAPH_TIER_BUDGET} from '../../src/renderer/materialGraph/planner.js';
-import {freezeMaterialGraphPolicy, setMaterialGraphPlanner, type GraphInstallEvent, type GraphTierPolicy, type GraphUpgradeEvent} from '../../src/renderer/materialGraph/state.js';
-import type {GraphCompileObservation, GraphCompilerBackend} from '../../src/renderer/materialGraph/tierPolicy.js';
+import {configureGraphCompiler, type GraphInstallEvent} from '../helpers/graphCompiler.js';
+import type {GraphCompileObservation, GraphCompilerBackend} from '../../src/renderer/shaderCompilePolicy.js';
 import {scalingGraph, type GraphClass} from './materialGraphScalingScene.js';
 import {parseMaterialXGraph} from '../../viewer/src/engine/materialxGraph.js';
 
@@ -103,19 +100,15 @@ async function gltfScene(engine: Engine, url: string, materials: OpenPBRMaterial
 
 interface RunOptions {
   structures: number; mode: Mode; graphClass?: GraphClass; bakeSize?: number; perfSamples?: number; textureBinding?: 'atlas' | 'auto'; hdr?: boolean; firstIndex?: number;
-  closeUp?: boolean; hdrBlock?: number; swap?: boolean; sceneUrl?: string; interim?: boolean; budgetMs?: number;
-  /** Render target while the tier policy decides (auto mode). Default 2048 (Render's default). */ targetSamples?: number;
-  /** Longest wait for the policy to settle. Default 60000. */ settleMs?: number;
+  closeUp?: boolean; hdrBlock?: number; swap?: boolean; sceneUrl?: string;
   /** Structural edits, one per `editIntervalMs`, after the first correct frame; each replaces one material's
    * graph with an unseen structure, alternating the simple and noise classes (new opcode families). Default 0. */ edits?: number; editIntervalMs?: number;
   /** `parameter` edits change only parameter values of the same structure; `lobe` edits switch the first
    * material to another lobe each time (coat, fuzz, thin film, transmission, subsurface, anisotropy), as
    * switching material presets does. Default structure. */ editKind?: 'structure' | 'parameter' | 'lobe';
-  /** Engine `shaderPrefetch`. Default off. */ shaderPrefetch?: 'off' | 'editing';
+  /** Engine `shaderPrefetch`. Default off. */ shaderPrefetch?: 'off' | 'idle' | 'editing';
   /** Lobe sequence of `lobe` edits. Default coat, fuzz, thinfilm, transmission, subsurface, anisotropy. */ lobeOrder?: string[];
-  /** Debug compile speed factor (slow device simulation). */ compileSpeed?: number;
   /** Debug compile-cost shape, e.g. 'd3d12' on a Mac. */ compileBackend?: GraphCompilerBackend;
-  policy?: Partial<GraphTierPolicy>;
   /** `full` adds a row of spheres whose constant materials enable every surface lobe (coat, fuzz,
    * thin film, subsurface, transmission), anisotropy directions and emission, so the base kernel
    * compiles with all of them; a comma list of lobe names (coat, fuzz, thinfilm, subsurface, transmission,
@@ -123,24 +116,14 @@ interface RunOptions {
   /** Viewer MaterialX sample ids (`cli/skills/mutracer-render/assets/studio/materials/<id>.mtlx`) used as the graph materials
    * instead of generated structures; `structures` is ignored. Constant mode keeps only their values. */ mtlx?: string[];
   /** Apply the samples' constant values (lobe weights) as well as their graphs. Default true. */ mtlxValues?: boolean;
-  /** Concurrency probe (auto mode): `contended` starts a fully specialized upgrade, then makes a
-   * structural edit that needs its own compile (new opcode families, no prefetch) `probeDelayMs`
-   * after the upgrade starts; `solo` makes the same edit with no upgrade. Records how long the
-   * edit waits. */ probe?: 'contended' | 'solo'; probeDelayMs?: number;
 }
 async function run(options: RunOptions) {
   const {structures: count, mode, graphClass = 'simple', bakeSize = 128, perfSamples = 50, textureBinding = 'auto', firstIndex = 0} = options;
-  // 'graph' forces specialized code, 'interpreter' the shared interpreter tier and
-  // 'auto' lets the planner mix them. A per-run salt keeps the fixed interpreter
-  // source cold in the shared Metal cache.
-  const installs: GraphInstallEvent[] = [], upgrades: GraphUpgradeEvent[] = [], compiles: GraphCompileObservation[] = [], compiledAt: number[] = [];
-  // The probe forces a fully specialized upgrade right after the debounce (contended) or none (solo).
-  const probePolicy: Partial<GraphTierPolicy> | undefined = options.probe && {margin: 0, prefetch: false, maxUpgradeCompileMs: options.probe === 'contended' ? Infinity : 0};
-  const budgetMs = options.probe ? 1e9 : options.budgetMs;
-  setMaterialGraphPlanner({tier: mode === 'interpreter' ? 'interpreter' : mode === 'auto' ? 'auto' : 'specialized', salt: 1 + Math.floor(Math.random() * 1e9),
-    interim: options.interim ?? true, budget: budgetMs ? {...DEFAULT_GRAPH_TIER_BUDGET, budgetMs} : undefined, compileSpeed: options.compileSpeed, compileBackend: options.compileBackend,
-    policy: {...options.policy, ...probePolicy},
-    onInstall: event => installs.push(event), onUpgrade: event => upgrades.push(event), onCompile: event => { compiles.push(event); compiledAt.push(performance.now()); }});
+  // Salt keeps the interpreter source cold in the shared Metal cache.
+  const installs: GraphInstallEvent[] = [], compiles: GraphCompileObservation[] = [];
+  configureGraphCompiler({tier: mode === 'interpreter' ? 'interpreter' : mode === 'auto' ? 'auto' : 'specialized',
+    salt: 1 + Math.floor(Math.random() * 1e9), compileBackend: options.compileBackend,
+    onInstall: event => installs.push(event), onCompile: event => compiles.push(event)});
   const graphs = mode === 'graph' || mode === 'interpreter' || mode === 'auto';
   const engine = new Engine({canvas: document.createElement('canvas'), backend: 'webgpu', textureBinding, shaderPrefetch: options.shaderPrefetch});
   engine.display.setSize(WIDTH, HEIGHT); engine.bvhBuilder = 'builtin';
@@ -215,42 +198,8 @@ async function run(options: RunOptions) {
       await render.converge({samples: 1, sampleSequenceOffset: 0, timeoutMs: 900000});
     }
     const firstCorrectFrameMs = performance.now() - start;
-    let probe: {upgradeStartMs?: number; editAtMs: number; editReadyMs?: number; editCompile?: unknown; upgradeCompile?: unknown} | undefined;
-    if (options.probe && graphs && count) {
-      render.maxSamples = 1e6; render.restart();
-      const waitFor = async (done: () => boolean, ms: number) => { for (const deadline = performance.now() + ms; !done() && performance.now() < deadline;) { render.refine(); await pause(); } };
-      // contended: the gate starts the upgrade after its debounce; solo: the gate refuses it (ceiling).
-      await waitFor(() => upgrades.some(e => e.type === (options.probe === 'contended' ? 'start' : 'hold')), 120000);
-      const started = upgrades.find(e => e.type === 'start');
-      await waitFor(() => false, options.probeDelayMs ?? 1000);
-      // A noise-class structure whose program uses the noise family, which no simple-class
-      // structure needs: the edit needs its own interpreter compile.
-      const noisy = (index: number) => { const program = buildGraphProgram(flattenGraphUnchecked(normalizeGraph(scalingGraph(index, 'noise')))).program, families = new Set<GraphOp>();
-        if (program) graphProgramFamilies(program, families); return families.has(GraphOp.Noise); };
-      let editIndex = firstIndex + 800000;
-      while (!noisy(editIndex)) editIndex++;
-      const slot = 0, compiled = compiles.length, before = (engine.getDiagnostics()?.materialGraphs as {revision: number}).revision;
-      materials[slot].graph = scalingGraph(editIndex, 'noise');
-      const editStart = performance.now();
-      engine.update();
-      let editReadyMs: number | undefined;
-      await waitFor(() => {
-        const state = engine.getDiagnostics()?.materialGraphs as {revision: number; installedRevision: number};
-        if (state.revision > before && state.installedRevision >= state.revision) editReadyMs = performance.now() - editStart;
-        return editReadyMs !== undefined;
-      }, options.settleMs ?? 300000);
-      const editCompileIndex = compiles.findIndex((c, i) => i >= compiled && !c.specializedBytes && c.interpreterBytes > 0);
-      // The (now stale) upgrade compile still finishes; its duration tells whether the two overlapped.
-      if (options.probe === 'contended') await waitFor(() => compiles.some(c => c.specializedBytes > 0), options.settleMs ?? 300000);
-      const upgradeIndex = compiles.findIndex(c => c.specializedBytes > 0);
-      probe = {upgradeStartMs: started && started.at - start, editAtMs: editStart - start, editReadyMs,
-        editCompile: editCompileIndex >= 0 ? {...compiles[editCompileIndex], finishedMs: compiledAt[editCompileIndex] - start} : undefined,
-        upgradeCompile: upgradeIndex >= 0 ? {...compiles[upgradeIndex], finishedMs: compiledAt[upgradeIndex] - start} : undefined};
-    }
     // Structural edits: each replaces one material's graph by an unseen structure.
     const edits: {atMs: number; readyMs?: number; installs: number; shaderKeyChanged: boolean; compiledKB?: number}[] = [];
-    // Settled: the last decision is final, or the gate refused under the render target.
-    const settled = (since: number) => { const last = upgrades.at(-1); return !!last && (['keep', 'rollback', 'failed', 'skip'].includes(last.type) || last.type === 'hold' && last.at >= since && last.maxSamples === render.maxSamples); };
     if (graphs && count && options.edits && options.editKind !== 'lobe') {
       let next = firstIndex + 700000;
       for (let e = 0; e < options.edits; e++) {
@@ -296,24 +245,9 @@ async function run(options: RunOptions) {
       lobeGpu = {afterEdits: await sampleGpu(20)};
       for (const end = performance.now() + 8000; performance.now() < end;) { render.refine(); await pause(); }
       lobeGpu.settled = await sampleGpu(20);
+      render.maxSamples = 64;
     }
-    // Let the tier policy decide on an upgrade for a render of `targetSamples` (auto mode).
-    const settleStart = performance.now();
-    if (mode === 'auto' && graphs && count && !options.probe) {
-      render.maxSamples = options.targetSamples ?? 2048; render.restart();
-      for (const deadline = settleStart + (options.settleMs ?? 60000); !settled(settleStart) && performance.now() < deadline;) { render.refine(); await pause(); }
-    }
-    const settleMs = performance.now() - settleStart;
-    // Where the policy stood at the end of the settle window: decided, or still compiling or
-    // verifying an upgrade at the deadline (no final upgrade conclusion for such a row).
-    const lastUpgrade = upgrades.at(-1);
-    const settleOutcome = mode !== 'auto' || !graphs || !count || options.probe ? undefined : settled(settleStart) ? 'decided'
-      : lastUpgrade?.type === 'start' ? 'compiling-at-deadline' : lastUpgrade?.type === 'installed' ? 'verifying-at-deadline' : 'undecided-at-deadline';
-    // Fixed tiers for the measurements below.
-    freezeMaterialGraphPolicy(true);
-    render.maxSamples = 64;
-    const optimizedMs = installs.length ? installs[installs.length - 1].at - start : undefined;
-    const tiers = installs.map(e => ({atMs: e.at - start, interim: e.interim, role: e.role, specialized: e.specialized, interpreted: e.interpreted, coverage: e.coverage}));
+    const installations = installs.map(e => ({atMs: e.at - start, specialized: e.specialized, interpreted: e.interpreted}));
     const diagnostics = engine.getDiagnostics();
     for (let i = 0; i < 2; i++) await render.converge({samples: 16, sampleSequenceOffset: 0, timeoutMs: 900000});
     let hdr: number[] | undefined;
@@ -345,32 +279,28 @@ async function run(options: RunOptions) {
     }
     // Swap to a disjoint structure set of the same size: measures a structure-set
     // change after the first graph variant is installed.
-    let swap: {readyMs: number; optimizedMs?: number; firstFrameMs: number; pipelineMs?: number; sourceBytes?: number; status?: string} | undefined;
+    let swap: {readyMs: number; firstFrameMs: number; pipelineMs?: number; sourceBytes?: number; status?: string} | undefined;
     if (options.swap && graphs && count && !complex) {
       const before = engine.getDiagnostics()?.materialGraphs as {revision: number} | undefined;
       const next = structures(count, graphClass, firstIndex + 500000);
       meshes.forEach((mesh, i) => { if (i < GRID * GRID) mesh.materials = [new OpenPBRMaterial({graph: scalingGraph(next[i % next.length], graphClass)})]; });
       const swapStart = performance.now();
       engine.update();
-      const installed = installs.length;
       const state = await waitGraphs(before?.revision ?? 0, 120000);
       const readyMs = performance.now() - swapStart;
-      for (const deadline = performance.now() + 120000; installs.length === installed && performance.now() < deadline;) { render.refine(); await pause(); }
-      const optimizedMs = installs.length > installed ? installs[installs.length - 1].at - swapStart : undefined;
       await render.converge({samples: 1, sampleSequenceOffset: 0, timeoutMs: 900000});
       const compiled = engine.getDiagnostics()?.shaderCompilation;
-      swap = {readyMs, optimizedMs, firstFrameMs: performance.now() - swapStart, pipelineMs: compiled?.pipelineCompilationTimeMs, sourceBytes: compiled?.sourceBytes, status: state?.status};
+      swap = {readyMs, firstFrameMs: performance.now() - swapStart, pipelineMs: compiled?.pipelineCompilationTimeMs, sourceBytes: compiled?.sourceBytes, status: state?.status};
     }
     return {
-      swap, scene: complex?.info, edits, lobeEdits, lobeGpu, settleMs, settleOutcome, probe,
-      upgrades: upgrades.map(e => ({...e, atMs: e.at - start, key: undefined})),
-      compiles: compiles.map(c => ({totalKB: c.totalBytes / 1024, specializedKB: c.specializedBytes / 1024, interpreterKB: c.interpreterBytes / 1024, ms: c.ms, overlapMs: c.overlapMs, kind: c.kind, referenceMs: c.referenceMs, ratio: c.ratio, speed: c.speed, specializedFactor: c.specializedFactor})),
+      swap, scene: complex?.info, edits, lobeEdits, lobeGpu,
+      compiles: compiles.map(c => ({totalKB: c.totalBytes / 1024, interpreterKB: c.interpreterBytes / 1024, ms: c.ms, overlapMs: c.overlapMs, kind: c.kind, referenceMs: c.referenceMs, ratio: c.ratio, speed: c.speed})),
       structures: count, mode, graphClass, firstIndex, bakeSize: mode === 'baked' ? bakeSize : undefined, width: WIDTH, height: HEIGHT, spheres: GRID * GRID,
-      prepareMs, bakeMs: mode === 'baked' ? bakeMs : undefined, firstFrameMs, graphReadyMs, firstCorrectFrameMs, optimizedMs, tiers,
+      prepareMs, bakeMs: mode === 'baked' ? bakeMs : undefined, firstFrameMs, graphReadyMs, firstCorrectFrameMs, installations,
       gpuSampleTimeMs: median(gpuSampleTimesMs) ?? null, gpuSampleTimesMs, wallSampleMs: median(complex ? wallSamplesMs.slice(1) : wallSamplesMs), wallSamplesMs,
       shaderCompilation: diagnostics?.shaderCompilation, materialGraphs: graphState ?? diagnostics?.materialGraphs,
       materialTextures: diagnostics?.materialTextures, textureAtlas: (diagnostics as {textureAtlas?: unknown} | undefined)?.textureAtlas, lastError: engine.getDiagnostics()?.lastError, adapter: diagnostics?.adapterName, userAgent: navigator.userAgent, hdr
     };
-  } finally { freezeMaterialGraphPolicy(false); render.dispose(); engine.dispose(); }
+  } finally { render.dispose(); engine.dispose(); configureGraphCompiler(); }
 }
 Object.assign(window, {runMaterialGraphScaling: run});

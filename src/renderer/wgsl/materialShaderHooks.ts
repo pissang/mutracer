@@ -1,7 +1,31 @@
+import type {GraphStateLayout} from '../materialGraph/guideState.js';
+import type {CompactVertexConfig} from '../materialGraph/compactHit.js';
+
 /** Internal shader-generation inputs shared by browser and native AOT.
  * Templates own the flag word and all material/shadow function boundaries. */
+export interface MaterialQueueOptions extends GraphStateLayout {
+  splitPair?: boolean;
+  editable?: boolean;
+  compactVertex?: CompactVertexConfig;
+  volume: boolean;
+  coatFrames: boolean;
+  maps?: {count: number; udim: boolean; independent: boolean};
+}
+
 export interface MaterialShaderHooks {
-  graph?: {declarations: string; evaluate: string; opacity: boolean; emission?: boolean; interpreter?: boolean;
+  /** RGBA stores each energy sample and its three clamped neighbors. */
+  packedEnergyLut?: boolean;
+  deferred?: string;
+  queuedQueries?: boolean;
+  graphStride?: number;
+  compactHit?: boolean;
+  queuedPair?: 'inline' | 'split';
+  /** Evaluate tickets in arrival order without the histogram and sort passes. */
+  directGraph?: boolean;
+  /** Use a single traversal site for the camera and volume continuation. */
+  sharedVolumeQuery?: boolean;
+  environment?: string;
+  graph?: {declarations: string; evaluate: string; opacity: boolean; coatNormal?: boolean; emission?: boolean; interpreter?: boolean;
     /** `getMaterialPrecomputed` body: graph results come from `mx_vertex`, the integrator's
      * single evaluation site for the surface and the NEE candidates' emission. */
     precomputed?: string;
@@ -19,7 +43,7 @@ export function materialCall(ma: string, si: string, hooks: MaterialShaderHooks 
   const separator = compact ? ',' : ', ';
   const args = [ma, `${si}.materialIndex`, `${si}.uv`, `${si}.uv1`, `${si}.instanceIndex`, `${si}.vertexColor`];
   let source = hooks.graph ? `${si}.normal = ` : '';
-  if (hooks.graph) args.push(si);
+  if (hooks.graph) args.push(hooks.graph.coatNormal ? siPointer(si) : si);
   source += `${precomputed && hooks.graph?.precomputed !== undefined ? 'getMaterialPrecomputed' : 'getMaterial'}(${args.join(separator)});`;
   if (hooks.materialXNormals) source += `\n${materialXNormalCall(si)}`;
   return source;

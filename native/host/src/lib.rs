@@ -415,7 +415,7 @@ struct GpuDevice {
     hardware_ray_query: bool,
     fragment_target: Option<fragment_hwrt::DummyTarget>,
     adapter: wgpu::Adapter,
-    pipelines: Arc<Mutex<HashMap<PipelineKey, CachedPipeline>>>,
+    pipelines: Arc<Mutex<HashMap<PipelineKey, (Instant, CachedPipeline)>>>,
     pipeline_cache: Option<wgpu::PipelineCache>,
     caustic_pipelines: pipeline_cache::CausticCache,
     compilation: Arc<compilation::Compilation>,
@@ -490,7 +490,6 @@ impl GpuDevice {
             adapter: adapter.clone(),
             fragment_target: fragment_hwrt::DummyTarget::for_adapter(
                 adapter,
-                hardware_ray_query,
                 fragment_hwrt::requested(),
             ),
             hardware_ray_query,
@@ -544,7 +543,7 @@ impl GpuDevice {
         let supported = adapter.features();
         let hardware_ray_query = supported.contains(wgpu::Features::EXPERIMENTAL_RAY_QUERY);
         let use_hwrt = mode != 0 && hardware_ray_query;
-        let fragment_target = fragment_hwrt::DummyTarget::for_adapter(adapter, use_hwrt, fragment);
+        let fragment_target = fragment_hwrt::DummyTarget::for_adapter(adapter, fragment);
         let profile_features = supported & wgpu::Features::TIMESTAMP_QUERY
             | if profiling::gpu_enabled() {
                 supported & wgpu::Features::TIMESTAMP_QUERY_INSIDE_ENCODERS
@@ -708,7 +707,6 @@ struct GpuScene {
     scene: Scene,
     buffers: HashMap<usize, wgpu::Buffer>,
     pipeline: RayPipeline,
-    /// Layouts of `pipeline`; render targets bind their frame/output groups with them.
     layouts: Vec<wgpu::BindGroupLayout>,
     /// Whether `pipeline` is the HWRT production shader.
     hwrt_shader: bool,
@@ -868,8 +866,9 @@ impl GpuScene {
         let (compiled_result, hardware_result, compile_seconds) = std::thread::scope(|scope| {
             let compile_handle = scope.spawn(|| {
                 let shader_started = Instant::now();
-                let result = compile_pipeline(&gpu, &scene, source, has_hardware, checked)
-                    .map_err(|e| e.to_string());
+                let result =
+                    compile_pipeline(&gpu, &scene, source, has_hardware, checked, !own_target, 0)
+                        .map_err(|e| e.to_string());
                 (result, shader_started.elapsed().as_secs_f64())
             });
             let upload_result: Result<Option<hardware::Resources>> = (|| {
@@ -1165,7 +1164,7 @@ impl GpuScene {
         previous: Option<Target>,
     ) -> Result<Target> {
         let mut packet = packet;
-        let compiled = self.target_pipeline(&mut packet, false, None)?;
+        let compiled = self.target_compiler().compile(&mut packet, false, None)?;
         self.target_with_list(packet, size, previous, false, compiled)
     }
     /// With `pixel_list`, threads trace the entries of a compact list that
@@ -1374,8 +1373,8 @@ impl GpuScene {
         let offset = layout::ray_uniform::SAMPLE_SEQUENCE_OFFSET;
         let caustic_sequence_offset =
             u32::from_le_bytes(packet.trace[offset..offset + 4].try_into().unwrap());
-        let raster = Raster::new(size, workgroup_size)
-            .with_fragment(pipeline.as_ref().unwrap_or(&self.pipeline).fragment());
+        let launch = pipeline.as_ref().unwrap_or(&self.pipeline);
+        let raster = Raster::new(size, workgroup_size).with_trace(launch, continuation.as_ref());
         Ok(Target {
             probe,
             continuation,
@@ -1690,7 +1689,7 @@ impl GpuScene {
                 .device
                 .create_bind_group(&wgpu::BindGroupDescriptor {
                     label: Some("MuTracer grown scene bindings"),
-                    layout: &self.pipeline.get_bind_group_layout(index as u32),
+                    layout: &self.layouts[index],
                     entries: &entries,
                 });
         }
@@ -1792,7 +1791,7 @@ impl GpuScene {
                         .device
                         .create_bind_group(&wgpu::BindGroupDescriptor {
                             label: Some("MuTracer changed geometry bindings"),
-                            layout: &self.pipeline.get_bind_group_layout(0),
+                            layout: &self.layouts[0],
                             entries: &entries,
                         });
                     Ok(Some((resources, capture, group, None)))
@@ -1855,7 +1854,7 @@ impl GpuScene {
                     ]);
                     let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
                         label: Some("MuTracer updated geometry"),
-                        layout: &self.pipeline.get_bind_group_layout(0),
+                        layout: &self.layouts[0],
                         entries: &entries,
                     });
                     (resources, capture, group, attributes)
@@ -2033,7 +2032,7 @@ impl GpuScene {
             .device
             .create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some("MuTracer scene textures"),
-                layout: &self.pipeline.get_bind_group_layout(index as u32),
+                layout: &self.layouts[index],
                 entries: &entries,
             })
     }

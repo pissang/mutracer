@@ -1,4 +1,4 @@
-import {FRAME_INPUT_BINDING, framePixelStruct, GROUP, VIEWPORT} from './layout.js';
+import {FRAME_INPUT_BINDING, framePixelStruct, GROUP} from './layout.js';
 import type {RayTraceInputHooks} from '../../src/renderer/wgsl/rayTrace.compute.js';
 import type {WGPUShaderFeatures} from '../../src/renderer/wgpuShaderSource.js';
 
@@ -18,23 +18,6 @@ struct Correspondence {
     enabled: vec4u,
 }
 `;
-
-// Built-in viewport reconstruction gets motion and material from its AOV
-// pass. Only a single jittered sample needs the pre-composition RGBA value.
-// Multi-sample and main-target color use the subsequent accumulation resolve.
-export function nativeViewportHooks(): RayTraceInputHooks {
-  return {
-    declarations: /* wgsl */ `
-@group(${GROUP.OUTPUT}) @binding(${FRAME_INPUT_BINDING.PIXELS}) var mtNoisyColor: texture_storage_2d<rgba32float, write>;
-`,
-    begin: '', primarySurface: '', unclampedColor: '', sampleJitterWhen: 'true',
-    end: /* wgsl */ `
-  if ((rtUniform.sceneFeatureFlags & ${VIEWPORT.SINGLE_SAMPLE_BIT}u) != 0u) {
-    textureStore(mtNoisyColor, vec2i(i32(coord.x), i32(outputSize.y) - 1 - i32(coord.y)), liAndAlpha);
-  }
-`,
-  };
-}
 
 // Internal diagnostic record. It contains resolved first-surface data rather
 // than reusing OIDN's possibly downstream guides. BaseColor and directional

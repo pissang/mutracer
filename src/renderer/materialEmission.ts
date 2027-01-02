@@ -20,3 +20,10 @@ export function materialEmission(material: MaterialState): ColorRGB {
   emission[2] = emission[2] * (1 + coatWeight * (Math.sqrt(Math.max(material.coatColor[2], 0)) - 1));
   return emission;
 }
+
+/** A lit graph can emit even if both fallback parameters are black. The same
+ * uncoated RGB must drive the light distribution and the hit MIS density. */
+export function graphEmissionProposal(material: MaterialState) {
+  const rgb = material.emissionColor.map(c => Math.max(c * material.emissionLuminance, 0));
+  return rgb[0] * .2126 + rgb[1] * .7152 + rgb[2] * .0722 > 1e-8 ? rgb : [1, 1, 1];
+}

@@ -1,6 +1,6 @@
 ---
 name: mutracer-render
-description: Use when asked to render something with MuTracer or mutracer-node, even if the user names only a subject. Create or revise local stills, turntables and animations from a description, GLB/glTF, Three.js scene, Sketch or exported Blender shot. Supports local, Google Colab and RunPod rendering.
+description: Use when asked to render something with MuTracer or mutracer-node, even if the user names only a subject. Create or revise stills, turntables and animations from a description, Blender project (.blend), GLB/glTF, Three.js scene, Sketch or shot module. Supports local, Google Colab and RunPod rendering.
 ---
 
 # MuTracer Render
@@ -36,6 +36,13 @@ in the console if cleanup is uncertain. Allow for the automatic stop after
 when the user requests an existing Pod. It retains scene files and stays billable.
 
 ## Choose the input
+
+For an **existing Blender project** (`.blend`), follow the
+[Blender guide](references/blender.md) or run `npx @meimu/mutracer-node guide blender`.
+Check `report.json` for unsupported inputs and compare the first frame with
+Cycles. For [revisions](references/blender.md#reuse-work-between-edits),
+keep the export directory and add `--cache-dir .renders` when rendering the
+[editable shot](assets/blender/scene.mjs).
 
 For a **GLB or glTF product**, choose a still or a camera orbit. Both include
 automatic framing, studio lights and a floor. Keep external textures and

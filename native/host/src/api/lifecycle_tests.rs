@@ -308,3 +308,61 @@ fn cold_target_does_not_block_scene_publication_or_preview() {
     assert_eq!(finish(&target), RenderStatus::Finished);
     assert!(!engine.display().present(&target).unwrap().unwrap().fallback);
 }
+
+#[test]
+#[ignore = "requires a real GPU; run npm run native:ci:gpu"]
+fn direct_viewport_and_ordinary_sampling_cache_separate_variants() {
+    let _lock = crate::abi_test_lock();
+    let (engine, initial) = fixture();
+    engine.display().set_size(32, 24).unwrap();
+    engine.set_scene(&super::tests::lit_scene()).unwrap();
+    engine.update().unwrap();
+    initial.converge(ConvergeOptions::new(1)).unwrap();
+
+    let warm = engine.diagnostics().compilations_started;
+    let mut temporal = Oidn3TemporalOptions::default()
+        .begin_with_warmup(&initial, 0)
+        .unwrap();
+    temporal.render_frame(ConvergeOptions::new(1)).unwrap();
+    assert_eq!(engine.diagnostics().compilations_started, warm + 1);
+    temporal.render_frame(ConvergeOptions::new(1)).unwrap();
+    drop(temporal);
+    initial.converge(ConvergeOptions::new(1)).unwrap();
+    assert_eq!(engine.diagnostics().compilations_started, warm + 1);
+
+    // Random needs a different beauty shader from the shared Sobol scene.
+    let settings = RenderSettings {
+        sampling_pattern: SamplingPattern::Random,
+        ..initial.settings().unwrap()
+    };
+    let render = Render::new(&engine, settings.clone()).unwrap();
+    let mut sequence = Oidn3TemporalOptions::default()
+        .begin_with_warmup(&render, 0)
+        .unwrap();
+    let input = || {
+        let mut options = ConvergeOptions::new(2);
+        options.sample_sequence_offset = 0;
+        options
+    };
+    let before = engine.diagnostics().compilations_started;
+    sequence.render_frame(input()).unwrap();
+    assert_eq!(engine.diagnostics().compilations_started, before + 1);
+    assert!(
+        render
+            .read_pixels(PixelKind::Denoised)
+            .unwrap()
+            .data
+            .iter()
+            .all(|v| v.is_finite())
+    );
+
+    // Same camera and sample range must still select a dispatchable target.
+    render.converge(input()).unwrap();
+    assert_eq!(engine.diagnostics().compilations_started, before + 2);
+    let reference = Render::new(&engine, settings).unwrap();
+    reference.converge(input()).unwrap();
+    assert!(
+        render.read_pixels(PixelKind::Hdr).unwrap().data
+            == reference.read_pixels(PixelKind::Hdr).unwrap().data
+    );
+}

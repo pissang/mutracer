@@ -91,7 +91,7 @@ function captureLight(light: NativeLight): NativeLightSnapshot {
     numbers.push(5, light.radius, light.length, light.normalize ? 1 : 0, light.treatAsLine ? 1 : 0);
     return new NativeLightSnapshot(light, numbers, undefined, undefined);
   }
-  numbers.push(2);
+  numbers.push(2, light.angularDiameter);
   return new NativeLightSnapshot(light, numbers, undefined, undefined);
 }
 function captureBackground(background: NativeBackground | undefined): NativeBackgroundSnapshot {

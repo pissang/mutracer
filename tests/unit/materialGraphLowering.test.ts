@@ -2,8 +2,10 @@ import {describe,it,expect} from 'vitest';
 import MaterialGraph from '../../src/scene/MaterialGraph.js';
 import OpenPBRMaterial from '../../src/scene/OpenPBRMaterial.js';
 import Texture from '../../src/scene/Texture.js';
-import {SlotTextures,materialSlotPlan,slotTextureSource,slotTextureSources} from '../../src/renderer/materialGraph/slotTextures.js';
+import {slotTextureSources} from '../../src/renderer/materialGraph/slotSources.js';
+import {SlotTextures,materialSlotPlan} from '../../src/renderer/materialGraph/slotTextures.js';
 import {MaterialGraphState} from '../../src/renderer/materialGraph/state.js';
+import {loadMaterialGraphRuntime} from '../../src/renderer/materialGraph/lazy';
 import {MaterialChangeTracker} from '../../src/renderer/materialChanges.js';
 import {planIndependentTextures} from '../../src/renderer/WGPUBindlessTextures.js';
 import {materialLayoutFields} from '../../src/renderer/materialLayoutSchema.js';
@@ -37,6 +39,39 @@ describe('library graph slot lowering',()=>{
         expect(second.roughnessMap).toBe(first.roughnessMap);expect(second.specularRoughness).toBe(.7);
         expect(lowering.lower(new OpenPBRMaterial({graph}))!.roughnessMap).toBe(first.roughnessMap);
         texture.markUpdated();expect(lowering.lower(material)!.roughnessMap!.image).not.toBe(first.roughnessMap!.image);
+    });
+    it('preserves image nodes for compiled surface programs when the renderer supports them',()=>{
+        const {material,texture}=fixture(),state=new MaterialGraphState();
+        state.interpreterAvailable=true;
+        state.request([material]);
+        expect(state.requested.structures).toHaveLength(1);
+        expect(state.renderMaterials([material])[0]).toBe(material);
+        expect(state.textures()).toContain(texture);
+    });
+    it('excludes a compatible smooth mirror image from the compiled topology count',()=>{
+        const {material,graph}=fixture(),state=new MaterialGraphState();
+        state.interpreterAvailable=true;
+        material.baseMetalness=1;
+        graph.setInput('gain','in2',{type:'float',value:.05});
+        state.request([material]);
+        expect(state.diagnosticsState).toMatchObject({status:'idle',topologyCount:0});
+        expect(state.renderMaterials([material])[0].roughnessMap).toBeDefined();
+        graph.setInput('gain','in2',{type:'float',value:.5});
+        state.request([material]);
+        expect(state.diagnosticsState).toMatchObject({status:'compiling',topologyCount:1});
+    });
+    it('rebuilds the texture table in both directions when a graph becomes a smooth caster', async () => {
+        await loadMaterialGraphRuntime();
+        const {material,graph}=fixture(), tracker=new MaterialChangeTracker();
+        material.baseMetalness=1;
+        tracker.capture([material]);
+        for(const weight of [.05,.5]) {
+            graph.setInput('gain','in2',{type:'float',value:weight});
+            expect(tracker.classify([material]).level).toBe('textures');
+            tracker.capture([material]);
+        }
+        graph.setInput('gain','in2',{type:'float',value:.4});
+        expect(tracker.classify([material]).level).toBe('params');
     });
     it('updates lowerable gain edits without scheduling graph compilation or texture rebuilds',()=>{
         const {material,graph}=fixture(),state=new MaterialGraphState(),tracker=new MaterialChangeTracker();
@@ -91,6 +126,15 @@ describe('library graph slot lowering',()=>{
         state.install(state.requested,state.revision);
         const packed=state.pack(base,textures);expect(packed[roughness]).toBe(Math.fround(.1));expect(packed[index]).toBe(textures.indexOf(original));
     });
+    it('stops rebuilding ordinary material rows when slot overrides are removed',()=>{
+        const {material}=fixture(),state=new MaterialGraphState();
+        state.request([material]);
+        expect(state.active.slots?.size).toBe(1);
+        material.graph=undefined;
+        state.request([material]);
+        const base=new MaterialData([material],[],()=>1).getBufferArray();
+        expect(state.pack(base,[])).toBe(base);
+    });
     it('retains reachable slot capabilities across zero-gain edits without changing packed values',()=>{
         const {material,graph}=fixture(),state=new MaterialGraphState();graph.setTerminal({coatWeight:{node:'gain'}}).setInput('gain','in2',{type:'float',value:0});
         state.request([material]);expect(state.slotCapabilities()[0].coatWeight).toBe(1);expect(state.renderMaterials([material])[0].coatWeight).toBe(0);
@@ -112,7 +156,7 @@ describe('library graph slot lowering',()=>{
     });
     it('does not retain direct slots when an emission context forces constant fallback',()=>{
         const {material,graph}=fixture(),state=new MaterialGraphState();state.request([material]);
-        material.emissionLuminance=1;graph.setNode({id:'frame',category:'normal',type:'vector3'}).setNode({id:'scalar',category:'extract',type:'float',inputs:{in:{type:'vector3',connection:{node:'frame'}}}}).setTerminal({emissionLuminance:{node:'scalar'}});state.request([material]);
+        material.emissionLuminance=1;graph.setNode({id:'frame',category:'tangent',type:'vector3'}).setNode({id:'scalar',category:'extract',type:'float',inputs:{in:{type:'vector3',connection:{node:'frame'}}}}).setTerminal({emissionLuminance:{node:'scalar'}});state.request([material]);
         expect(state.status).toBe('failed');expect(state.renderMaterials([material])[0]).toBe(material);
     });
     it('lowers zero-bias image blends with uniform weights',()=>{
@@ -127,7 +171,7 @@ describe('library graph slot lowering',()=>{
         const lower=new SlotTextures().lower(material)!.roughnessMap!;
         expect(lower.image).toBe(texture.image);
         const source=slotTextureSources([texture,lower]);
-        expect(planTextureAtlas([texture,lower],[1,1],{textureSource:t=>source(t as Texture)}).stats.sourcePixels).toBe(1);
+        expect(planTextureAtlas([texture,lower],[1,1],{textureSource:source}).stats.sourcePixels).toBe(1);
         expect(planIndependentTextures([texture,lower],4,16).estimatedBytes).toBe(4);
         expect(planTextureAtlas([texture,lower],[1,1]).stats.sourcePixels).toBe(2);
     });
@@ -135,7 +179,7 @@ describe('library graph slot lowering',()=>{
         const {material,graph}=fixture(),lowering=new SlotTextures(),a=lowering.lower(material)!.roughnessMap!;
         graph.setNode({id:'uv',category:'texcoord',type:'vector2',inputs:{index:{type:'integer',value:1}}});graph.setInput('image','texcoord',{type:'vector2',connection:{node:'uv'}});
         const b=lowering.lower(material)!.roughnessMap!;expect(b).not.toBe(a);expect(b.image).toBe(a.image);
-        const ordinary=planTextureAtlas([a,b],[1,1]);const alias=planTextureAtlas([a,b],[1,1],{textureSource:t=>slotTextureSource(t as Texture)});
+        const ordinary=planTextureAtlas([a,b],[1,1]);const alias=planTextureAtlas([a,b],[1,1],{textureSource:slotTextureSources([a,b])});
         expect(ordinary.stats.sourcePixels).toBe(2);expect(alias.stats.sourcePixels).toBe(1);expect(alias.mapInfo.slice(0,4)).toEqual(alias.mapInfo.slice(4));expect(alias.mapUvChannel).toEqual([0,1]);
         expect(alias.pages.flatMap(p=>p.placements)).toHaveLength(1);
     });

@@ -2,29 +2,49 @@ import {localMaterialIndex} from './materialIndices.js';
 import type Geometry from '../scene/Geometry.js';
 import {hasGeneratedVertexTangents} from '../util/geometry.js';
 
-// Word offsets, not vec4 slots. Positions and both UV sets remain f32.
-// An absent secondary UV aliases the primary UV without duplicating its storage.
-export function compactVertexLayout(geometries: readonly Geometry[], normalFloat = false) {
-  const has = (name: 'uv' | 'uv1' | 'color' | 'tangent' | 'materialIndex') => geometries.some(g => !!g[name]);
-  let colorFloat = false;
+// The optional packed tangent is the last per-vertex word. Predict the
+// layout after tangent generation without generating or uploading geometry.
+function vertexStride(tangentOffset: number, tangent: boolean) {
+  return tangentOffset + Number(tangent);
+}
+
+export function generatedTangentLayout(layout: Record<string, boolean | number>): Record<string, boolean | number> {
+  if (!layout.HAS_VERTEX_UV || layout.HAS_VERTEX_TANGENT) return {};
+  const sourceStride = Number(layout.ATTR_STRIDE);
+  const vertices = Number(layout.MATERIALINDEX_OFF) / sourceStride;
+  const stride = vertexStride(Number(layout.TANGENT_OFF), true);
+  if (!(sourceStride > 0) || !Number.isInteger(vertices) || !Number.isInteger(stride)) return {};
+  return {HAS_VERTEX_TANGENT: true, ATTR_STRIDE: stride, MATERIALINDEX_OFF: vertices * stride};
+}
+
+function needsFloatColors(geometries: readonly Geometry[]) {
   for (const g of geometries) if (g.color) {
-    for (const value of g.color.array) if (!(value >= 0 && value <= 1)) {colorFloat = true; break;}
+    for (const value of g.color.array) if (!(value >= 0 && value <= 1)) return true;
   }
+  return false;
+}
+
+// Word offsets, not vec4 slots. An alternate displacement layout reuses the
+// color format so prefetch never scans the vertex colors a second time.
+export function compactVertexLayout(geometries: readonly Geometry[], normalFloat = false, colorFloat = needsFloatColors(geometries)) {
+  const has = (name: 'uv' | 'uv1' | 'color' | 'tangent' | 'materialIndex') => geometries.some(g => !!g[name]);
+  const uv1 = has('uv1'), uv = uv1 || has('uv'), color = has('color'), tangent = has('tangent');
   let stride = normalFloat ? 6 : 4;
   const offsets = [0, 3, stride, stride, stride, stride, -1];
-  if (has('uv') || has('uv1')) stride += 2;
-  offsets[3] = has('uv1') ? stride : offsets[2];
-  if (has('uv1')) stride += 2;
+  if (uv) stride += 2;
+  offsets[3] = uv1 ? stride : offsets[2];
+  if (uv1) stride += 2;
   offsets[4] = stride;
-  if (has('color')) stride += colorFloat ? 3 : 1;
+  if (color) stride += colorFloat ? 3 : 1;
   offsets[5] = stride;
-  if (has('tangent')) stride++;
+  stride = vertexStride(offsets[5], tangent);
+  const vertexWords = geometries.reduce((sum, g) => sum + g.vertexCount, 0) * stride;
   const names = ['POSITION', 'NORMAL', 'UV', 'UV1', 'COLOR', 'TANGENT'];
-  const constants: Record<string, boolean | number> = {ATTR_STRIDE: stride, USE_UV: has('uv') || has('uv1'),
-    USE_VERTEX_COLOR: has('color'), COLOR_FLOAT: colorFloat, NORMAL_FLOAT: normalFloat, HAS_VERTEX_UV: has('uv') || has('uv1'),
-    HAS_VERTEX_TANGENT: has('tangent'), HAS_TRIANGLE_MATERIAL: has('materialIndex'), MATERIALINDEX_OFF: 0};
+  const constants: Record<string, boolean | number> = {ATTR_STRIDE: stride, USE_UV: uv,
+    USE_VERTEX_COLOR: color, COLOR_FLOAT: colorFloat, NORMAL_FLOAT: normalFloat, HAS_VERTEX_UV: uv,
+    HAS_VERTEX_TANGENT: tangent, HAS_TRIANGLE_MATERIAL: has('materialIndex'), MATERIALINDEX_OFF: vertexWords};
   names.forEach((name, i) => {constants[name + '_OFF'] = offsets[i];});
-  return {stride, offsets, constants};
+  return {stride, offsets, constants, vertexWords};
 }
 
 function oct(x: number, y: number, z: number, maximum: number, bits: number) {

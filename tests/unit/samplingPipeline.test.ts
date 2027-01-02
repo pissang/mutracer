@@ -1,4 +1,4 @@
-import { SQRT_ROULETTE_BIT, VOLUME_SAMPLES_SHIFT, WGPU_SCENE_FEATURE_BITS } from '../../src/renderer/WGPUSceneFeatures';
+import { ADJACENT_ROWS_BIT, samplingFlags, SQRT_ROULETTE_BIT, VOLUME_SAMPLES_SHIFT, WGPU_SCENE_FEATURE_BITS } from '../../src/renderer/WGPUSceneFeatures';
 import { PREVIEW_JITTER_BIT } from '../../src/renderer/previewJitter';
 import { expect, it } from 'vitest';
 import WGPURayTracePass, { makeRayTraceUniform } from '../../src/renderer/WGPURayTracePass';
@@ -46,3 +46,12 @@ it.each(['stratified', 'zsobol-camera', 'zsobol-first', 'invalid'])(
     }
   }
 );
+
+it('keeps adjacent queue rows local to a single dispatch', () => {
+  const scene = Object.values(WGPU_SCENE_FEATURE_BITS).reduce((a, b) => a | b, 0);
+  const regular = samplingFlags(scene, true, 4);
+  expect(regular & ADJACENT_ROWS_BIT).toBe(0);
+  const adjacent = samplingFlags(regular, true, 4, true);
+  expect(adjacent).toBe(regular | ADJACENT_ROWS_BIT);
+  expect(samplingFlags(adjacent, true, 4)).toBe(regular);
+});

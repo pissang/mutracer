@@ -6,24 +6,25 @@ use crate::{CachedPipeline, GpuDevice, layout::viewport as layout};
 use wgpu::util::DeviceExt;
 
 pub(super) struct Capture {
-    aov: crate::aov::Pipelines,
+    aov: std::sync::Arc<crate::aov::Pipelines>,
     resolve: wgpu::ComputePipeline,
+    records: bool,
 }
 
 impl Capture {
-    pub(super) fn new(gpu: &GpuDevice, trace: &CachedPipeline) -> crate::Result<Self> {
-        let aov = crate::aov::create_pipelines(
-            gpu,
-            &trace.layouts,
-            &trace._shader,
-            false,
-            trace.pipeline.fragment(),
-            &[
-                ("DEPTH_QUERY_MODE", 1.),
-                ("AOV_PRIMARY", 1.),
-                ("AOV_TILE_OFFSET", 1.),
-            ],
-        )?;
+    pub(super) fn new(
+        scene: &ProducerScene,
+        trace: &CachedPipeline,
+        records: bool,
+    ) -> crate::Result<Self> {
+        let gpu = &scene.gpu;
+        let source = scene
+            .continuation
+            .as_ref()
+            .map(|q| q.guide_source())
+            .transpose()?
+            .flatten();
+        let aov = crate::aov::viewport_guides(gpu, trace, source, scene.checked && !records)?;
         let scope = gpu.device.push_error_scope(wgpu::ErrorFilter::Validation);
         let shader = gpu
             .device
@@ -49,7 +50,11 @@ impl Capture {
         if let Some(error) = pollster::block_on(scope.pop()) {
             return Err(error.to_string().into());
         }
-        Ok(Self { aov, resolve })
+        Ok(Self {
+            aov,
+            resolve,
+            records,
+        })
     }
 
     pub(super) fn output_size(plane: u64) -> u64 {
@@ -192,7 +197,13 @@ impl Capture {
             correction[0].to_bits(),
             correction[1].to_bits(),
             u32::from(previous.is_some()),
-            u32::from(beauty.is_some() || metadata.sample_count > 1),
+            if beauty.is_some() || metadata.sample_count > 1 {
+                1
+            } else if self.records {
+                2
+            } else {
+                0
+            },
             0,
             0,
             flat_background[0].to_bits(),

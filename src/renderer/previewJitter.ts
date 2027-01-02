@@ -43,10 +43,15 @@ export const previewJitterWGSL = /* wgsl */ `
 fn hasPreviewJitter() -> bool {
   return (rtUniform.sceneFeatureFlags & ${PREVIEW_JITTER_BIT}u) != 0u;
 }
-fn previewSampleOffset(sample: u32, size: vec2f) -> vec2f {
+fn previewPixelOffset(sample: u32, size: vec2f) -> vec2f {
   // The first beauty sample uses the same raster position as the center AOV.
   // Subsequent samples cover the pixel, with the same phase in beauty and AOVs.
+  let phase = rtUniform.jitter * size;
+  if (sample == 0u) { return phase; }
+  return fract(sample2D(CAMERA_PIXEL) + phase) - .5;
+}
+fn previewSampleOffset(sample: u32, size: vec2f) -> vec2f {
   if (sample == 0u) { return rtUniform.jitter; }
-  return (fract(sample2D(CAMERA_PIXEL) + rtUniform.jitter * size) - .5) / size;
+  return previewPixelOffset(sample, size) / size;
 }
 `;

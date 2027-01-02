@@ -14,6 +14,29 @@ class Source extends Sync {
 afterEach(() => {vi.useRealTimers(); vi.restoreAllMocks(); vi.unstubAllGlobals();});
 
 describe('RenderLoop selection and presentation', () => {
+  it('only releases a completed final image for prefetch, never an interaction preview', () => {
+    const {engine, targets} = renderFixture();
+    const loop = new RenderLoop(engine, {preview: {maxSamples: 1}, final: {maxSamples: 2}});
+    loop.select = () => 'preview';
+    loop.tick();
+    expect(targets[0].setRenderFinished).not.toHaveBeenCalledWith(true);
+    loop.select = () => 'final';
+    loop.tick();
+    expect(targets[1].setRenderFinished).not.toHaveBeenCalledWith(true);
+    loop.tick();
+    expect(targets[1].setRenderFinished).toHaveBeenCalledWith(true);
+    loop.dispose(); engine.dispose();
+  });
+
+  it('only signals offline completion after the final sample, never between batches', async () => {
+    const {engine, targets} = renderFixture();
+    const render = new Render(engine, {maxSamples: 16});
+    await render.converge({samples: 3, samplesPerBatch: 1});
+    expect(targets[0].setRenderFinished).toHaveBeenCalledTimes(1);
+    expect(targets[0].setRenderFinished).toHaveBeenCalledWith('offline');
+    render.dispose(); engine.dispose();
+  });
+
   it('accumulates behind a held canvas image and presents a finished final after release', () => {
     const {engine, operations} = renderFixture();
     const loop = new RenderLoop(engine, {final: {maxSamples: 3}, preview: false});
@@ -313,6 +336,75 @@ describe('RenderLoop events and inference', () => {
 });
 
 describe('RenderLoop sampling between display frames', () => {
+  function receiptFixture() {
+    vi.stubGlobal('requestAnimationFrame', vi.fn(() => 1));
+    vi.stubGlobal('cancelAnimationFrame', vi.fn());
+    const {engine, targets, operations} = renderFixture({backend: 'webgpu'});
+    const sync = new Source(engine);
+    const loop = new RenderLoop(engine, {preview: false, sync, final: {batchSamples: false}});
+    loop.tick();
+    const target = targets[0], draw = target.trace.bind(target);
+    let batch: Promise<void> | undefined, release!: () => void;
+    let ready = false;
+    const submit = vi.fn(() => {
+      ready = false;
+      batch = new Promise<void>(resolve => { release = () => { ready = true; resolve(); }; });
+    });
+    target.pendingTraceBatch = () => batch;
+    target.trace = vi.fn((camera, limit) => {
+      if (!batch) submit();
+      if (!ready) return true;
+      batch = undefined;
+      return draw(camera, limit);
+    });
+    loop.tick();
+    return {loop, sync, submit, target, operations, async complete() {release(); await settle();},
+      dispose() {loop.dispose(); engine.dispose();}};
+  }
+  it('publishes a checked batch before the next tick without presenting or scheduling another sample', async () => {
+    const f = receiptFixture();
+    const presents = () => f.operations.filter(o => o.kind === 'present').length;
+    const count = presents();
+    expect(f.loop.status).toBe('converging');
+    expect(f.loop.samples).toBe(1);
+    await f.complete();
+    expect(f.loop.samples).toBe(2);
+    expect(f.submit).toHaveBeenCalledTimes(1);
+    expect(f.sync.update).toHaveBeenCalledTimes(2);
+    expect(presents()).toBe(count);
+    f.dispose();
+  });
+  it('recovers one submission when a tick waited for the previous batch', async () => {
+    const f = receiptFixture();
+    f.loop.tick();
+    await f.complete();
+    expect(f.loop.samples).toBe(2);
+    expect(f.submit).toHaveBeenCalledTimes(2);
+    await f.complete();
+    expect(f.loop.samples).toBe(3);
+    expect(f.submit).toHaveBeenCalledTimes(2);
+    f.dispose();
+  });
+  it.each(['stop', 'restart', 'replace'] as const)('ignores stale receipt completion after %s', async action => {
+    const f = receiptFixture();
+    if (action === 'stop') f.loop.stop();
+    if (action === 'restart') f.loop.final.restart();
+    if (action === 'replace') f.target.pendingTraceBatch = () => Promise.resolve();
+    await f.complete();
+    expect(f.target.trace).toHaveBeenCalledTimes(1);
+    expect(f.loop.samples).toBe(action === 'restart' ? 0 : 1);
+    f.dispose();
+  });
+  it('honors cancellation from a sample callback before spending a recovered submission', async () => {
+    const f = receiptFixture();
+    f.loop.tick();
+    f.loop.on('sample', () => f.loop.stop());
+    await f.complete();
+    expect(f.loop.samples).toBe(2);
+    expect(f.submit).toHaveBeenCalledTimes(1);
+    f.dispose();
+  });
+
   function refillFixture() {
     let id = 0; const frames = new Map<number, FrameRequestCallback>();
     vi.stubGlobal('requestAnimationFrame', (callback: FrameRequestCallback) => {frames.set(++id, callback); return id;});

@@ -1,4 +1,5 @@
 // Open on a real WebGPU device. OIDN is WebGPU-only; no network weights needed.
+import displayOrder from '../fixtures/display-order.json';
 import {WGPUFullQuadPass} from '../../src/renderer/WGPUFullQuadPass.js';
 import {composeDefine, composeMain, compositeDenoiseOutputMain} from '../../src/renderer/wgsl/compose.frag.wgsl.js';
 
@@ -20,7 +21,7 @@ export async function capture() {
   };
   const pass = new WGPUFullQuadPass('Composed denoising guide regression', device, {
     textureWillBeRead: true, fsDefine: composeDefine, fsMain: composeMain + compositeDenoiseOutputMain,
-    inputs: ['colorTex', 'foregroundTex', 'catcherBackgroundTex', 'flatBackgroundMaskTex', 'shadowCatcherTex', 'bloomTex'],
+    inputs: ['colorTex', 'foregroundTex', 'catcherBackgroundTex', 'guideBackgroundTex', 'flatBackgroundMaskTex', 'shadowCatcherTex', 'bloomTex'],
     outputs: ['color', 'denoiseColor', 'denoiseAlbedo'],
     uniforms: [
       {label: 'exposure', type: 'f32', data: 1},
@@ -38,10 +39,11 @@ export async function capture() {
   pass.setSize(size, size);
   pass.setOutputParams({color: {format: 'rgba8unorm'}, denoiseColor: {format: 'rgba32float'}, denoiseAlbedo: {format: 'rgba8unorm'}});
   const surface = [.8, .55, .45];
-  const background = [.2, .4, .6];
+  const {background, filtered} = displayOrder.hdrOidn.progressiveCatcher;
   const cases = [
     {name: 'foreground', coverage: 0, shadow: 0},
     {name: 'receiver', coverage: 1, shadow: 0},
+    {name: 'previous progressive denoise', coverage: 1, shadow: 0, displayed: filtered},
     {name: 'shadow', coverage: 1, shadow: .8},
     {name: 'mixed coverage', coverage: .5, shadow: .8},
     {name: 'bloom', coverage: 1, shadow: .8, bloom: 2},
@@ -68,7 +70,8 @@ export async function capture() {
       pass.createPass(encoder, {
         colorTex: texture([.3, .3, .3, 1]),
         foregroundTex: texture([.3, .3, .3, 1 - coverage]),
-        catcherBackgroundTex: texture([...background.map(v => v * coverage * alpha), coverage * alpha]),
+        catcherBackgroundTex: texture([...(entry.displayed ?? background).map(v => v * coverage * alpha), coverage * alpha]),
+        guideBackgroundTex: texture([...background.map(v => v * coverage * alpha), coverage * alpha]),
         flatBackgroundMaskTex: texture([...albedo, .75]),
         shadowCatcherTex: texture([coverage, 0, 0, shadow * coverage]),
         bloomTex: texture([.1, .1, .1, 0])

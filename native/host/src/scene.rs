@@ -357,7 +357,7 @@ pub(super) fn validate_changed(bytes: &[u8], unchanged: &[u8]) -> Result<()> {
         crate::scene_api::volumes::validate_table(&bytes[volumes * 4..(volumes + count) * 4])
             .map_err(|e| e.to_string())?;
     }
-    w.reserved(h::RESERVED_END, h::WORDS - h::RESERVED_END)?;
+    material_graph::validate_environment(&w)?;
     if w.u(h::GROUNDED_BACKGROUND) != 0 {
         let at = w.u(h::GROUNDED_BACKGROUND);
         w.span(at, 6)?;

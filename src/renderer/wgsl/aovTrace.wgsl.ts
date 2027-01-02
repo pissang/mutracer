@@ -1,3 +1,4 @@
+import {queryCoordinates, queryIntersection} from './queuedQuery.wgsl.js';
 import type {VolumeMode} from './chunks/volume.wgsl.js';
 import {CLEAR_TRANSMISSION_HIT} from '../denoisingGuidePolicy.js';
 import {aovReflectionWgsl, reflectionGeometryWgsl} from './aovReflection.wgsl.js';
@@ -10,11 +11,12 @@ export function createAovTraceWgsl(materialHooks: MaterialShaderHooks = {}, refl
     display?: {access: string; color: string; volumeMode?: VolumeMode; nativeHardwareIndices?: boolean}, aovTileOffset = false) {
   const instanceOffset = (surface: string) => `52u + u32(${surface}.instanceIndex) * 24u`;
   const viewportPaired = viewportGuides === 'paired';
-  const tileOffset = Boolean(viewportGuides) || aovTileOffset;
+  const queued = !!materialHooks.queuedQueries;
+  const tileOffset = queued || Boolean(viewportGuides) || aovTileOffset;
   const pixel = display ? 'pixel' : 'aovAccum[index]';
   const coord = tileOffset ? 'coord' : 'id.xy';
   const coordIndex = tileOffset ? 'coord.x + coord.y * size.x' : 'id.x + id.y * size.x';
-  const coordDecl = tileOffset
+  const coordDecl = queued ? '\n  aovParameters = aovTile.params;' + queryCoordinates('aovParameters.x', ' + aovTile.offset') : tileOffset
     ? '\n  let coord = vec2u(id.x, id.y + select(0u, u32(rtUniform.scaleOffset.w), AOV_TILE_OFFSET));'
     : '';
   return /* wgsl */ `
@@ -31,7 +33,9 @@ struct AovCenter { identity: vec4u, motion: vec4f, }
 @group(3) @binding(6) var<storage, read_write> aovCenter: array<AovCenter>;
 @group(3) @binding(7) var<storage, read> aovScene: array<u32>;
 @group(3) @binding(9) var<storage, read> aovPrevious: array<AovCenter>;
-@group(3) @binding(8) var<uniform> aovParameters: vec4u;${viewportGuides ? '\n' + aovViewportGuides : ''}
+${queued ? `struct AovTile { params: vec4u, offset: vec2u, }
+@group(3) @binding(8) var<uniform> aovTile: AovTile;
+var<private> aovParameters: vec4u;` : '@group(3) @binding(8) var<uniform> aovParameters: vec4u;'}${viewportGuides ? '\n' + aovViewportGuides : ''}
 
 ${display?.access ?? ''}fn aovMatrix(offset: u32) -> mat4x4f {
   return mat4x4f(bitcast<vec4f>(vec4u(aovScene[offset], aovScene[offset+1u], aovScene[offset+2u], aovScene[offset+3u])),
@@ -74,9 +78,7 @@ fn aovPlaneDepthAtPreviousCenter(world: vec3f, normal: vec3f, transform: mat4x4f
 fn aovSurface(rayInput: Ray, si: ptr<function, SurfaceInteraction>, material: ptr<function, OpenPbrResolvedMaterial>) -> bool {
   var ray = rayInput;
   (*si).triangleIndex = -1;
-  for (var layer = 0; layer < 32; layer++) {
-    intersectScene(ray, si, 0, false, false, layer == 0);
-    if (!(*si).hit) { return false; }
+  ${queryIntersection(queued, false)}
     ${materialCall('material', '(*si)', materialHooks)}
     if ((*material).materialType != SHADOW_CATCHER && (*material).alpha >= 0.5) { return true; }
     ray = continueAlpha(ray, *si);
@@ -136,7 +138,7 @@ ${previewJitter ? `  let px = vec2f(${cameraWindow ? 'rayPixel' : coord}) + .5;
     initRay(&ray, origin, normalize(focusPoint-origin));
   }
   var si: SurfaceInteraction; var material: OpenPbrResolvedMaterial;
-  if (!aovSurface(ray, &si, &material)) { ${display ? 'aovStore(index,pixel); ' : ''}return; }
+  if (!aovSurface(ray, &si, &material)) {${queued ? ' if (graphSuspended) { return; }' : ''} ${display ? 'aovStore(index,pixel); ' : ''}return; }
   let depth = max(dot(si.position-cameraUniform.viewInv[3].xyz, -normalize(cameraUniform.viewInv[2].xyz)), 0.0);
   let unsupported = (material.materialType != STANDARD) | (material.alpha < 1.0) |
       (material.coatWeight > 0.0) | (material.fuzzWeight > 0.0) |
@@ -184,7 +186,7 @@ ${reflections ? `  let reflectionIndex = primaryIndex + select(0u, size.x*size.y
 ` : ''}  let uv = (vec2f(${cameraWindow ? `rasterPixel(${coord})` : coord}) + 0.5) / ${cameraWindow ? 'rasterSize(vec2f(size))' : 'vec2f(size)'};
   let ray = initCameraRay(uv${previewJitter ? ' + select(vec2f(0.), rtUniform.jitter, hasPreviewJitter())' : ''});
   var si: SurfaceInteraction; var material: OpenPbrResolvedMaterial;
-  if (!aovSurface(ray, &si, &material)) {${centerMaterial ? ` if ((aovParameters.w & 0x80000000u) != 0u) { aovAccum[index].depthRoughness = vec4f(0.0); aovAccum[index].position = vec4f(0.0); }` : ''}${viewportGuides ? /* wgsl */ `
+  if (!aovSurface(ray, &si, &material)) {${queued ? ' if (graphSuspended) { return; }' : ''}${centerMaterial ? ` if ((aovParameters.w & 0x80000000u) != 0u) { aovAccum[index].depthRoughness = vec4f(0.0); aovAccum[index].position = vec4f(0.0); }` : ''}${viewportGuides ? /* wgsl */ `
     if (AOV_PRIMARY && aovViewportEnabled()) {
       // The viewport's unused position on a miss carries previous clip XYW.
       // Keep hit validity and both surface depths zero.

@@ -23,6 +23,7 @@ fn load_flatBackgroundMaskTex(p:vec2i,l:i32)->vec4f{return inputAlbedo[indexOf(p
 fn load_shadowCatcherTex(p:vec2i,l:i32)->vec4f{return vec4f(0);}
 fn load_foregroundTex(p:vec2i,l:i32)->vec4f{return load_colorTex(p,l);}
 fn load_catcherBackgroundTex(p:vec2i,l:i32)->vec4f{return vec4f(0);}
+fn load_guideBackgroundTex(p:vec2i,l:i32)->vec4f{return vec4f(0);}
 struct Output{color:vec4f,denoiseColor:vec4f,denoiseAlbedo:vec4f}`;
  const code=`@group(0)@binding(0)var<storage,read>inputColor:array<vec4f>;@group(0)@binding(1)var<storage,read_write>outputColor:array<vec4f>;@group(0)@binding(2)var<storage,read>inputAlbedo:array<vec4f>;@group(0)@binding(3)var<storage,read_write>outputEncoded:array<vec4f>;@group(0)@binding(4)var<storage,read_write>outputAlbedo:array<vec4f>;
 ${prefix}

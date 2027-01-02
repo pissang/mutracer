@@ -8,6 +8,7 @@ export const SPECULAR_GUIDE_ROUGHNESS_RANGE = [0.08, 0.20] as const;
 export const OPAQUE_GUIDE_DIFFUSE_ALPHA = 0.15;
 export const OPAQUE_GUIDE_DIFFUSE_FRACTION = 0.5;
 export const MAX_DENOISING_GUIDE_DEPTH = 5;
+export const MAX_GUIDE_LAYERS = 16;
 // Raw primary motion.w encodes a miss as 0 and opaque hits (including
 // packed gloss) at or above 1. Keep the transmission tag above the hit cutoff.
 export const CLEAR_TRANSMISSION_HIT = 0.75;
@@ -20,4 +21,8 @@ export interface DenoisingGuideFeatures {
   /** Pair eligible first-hit OIDN guides in browser kernels. Default false. */
   pairedTransmissionGuides?: boolean;
   splitGuide?: boolean;
+  /** Capture viewport material and motion records on the spatial walk. Defaults to enabled for compatible shaders. */
+  viewportCapture?: boolean;
+  /** Share viewport capture with ordinary native accumulation. Default false. */
+  nativeAccumulation?: boolean;
 }

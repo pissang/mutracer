@@ -102,7 +102,7 @@ export function lightFromRecord(u: Uint32Array, f: Float32Array, off: number, te
   let light: AnalyticLightState;
   if (u[off + L.TYPE] === 0) light = new RectLightState({size: [f[off + L.SIZE], f[off + L.HEIGHT_OR_INNER]], spread: f[off + L.SPREAD_OR_OUTER], texture});
   else if (u[off + L.TYPE] === 1) light = new SphereLight({radius: f[off + L.SIZE]});
-  else if (u[off + L.TYPE] === 2) light = new DirectionalLight();
+  else if (u[off + L.TYPE] === 2) light = new DirectionalLight({angularDiameter: version >= 6 ? f[off + L.SIZE] : 0});
   else if (u[off + L.TYPE] === 3) light = new SpotLight({radius: f[off + L.SIZE], innerAngle: f[off + L.HEIGHT_OR_INNER], outerAngle: f[off + L.SPREAD_OR_OUTER]});
   else if (u[off + L.TYPE] === 4) light = new DiskLight({radius: version >= 6 ? f[off + L.RADIUS] : f[off + L.SIZE], normalize: version >= 6 && !!u[off + L.NORMALIZE]});
   else light = new CylinderLight({radius: version >= 6 ? f[off + L.RADIUS] : f[off + L.SIZE], length: version >= 6 ? f[off + L.LENGTH] : f[off + L.HEIGHT_OR_INNER],

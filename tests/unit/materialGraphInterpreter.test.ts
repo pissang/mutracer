@@ -4,10 +4,11 @@ import {normalizeGraph, type NormalizedGraph} from '../../src/renderer/materialG
 import {flattenGraph} from '../../src/renderer/materialGraph/flatten.js';
 import {generateGraph} from '../../src/renderer/materialGraph/codegen.js';
 import {evaluateGraph, evaluateNode, numeric, type GraphContext} from '../../src/renderer/materialGraph/evaluate.js';
-import {buildGraphProgram, decodeOperand, GraphOp, GRAPH_INSTRUCTION_FLOATS, GRAPH_INTERPRETER_REGISTERS, OperandKind, runGraphProgram, type GraphProgramEntry} from '../../src/renderer/materialGraph/interpreter.js';
+import {buildGraphProgram, graphEntryOperations, graphInstructions, decodeOperand, GraphOp, GRAPH_INSTRUCTION_FLOATS, GRAPH_INTERPRETER_REGISTERS, OperandKind, runGraphProgram, type GraphProgramEntry} from '../../src/renderer/materialGraph/interpreter.js';
 import type {GraphType} from '../../src/renderer/materialGraph/types.js';
 import {materialGraphFixtures} from '../../native/validation/material-graph-fixtures.js';
-import {MaterialGraphState, setMaterialGraphPlanner} from '../../src/renderer/materialGraph/state.js';
+import {TestGraphState} from '../helpers/graphCompiler.js';
+import {MaterialGraphState} from '../../src/renderer/materialGraph/state.js';
 import {materialGraphShader} from '../../src/renderer/materialGraph/shader.js';
 import {MATERIAL_FLOAT_COUNT, materialLayoutFields} from '../../src/renderer/materialLayoutSchema.js';
 import OpenPBRMaterial from '../../src/scene/OpenPBRMaterial.js';
@@ -39,6 +40,57 @@ function expectClose(actual: Record<string, number[]>, expected: Record<string, 
 }
 
 describe('material graph interpreter programs', () => {
+    const field = (name: string) => materialLayoutFields().find(f => f.name === name)!.offset / 4;
+    it('keeps editable axis indices and scale, and splits ordinary and shadow coverage', () => {
+        const make = () => new MaterialGraph({nodes: [
+            {id: 'p', category: 'position', type: 'vector3'},
+            ...[0, 2, 1].map((index, i) => ({id: 'a' + i, category: 'extract', type: 'float' as const, inputs: {
+                in: {type: 'vector3' as const, connection: {node: 'p'}}, index: {type: 'integer' as const, value: index}
+            }})),
+            {id: 's', category: 'multiply', type: 'float', inputs: {
+                in1: {connection: {node: 'a1'}}, in2: {value: -1}
+            }},
+            {id: 'v', category: 'combine3', type: 'vector3', inputs: {
+                in1: {connection: {node: 'a0'}}, in2: {connection: {node: 's'}}, in3: {connection: {node: 'a2'}}
+            }}
+        ], terminal: {normal: {node: 'v'}, opacity: {node: 'a0'}, shadowOpacity: {node: 's'}}});
+        const state = new TestGraphState({tier: 'interpreter'}), a = make(), b = make();
+        state.interpreterAvailable = true;
+        const materials = [a, b].map(graph => new OpenPBRMaterial({graph, alphaMode: 'blend'}));
+        const pack = () => {
+            state.request(materials);
+            state.install(state.requested, state.revision);
+            const data = state.pack(new Float32Array(2 * MATERIAL_FLOAT_COUNT), []);
+            const header = -data[field('_padding1')] * MATERIAL_FLOAT_COUNT;
+            expect(header).toBeGreaterThan(0);
+            return {size: data.length, counts: [data[header], data[header + 1], data[header + 5]]};
+        };
+        const initial = pack();
+        expect(initial.counts).toEqual([3, 3, 4]);
+        b.setInput('a2', 'index', {type: 'integer', value: 0});
+        expect(pack()).toEqual({size: initial.size, counts: [7, 3, 4]});
+        b.setInput('a2', 'index', {type: 'integer', value: 1});
+        b.setInput('s', 'in2', {type: 'float', value: -0.25});
+        expect(pack()).toEqual(initial);
+    });
+
+
+    it('shares a perturbed normal while keeping ray coverage and light entries separate', () => {
+        const graph = normalizeGraph(new MaterialGraph({nodes: [
+            {id:'n',category:'normal',type:'vector3',inputs:{space:{value:'world'}}},
+            {id:'c',category:'convert',type:'color3',inputs:{in:{type:'vector3',connection:{node:'n'}}}},
+            {id:'uv',category:'texcoord',type:'vector2'},
+            {id:'channels',category:'separate2',type:'vector2',inputs:{in:{type:'vector2',connection:{node:'uv'}}}}
+        ], terminal: {
+            normal:{node:'n'},coatNormal:{node:'n'},emissionColor:{node:'c'},
+            opacity:{node:'channels',output:'outx'},shadowOpacity:{node:'channels',output:'outy'}
+        }}));
+        const {program} = buildGraphProgram(flattenGraph(graph));
+        expect(program!.directOperands).toBe(false);
+        expectClose(run(graph,program!.opacity),{opacity:[.3],shadowOpacity:[.7]},'coverage');
+        expectClose(run(graph,program!.surface),{normal:context.normal!,coatNormal:context.normal!,emissionColor:context.normal!},'layers');
+        expectClose(run(graph,program!.emission),{emissionColor:context.normal!},'light');
+    });
     it('matches evaluateGraph for every supported category/type combination', () => {
         const fixtures = materialGraphFixtures();
         expect(fixtures.length).toBeGreaterThan(150);
@@ -51,6 +103,22 @@ describe('material graph interpreter programs', () => {
             expectClose(run(graph, program.surface), surface, label);
             if ('opacity' in expected) expectClose(run(graph, program.opacity), {opacity: expected.opacity}, label);
         }
+    });
+
+    it('keeps per-entry noise operations across all fixed material programs', () => {
+        const program = (coverage: 'cellnoise3d' | 'worleynoise3d') => {
+            const graph = normalizeGraph(new MaterialGraph({nodes: [
+                {id: 'p', category: 'position', type: 'vector3'},
+                {id: 'alpha', category: coverage, type: 'float', inputs: {position: {connection: {node: 'p'}}}},
+                {id: 'energy', category: 'fractal3d', type: 'float', inputs: {position: {connection: {node: 'p'}}}}
+            ], terminal: {opacity: {node: 'alpha'}, emissionLuminance: {node: 'energy'}}}));
+            return buildGraphProgram(flattenGraph(graph)).program;
+        };
+        const programs = [program('cellnoise3d'), undefined, program('worleynoise3d')];
+        const opacity = graphEntryOperations(programs, 'opacity');
+        const emission = graphEntryOperations(programs, 'emission');
+        expect(opacity.get(GraphOp.Noise)).toEqual(new Set([graphInstructions.cellnoise3d.sub, graphInstructions.worleynoise3d.sub]));
+        expect(emission.get(GraphOp.Noise)).toEqual(new Set([graphInstructions.fractal3d.sub]));
     });
 
     it('prunes entries and folds uniform subtrees into the codegen parameter slots', () => {
@@ -97,55 +165,49 @@ describe('material graph interpreter programs', () => {
     });
 
     it('packs programs behind negative topology IDs and keeps one shader key across structure sets', () => {
-        const field = (name: string) => materialLayoutFields().find(f => f.name === name)!.offset / 4;
         const graph = (k: number, unary: string) => new MaterialGraph({nodes: [
             {id: 'uv', category: 'texcoord', type: 'vector2'},
             {id: 'x', category: 'extract', type: 'float', inputs: {in: {type: 'vector2', connection: {node: 'uv'}}, index: {type: 'integer', value: 0}}},
             {id: 'f', category: unary, type: 'float', inputs: {in: {type: 'float', connection: {node: 'x'}}}},
             {id: 'r', category: 'multiply', type: 'float', inputs: {in1: {type: 'float', connection: {node: 'f'}}, in2: {type: 'float', value: k}}}
         ], terminal: {specularRoughness: {node: 'r'}}});
-        setMaterialGraphPlanner({tier: 'interpreter'});
-        try {
-            const state = new MaterialGraphState();
-            state.interpreterAvailable = true;
-            const first = [new OpenPBRMaterial({graph: graph(0.5, 'sin')}), new OpenPBRMaterial({graph: graph(0.25, 'cos')}), new OpenPBRMaterial()];
-            state.request(first);
-            state.install(state.requested, state.revision);
-            const plan = state.active, shaderKey = plan.shaderKey;
-            expect(plan.programs?.size).toBe(2);
-            expect(plan.specialized).toEqual([]);
-            const source = materialGraphShader(plan).graph!;
-            expect(source.interpreter).toBe(true);
-            expect(source.declarations).not.toContain('mx_eval_');
-            const packed = state.pack(new Float32Array(3 * MATERIAL_FLOAT_COUNT), []);
-            const id = (i: number) => packed[i * MATERIAL_FLOAT_COUNT + field('_padding1')];
-            expect(id(0)).toBeLessThan(0);
-            expect(id(1)).toBeLessThan(0);
-            expect(id(0)).not.toBe(id(1));
-            expect(id(2)).toBe(0);
-            // The header counts surface instructions; its records follow it.
-            const header = -id(0) * MATERIAL_FLOAT_COUNT;
-            const count = packed[header + field('color')];
-            expect(count).toBe(plan.programs!.get(plan.graphs[0]!.key)!.surface.instructions.length / GRAPH_INSTRUCTION_FLOATS);
-            expect(packed[header + field('color') + 1]).toBe(0);
-            const last = header + count * MATERIAL_FLOAT_COUNT;
-            expect(packed[last + field('color')]).toBe(GraphOp.Store);
-            expect(packed.length).toBeGreaterThanOrEqual(last + MATERIAL_FLOAT_COUNT);
-            // A different structure set with the same terminals needs no new shader.
-            state.request([new OpenPBRMaterial({graph: graph(0.5, 'abs')}), new OpenPBRMaterial({graph: graph(0.5, 'floor')})]);
-            expect(state.requested.key).not.toBe(plan.key);
-            expect(state.requested.shaderKey).toBe(shaderKey);
-        } finally { setMaterialGraphPlanner(); }
+        const state = new TestGraphState({tier: 'interpreter'});
+        state.interpreterAvailable = true;
+        const first = [new OpenPBRMaterial({graph: graph(0.5, 'sin')}), new OpenPBRMaterial({graph: graph(0.25, 'cos')}), new OpenPBRMaterial()];
+        state.request(first);
+        state.install(state.requested, state.revision);
+        const plan = state.active, shaderKey = plan.shape!.shaderKey;
+        expect(plan.programs?.size).toBe(2);
+        expect(plan.shape?.specialized).toEqual([]);
+        const source = materialGraphShader(plan).graph!;
+        expect(source.interpreter).toBe(true);
+        expect(source.declarations).not.toContain('mx_eval_');
+        const packed = state.pack(new Float32Array(3 * MATERIAL_FLOAT_COUNT), []);
+        const id = (i: number) => packed[i * MATERIAL_FLOAT_COUNT + field('_padding1')];
+        expect(id(0)).toBeLessThan(0);
+        expect(id(1)).toBeLessThan(0);
+        expect(id(0)).not.toBe(id(1));
+        expect(id(2)).toBe(0);
+        // The header counts surface instructions; its records follow it.
+        const header = -id(0) * MATERIAL_FLOAT_COUNT;
+        const count = packed[header + field('color')];
+        expect(count).toBe(plan.programs!.get(plan.graphs[0]!.key)!.surface.instructions.length / GRAPH_INSTRUCTION_FLOATS);
+        expect(packed[header + field('color') + 1]).toBe(0);
+        const last = header + Math.ceil(count / 2) * MATERIAL_FLOAT_COUNT;
+        expect(packed[last + ((count - 1) % 2) * 4] & 31).toBe(GraphOp.Store);
+        expect(packed.length).toBeGreaterThanOrEqual(last + MATERIAL_FLOAT_COUNT);
+        // A different structure set with the same terminals needs no new shader.
+        state.request([new OpenPBRMaterial({graph: graph(0.5, 'abs')}), new OpenPBRMaterial({graph: graph(0.5, 'floor')})]);
+        expect(state.requested.key).not.toBe(plan.key);
+        expect(state.requested.shape!.shaderKey).toBe(shaderKey);
     });
 
-    it('keeps specialized variants unchanged by default', () => {
+    it('uses an editable surface program by default', () => {
         const state = new MaterialGraphState();
         state.interpreterAvailable = true;
         state.request([new OpenPBRMaterial({graph: new MaterialGraph({nodes: [{id: 'uv', category: 'texcoord', type: 'vector2'}, {id: 'x', category: 'extract', type: 'float', inputs: {in: {type: 'vector2', connection: {node: 'uv'}}, index: {type: 'integer', value: 0}}}], terminal: {specularRoughness: {node: 'x'}}})})]);
-        expect(state.requested.programs?.size).toBe(0);
-        expect(state.requested.shaderKey).toBe(state.requested.key);
-        const source = materialGraphShader(state.requested).graph!;
-        expect(source.interpreter).toBeUndefined();
-        expect(source.declarations).not.toContain('mx_run');
+        expect(state.requested.programs?.size).toBe(1);
+        expect(state.requested.shape?.specialized).toEqual([]);
+        expect(materialGraphShader(state.requested).graph!.interpreter).toBe(true);
     });
 });

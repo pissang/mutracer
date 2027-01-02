@@ -1,7 +1,8 @@
+import {normalizeGraph} from '../../src/renderer/materialGraph/normalize.js';
 import {describe,it,expect} from 'vitest';
 import {parseMaterialXGraph as parse} from '../src/engine/materialxGraph';
 import {planDirectMaterial} from '../../src/renderer/materialGraph/lower';
-const parseMaterialXGraph = (text:string) => { const material=parse(text); return {...material,direct: material.graph ? planDirectMaterial(material.graph,material.images,material.values) : undefined}; };
+const parseMaterialXGraph = (text:string) => { const material=parse(text); return {...material,direct: material.graph ? planDirectMaterial(normalizeGraph(material.graph),material.images,material.values) : undefined}; };
 const doc=(nodes:string,inputs:string)=>`<materialx version="1.39">${nodes}<open_pbr_surface name="S" type="surfaceshader">${inputs}</open_pbr_surface><surfacematerial name="M"><input name="surfaceshader" nodename="S"/></surfacematerial></materialx>`;
 const image=(type='color3',extra='')=>`<image name="i" type="${type}"><input name="file" type="filename" value="image.png"/>${extra}</image>`;
 const port=(name:string,type:string,node='i')=>`<input name="${name}" type="${type}" nodename="${node}"/>`;

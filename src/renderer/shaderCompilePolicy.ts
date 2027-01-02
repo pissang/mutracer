@@ -16,30 +16,13 @@ export function graphCompilerBackend(userAgent = typeof navigator === 'undefined
     return 'unknown';
 }
 
-/** Whole-kernel compile cost per backend in reference milliseconds (multiplied by the
- * device speed `s`): graph-free kernel per KB, specialized graph code per KB, and
- * interpreter source per KB beyond a free part. */
-export interface GraphCompileCoefficients {
-    graphFreeMsPerKB: number;
-    msPerKB: number;
-    interpreterMsPerKB: number;
-    interpreterFreeKB: number;
-}
 /** The graph-free kernel compiles at ≈3.8 ms per KB on the reference platform
  * (248 KB in ≈0.95 s cold, P0). */
 export const GRAPH_FREE_MS_PER_KB = 3.83;
-const D3D12: GraphCompileCoefficients = {graphFreeMsPerKB: GRAPH_FREE_MS_PER_KB, msPerKB: 450, interpreterMsPerKB: 300, interpreterFreeKB: 3.3};
-/**
- * Compile-cost shape per backend. Metal: P0–P2 (specialized 21 ms/KB, interpreter
- * 48 ms/KB beyond 3.6 KB). D3D12: windows-1 relative to each run's own graph-free
- * compile (s ≈ 1.5): specialized code costs ≈450 ms/KB (≈1.7 s per grid structure,
- * linear up to 173 KB), interpreter source ≈300 ms/KB beyond 3.3 KB (6.6 KB → +1.0,
- * 10.8 KB → +2.2 reference s). Unmeasured backends assume D3D12's costs: a wrong
- * pessimistic guess only keeps the interpreter, a wrong optimistic one starts
- * minute-long compiles.
- */
-export const GRAPH_COMPILE_COEFFICIENTS: Readonly<Record<GraphCompilerBackend, GraphCompileCoefficients>> = {
-    metal: {graphFreeMsPerKB: GRAPH_FREE_MS_PER_KB, msPerKB: 21, interpreterMsPerKB: 48, interpreterFreeKB: 3.6},
+const D3D12 = {interpreterMsPerKB: 300, interpreterFreeKB: 3.3};
+// Use the more conservative estimate until the other backends are measured.
+export const GRAPH_COMPILE_COEFFICIENTS = {
+    metal: {interpreterMsPerKB: 48, interpreterFreeKB: 3.6},
     d3d12: D3D12, vulkan: D3D12, unknown: D3D12
 };
 /** Graph-free megakernel size used before the first kernel of this device compiles. */
@@ -49,18 +32,9 @@ export const GRAPH_FREE_DEFAULT_BYTES = 248_000;
 export interface GraphCompileSource {
     /** Whole WGSL module. */
     totalBytes: number;
-    /** Specialized graph code (functions, dispatch branches, helper libraries). */
-    specializedBytes: number;
     /** Generated interpreter source; 0 without the interpreter. */
     interpreterBytes: number;
 }
-/** Compile time of `source` in reference ms (device ms at `s` = 1). */
-export function graphCompileReferenceMs(c: GraphCompileCoefficients, source: GraphCompileSource) {
-    const graphBytes = source.specializedBytes + source.interpreterBytes;
-    return Math.max(source.totalBytes - graphBytes, 0) / 1024 * c.graphFreeMsPerKB + source.specializedBytes / 1024 * c.msPerKB +
-        (source.interpreterBytes ? c.interpreterMsPerKB * Math.max(0, source.interpreterBytes / 1024 - c.interpreterFreeKB) : 0);
-}
-
 /** One `createComputePipelineAsync` of the ray-tracing kernel. */
 export interface GraphCompileSample extends GraphCompileSource {
     /** Wall time around the pipeline request. */
@@ -77,8 +51,6 @@ export interface GraphCompileObservation extends GraphCompileSample {
     ratio: number;
     /** Device speed factor after this observation. */
     speed: number;
-    /** Device specialized-cost factor after this observation. */
-    specializedFactor: number;
 }
 
 /** A compile far below the prediction came from a driver or browser cache. */
@@ -88,86 +60,42 @@ const CACHE_HIT_RATIO = 0.25;
 const QUEUE_SHARE = 0.5;
 /** A sample mostly spent next to another compile says little about this one. */
 const MAX_OVERLAP = 0.6;
-/** A specialized compile this far above its prediction raises the device's specialized cost. */
-const SPECIALIZED_SURPRISE = 1.5;
 const SPEED_RANGE: readonly [number, number] = [0.2, 20];
-const SPECIALIZED_FACTOR_MAX = 100;
 
-/**
- * Per-device compile model: compile ms ≈ s × (graph-free + specialized + interpreter
- * terms of the backend's coefficients), with the specialized term multiplied by a
- * device factor (initially 1). `s` starts at the backend prior and follows cold
- * compiles without specialized code (graph-free kernels and interpreter variants,
- * which compile anyway) in log space, so it scales machine speed without changing the
- * shape. A specialized compile far above its prediction raises the specialized
- * factor to match it; nothing is compiled to measure. Cache hits and mostly
- * overlapped compiles are ignored, partly overlapped ones corrected. Memory only.
- */
+/** Estimate the cost of warming the editing interpreter from cold compiles
+ * on the same GPU device. Fixed layouts do not participate in calibration. */
 export class GraphCompileCalibration {
     speed: number;
-    prior: number;
-    /** Debug override: a fixed factor that observations do not change (simulate slow devices). */
-    override?: number;
-    coefficients: GraphCompileCoefficients;
-    /** Multiplies the backend's specialized cost on this device; raised by surprising specialized compiles. */
-    specializedFactor = 1;
-    readonly observations: GraphCompileObservation[] = [];
-    /** Specialized-source cap of this device in KB, lowered when a verified upgrade is
-     * not faster; undefined until the first rollback (policy default). */
-    capKB?: number;
     /** Source size of the last graph-free kernel, for the cold base estimate. */
     graphFreeBytes = GRAPH_FREE_DEFAULT_BYTES;
     private cold = 0;
-    constructor(public backend: GraphCompilerBackend) {
-        this.speed = this.prior = GRAPH_COMPILE_SPEED_PRIORS[backend];
-        this.coefficients = GRAPH_COMPILE_COEFFICIENTS[backend];
+    constructor(readonly backend: GraphCompilerBackend) {
+        this.speed = GRAPH_COMPILE_SPEED_PRIORS[backend];
     }
-    /** Debug: plan with another backend's shape (and its prior until a cold compile is seen). */
-    useBackend(backend: GraphCompilerBackend) {
-        if (backend === this.backend) return;
-        this.backend = backend;
-        this.coefficients = GRAPH_COMPILE_COEFFICIENTS[backend];
-        this.prior = GRAPH_COMPILE_SPEED_PRIORS[backend];
-        if (!this.cold) this.speed = this.prior;
-        this.specializedFactor = 1;
+    referenceMs({totalBytes, interpreterBytes}: GraphCompileSource) {
+        const {interpreterMsPerKB, interpreterFreeKB} = GRAPH_COMPILE_COEFFICIENTS[this.backend];
+        return Math.max(totalBytes - interpreterBytes, 0) / 1024 * GRAPH_FREE_MS_PER_KB +
+            interpreterMsPerKB * Math.max(0, interpreterBytes / 1024 - interpreterFreeKB);
     }
-    get factor() { return this.override ?? this.speed; }
-    /** Backend coefficients with this device's specialized factor, in reference ms. */
-    get shape(): GraphCompileCoefficients { return {...this.coefficients, msPerKB: this.coefficients.msPerKB * this.specializedFactor}; }
-    referenceMs(source: GraphCompileSource) { return graphCompileReferenceMs(this.shape, source); }
-    predictMs(source: GraphCompileSource) { return this.factor * this.referenceMs(source); }
-    /** Cold graph-free kernel compile on this device. */
-    get graphFreeMs() { return this.factor * this.graphFreeBytes / 1024 * this.coefficients.graphFreeMsPerKB; }
-    observe(sample: GraphCompileSample): GraphCompileObservation {
-        if (!sample.specializedBytes && !sample.interpreterBytes) this.graphFreeBytes = sample.totalBytes;
+    predictMs(source: GraphCompileSource) { return this.speed * this.referenceMs(source); }
+    observe(sample: GraphCompileSample, calibrate = true): GraphCompileObservation {
+        if (calibrate && !sample.interpreterBytes) this.graphFreeBytes = sample.totalBytes;
         const referenceMs = Math.max(this.referenceMs(sample), 1);
         const corrected = sample.ms - QUEUE_SHARE * sample.overlapMs, ratio = corrected / (this.speed * referenceMs);
         let kind: GraphCompileSampleKind = sample.overlapMs > 0 ? 'queued' : 'cold';
         if (sample.overlapMs > MAX_OVERLAP * sample.ms) kind = 'overlapped';
         else if (ratio < CACHE_HIT_RATIO) kind = 'cache-hit';
-        else if (!sample.specializedBytes) {
+        else if (calibrate) {
             // The first cold sample mostly replaces the prior; later ones average.
             const weight = Math.max(1 / (++this.cold), 0.3) * (kind === 'queued' ? 0.5 : 1);
             const log = Math.log(this.speed) + weight * Math.log(Math.max(ratio, 1e-3));
             this.speed = Math.min(Math.max(Math.exp(log), SPEED_RANGE[0]), SPEED_RANGE[1]);
-        } else if (ratio > SPECIALIZED_SURPRISE) {
-            // Attribute the excess to the specialized code: solve for its factor.
-            const other = graphCompileReferenceMs({...this.coefficients, msPerKB: 0}, sample);
-            const specialized = graphCompileReferenceMs({graphFreeMsPerKB: 0, msPerKB: this.coefficients.msPerKB, interpreterMsPerKB: 0, interpreterFreeKB: 0}, sample);
-            const implied = (corrected / this.speed - other) / Math.max(specialized, 1e-3);
-            this.specializedFactor = Math.min(Math.max(this.specializedFactor, implied), SPECIALIZED_FACTOR_MAX);
         }
-        const observation = {...sample, kind, referenceMs, ratio, speed: this.speed, specializedFactor: this.specializedFactor};
-        this.observations.push(observation);
-        if (this.observations.length > 64) this.observations.shift();
-        return observation;
+        return {...sample, kind, referenceMs, ratio, speed: this.speed};
     }
 }
 
-/** Scheduling class of a ray-tracing kernel compile: `edit` renders the requested
- * structures correctly, `upgrade` is a gated specialized variant, `prefetch` the
- * background editing interpreter. */
-export type GraphCompileRole = 'edit' | 'upgrade' | 'prefetch';
+export type GraphCompileRole = 'edit' | 'prefetch';
 /**
  * Index of the queued compile to start, or -1. The most recently queued edit first (a
  * dragged slider's last value is the one in use); background compiles only while
@@ -203,5 +131,3 @@ export class GraphCompileClock {
         return {ms: now - start, overlapMs};
     }
 }
-
-/** Inputs of the upgrade decision for one structure set. */

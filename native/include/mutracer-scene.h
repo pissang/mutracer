@@ -47,6 +47,9 @@ typedef struct mt_scene_header_v4 {
     * intensities are finite and nonnegative. Defaults 1,0,1,0. */
   uint32_t grounded_background_offset; /* 0 disables projection, or six floats: height, radius, floor Y, center X/Z, 0. Height > 0, radius > height; all finite. */
   uint32_t volumes_offset; /* 0 for no fog, or one mt_volume_table. */
+  /* v9 reserved_end[0] and [1] hold optional mt_material_graph_v8 word offsets
+   * for environment lighting and camera rays. Both default to 0. A camera graph
+   * requires a lighting graph, which requires an environment map. Keep [2] zero. */
   uint32_t reserved_end[3];
 } mt_scene_header_v4;
 
@@ -127,7 +130,7 @@ typedef struct mt_texture_v4 {
 typedef struct mt_light_v4 {
   uint32_t type; /* MT_LIGHT_TYPE_* */
   float color[3], intensity;
-  float size_or_radius; /* Rect width, sphere radius. */
+  float size_or_radius; /* Rect width, sphere/spot radius, or directional angular diameter in radians (v6+, zero for sharp shadows). */
   float height_or_inner_angle; /* Rect height, spot inner angle in degrees. */
   float spread_or_outer_angle; /* Rect spread, spot outer angle in degrees. */
   uint32_t texture_plus_one; /* Rect lights only; 0 = none. */

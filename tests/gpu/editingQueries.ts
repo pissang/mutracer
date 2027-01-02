@@ -2,7 +2,7 @@
 import {AmbientLight, Camera, CylinderLight, DirectionalLight, DiskLight, Engine, MaterialGraph, Mesh, OpenPBRMaterial, RectLight, Render, SphereLight, SpotLight, Texture, createCubeGeometry, createPlaneGeometry, createSphereGeometry} from '../../src/main.js';
 import type {SceneLight} from '../../src/scene/Scene.js';
 import WGPURayTracePass from '../../src/renderer/WGPURayTracePass.js';
-import {freezeMaterialGraphPolicy, setMaterialGraphPlanner} from '../../src/renderer/materialGraph/state.js';
+import {configureGraphCompiler} from '../helpers/graphCompiler.js';
 import {generateVertexTangents} from '../../src/util/geometry.js';
 import {runEditingTextureSampling} from './editingTextureSampling.js';
 
@@ -18,7 +18,7 @@ export async function runEditingQueryTests(cases = ['surface', 'alpha', 'alpha-m
   const prototype = WGPURayTracePass.prototype as any, start = prototype._startTraceVariant;
   const passes: any[] = [];
   prototype._startTraceVariant = function (...args: any[]) { if (!passes.includes(this)) passes.push(this); return start.apply(this, args); };
-  setMaterialGraphPlanner({compileBackend: 'd3d12', policy: {maxUpgradeCompileMs: 1e9}});
+  configureGraphCompiler({compileBackend: 'd3d12', editingBudget: 1e9});
   const rows = [];
   const make = async (prefetch: 'off' | 'editing', kind: string) => {
     const engine = new Engine({canvas: document.createElement('canvas'), backend: 'webgpu', shaderPrefetch: prefetch});
@@ -70,7 +70,6 @@ export async function runEditingQueryTests(cases = ['surface', 'alpha', 'alpha-m
         const pass = passes.findLast(p => p._device === editing.engine.device && p.shaderPrefetch === 'editing');
         await drive(editing, () => pass._traceVariants.get(pass._editingRequest.signature)?.status === 'ready', pass);
         await drive(lean, () => lean.render.samples > 0);
-        freezeMaterialGraphPolicy(true);
         for (const s of [lean, editing]) {
           const before = s.engine.getDiagnostics()?.materialGraphs?.revision ?? 0;
           s.material.graph = graph(kind === 'alpha' || kind === 'alpha-mask' || kind === 'catcher' || kind === 'alpha-zsobol'); s.engine.update();
@@ -101,10 +100,10 @@ export async function runEditingQueryTests(cases = ['surface', 'alpha', 'alpha-m
         const nonfinite = images.flatMap(v => [...v]).some(v => !Number.isFinite(v));
         const row = {kind, samples: 64, sampleSequenceOffset: 0, bitDifferent, nonfinite, catcherDifferent}; rows.push(row);
         if (bitDifferent || nonfinite || catcherDifferent) throw Error(JSON.stringify(row));
-      } finally { freezeMaterialGraphPolicy(false); editing.render.dispose(); editing.engine.dispose(); lean.render.dispose(); lean.engine.dispose(); }
+      } finally { editing.render.dispose(); editing.engine.dispose(); lean.render.dispose(); lean.engine.dispose(); }
     }
     return rows;
-  } finally { prototype._startTraceVariant = start; setMaterialGraphPlanner(); }
+  } finally { prototype._startTraceVariant = start; configureGraphCompiler(); }
 }
 
 Object.assign(window, {runEditingQueryTests});

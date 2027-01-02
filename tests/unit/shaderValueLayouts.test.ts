@@ -31,7 +31,7 @@ describe('megakernel value-layout contracts',()=>{
         const hooks=materialGraphShaderIR([],true,{terminals:Object.keys(terminalTypes),operandLoop:true,indexedResults:indexed,geometryRegisters:indexed},true);
         const declaration=hooks.graph!.declarations.match(/struct MXResult\s*\{[^}]*\}/)![0];
         const result=makeShaderDataDefinitions(declaration).structs.MXResult;
-        expect([Object.keys(result.fields).length,result.size]).toEqual(indexed?[1,432]:[27,208]);
+        expect([Object.keys(result.fields).length,result.size]).toEqual(indexed?[1,464]:[29,224]);
     });
     for (const frames of [false,true]) it(`fits fog flags in existing padding (frames=${frames})`,()=>{
         gpu();
@@ -47,6 +47,17 @@ describe('megakernel value-layout contracts',()=>{
         expect(defs.RayTraceUniform.fields.volumeCount.offset).toBe(320);
         expect(defs.RayTraceUniform.fields.volumeRecords.offset).toBe(336);
         expect(defs.RayTraceUniform.size).toBe(1104);
+    });
+    for (const frames of [false,true]) it(`fits the third compact hit weight in padding (frames=${frames})`,()=>{
+        gpu();
+        const materialHooks=materialGraphShaderIR([graph],frames,undefined,false,true,[],{
+            volume:false,coatFrames:frames,compactHit:true
+        });
+        const source=rayTrace({hasDisplacement:false,hasAnisotropyDirections:frames,hasCoatNormals:frames,materialHooks});
+        const si=valueDefinitions(source).structs.SurfaceInteraction;
+        const [members,size]=(frames?layouts.frames:layouts.plain).SurfaceInteraction;
+        expect([Object.keys(si.fields).length,si.size]).toEqual([members+1,size]);
+        expect(si.fields.barycentricZ.offset).toBe(si.fields.mediumType.offset+4);
     });
     it('retains the unoffset scattering vertex for spatial light MIS',()=>{
         gpu();

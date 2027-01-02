@@ -9,6 +9,8 @@ import Camera from '../../src/scene/Camera';
 import {makeWGPURenderTargets} from '../../src/renderer/WGPURenderingPipeline';
 import WGPUBloomPass from '../../src/renderer/WGPUBloomPass';
 import type { OIDNWeb } from '../../src/renderer/denoiser';
+import {graphReceiptBytes} from '../../src/renderer/continuationLayout';
+import {materialReadbackBytes} from '../../src/renderer/materialReceipt';
 import {WGPUAov} from '../../src/renderer/WGPUAov';
 import type {MaterialGraphCompilationState} from '../../src/renderer/materialGraph/state';
 
@@ -48,10 +50,13 @@ const mocks = vi.hoisted(() => {
   }
   class TracePass extends Pass {
     static latest: TracePass;
+    materialQueue?: GPUBuffer;
+    rejectMaterialQueue = vi.fn();
     constructor() { super(); TracePass.latest = this; }
     graphs = {status: 'idle' as MaterialGraphCompilationState['status'], diagnostics: [] as MaterialGraphCompilationState['diagnostics'],
       generation: 0, recordFrame: vi.fn(), recordGpuSample: vi.fn()};
     startEditingPrefetch = vi.fn();
+    renderFinished = vi.fn();
     prepareAovs() { return true; }
     renderAovs() { return true; }
     setSampleSequenceOffset = vi.fn();
@@ -826,6 +831,21 @@ it('keeps a canvas configured for a new pipeline while the disposed one waits fo
   expect(configured).toBe(false);
 });
 
+it('keeps the raw catcher guide while presenting an earlier progressive HDR denoise', async () => {
+  const pipeline = createPipeline(false);
+  vi.spyOn(mocks.TracePass.latest, 'hasShadowCatcher').mockReturnValue(true);
+  pipeline.activate(); pipeline.trace(new Camera({projection: 'perspective'}), 1); pipeline.drawPostProcess();
+  const compose = mocks.Pass.instances.get('compose')!;
+  const raw = compose.createPass.mock.lastCall![1].catcherBackgroundTex;
+  const denoiser = completedDenoiser();
+  await pipeline.performDenoise!({kind: 'oidn', sceneLinear: true, denoiser}, undefined, 'progressive');
+  const shown = compose.createPass.mock.lastCall![1];
+  expect(shown.catcherBackgroundTex).not.toBe(raw);
+  expect(shown.guideBackgroundTex).toBe(raw);
+  expect(mocks.Pass.instances.get('OIDN raw albedo copy')!.createPass.mock.lastCall![1].guide.texture)
+    .toBe(compose.getOutput('denoiseAlbedo'));
+});
+
 it('keeps flat background and catcher composition on the ordinary display path for custom HDR', async () => {
   const pipeline = createPipeline(false);
   vi.spyOn(mocks.TracePass.latest, 'hasShadowCatcher').mockReturnValue(true);
@@ -855,6 +875,79 @@ it.each(['normal', 'albedo', 'shadowCatcher', 'depth'] as const)('keeps %s diagn
   const denoiser = completedDenoiser(), execute = vi.spyOn(denoiser, 'denoise');
   await pipeline.performDenoise!({kind:'oidn',sceneLinear:false,denoiser},undefined).catch(()=>false);
   expect(execute).not.toHaveBeenCalled();
+  pipeline.dispose();
+});
+
+it.each([false, true])('submits the whole offline batch and verifies every material receipt before publishing (reject %s)', async reject => {
+  const pipeline = createPipeline(false);
+  const camera = new Camera({projection: 'perspective'});
+  const pass = mocks.TracePass.latest;
+  pass.materialQueue = {} as GPUBuffer;
+  const capacity = materialReadbackBytes / graphReceiptBytes;
+  const samples = capacity * 2 + 1;
+  const resolve: (() => void)[] = [];
+  const read = vi.fn((index: number, size: number) => {
+    const data = new Uint32Array(size / Uint32Array.BYTES_PER_ELEMENT);
+    const row = new Uint32Array([1, 1, 1, 1, 0, 1, 0, 0, 1, 0, 0, 0]);
+    for (let i = 0; i < data.length; i += row.length) data.set(row, i);
+    if (reject && index === 1) data[row.length + 4] = 1;
+    return data.buffer;
+  });
+  vi.spyOn(pipeline.device, 'createBuffer').mockImplementation(() => {
+    const index = resolve.length;
+    const ready = new Promise<void>(done => resolve.push(done));
+    return {mapAsync: () => ready, getMappedRange: (_offset: number, size: number) => read(index, size), destroy() {}} as unknown as GPUBuffer;
+  });
+  pipeline.setOfflineRenderOptions({samplesPerBatch: samples, deferPostProcess: true, sampleSequenceOffset: 0});
+  expect(pipeline.trace(camera, samples)).toBe(true);
+  expect(pass.createPass).toHaveBeenCalledTimes(samples);
+  expect(resolve).toHaveLength(3);
+  resolve[0](); resolve[2]();
+  await Promise.resolve();
+  expect(pipeline.trace(camera, samples)).toBe(true);
+  expect(pipeline.getTotalSamplesRendered()).toBe(0);
+  resolve[1]();
+  await Promise.resolve();
+  expect(read).toHaveBeenCalledTimes(3);
+  expect(pipeline.trace(camera, samples)).toBe(reject);
+  expect(pass.rejectMaterialQueue).toHaveBeenCalledTimes(Number(reject));
+  expect(pipeline.getTotalSamplesRendered()).toBe(reject ? 0 : samples);
+  pipeline.dispose();
+});
+
+it.each([false, true])('replays unexpected secondary hits before publishing a batch (fault %s)', async fault => {
+  const pipeline = createPipeline(false);
+  const camera = new Camera({projection: 'perspective'});
+  const pass = mocks.TracePass.latest;
+  pass.materialQueue = {} as GPUBuffer;
+  let extra = false;
+  const getMappedRange = () => new Uint32Array([
+    extra ? 3 : 2, 1, 2, 2, 0, 2, 0, Number(extra), 2, 0, 0, 0,
+    2, 1, 2, 2, Number(extra && fault), 2, 0, 0, 2, 0, 0, 0
+  ]).buffer;
+  vi.spyOn(pipeline.device, 'createBuffer').mockImplementation(() => ({
+    mapAsync: async () => {}, getMappedRange, unmap() {}, destroy() {}
+  }) as unknown as GPUBuffer);
+  pipeline.setOfflineRenderOptions({samplesPerBatch: 2, deferPostProcess: true, sampleSequenceOffset: 7});
+  async function submit(waveBudget: number) {
+    expect(pipeline.trace(camera, 2)).toBe(true);
+    expect(pass.createPass.mock.calls.at(-1)?.at(5)).toBe(waveBudget);
+    await pipeline.pendingTraceChecks!();
+  }
+  await submit(0);
+  expect(pipeline.trace(camera, 2)).toBe(false);
+  pipeline.restartSamples();
+  extra = true;
+  await submit(1);
+  expect(pipeline.trace(camera, 2)).toBe(true);
+  expect(pipeline.getTotalSamplesRendered()).toBe(0);
+  expect(pass.rejectMaterialQueue).toHaveBeenCalledTimes(Number(fault));
+  if (!fault) {
+    extra = false;
+    await submit(0);
+    expect(pipeline.trace(camera, 2)).toBe(false);
+    expect(pipeline.getTotalSamplesRendered()).toBe(2);
+  }
   pipeline.dispose();
 });
 

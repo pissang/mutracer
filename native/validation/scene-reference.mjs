@@ -66,7 +66,7 @@ export async function referenceScene(bytes, sourceRoot) {
     }
     const lightStride = u[0] >= 6 ? 32 : 28;
     for (let i = 0; i < u[7]; i++) {
-        const o = u[12] + i * lightStride, type = u[o], light = type === 0 ? new Rect({ size: [f[o + 5], f[o + 6]], spread: f[o + 7] }) : type === 1 ? new Sphere({ radius: f[o + 5] }) : type === 2 ? new Directional() : type === 3 ? new Spot({ radius: f[o + 5], innerAngle: f[o + 6], outerAngle: f[o + 7] }) : type === 4 ? new Disk({ radius:f[o + 28], normalize:!!u[o + 30] }) : new Cylinder({ radius:f[o + 28], length:f[o + 29], normalize:!!u[o + 30], treatAsLine:!!u[o + 31] });
+        const o = u[12] + i * lightStride, type = u[o], light = type === 0 ? new Rect({ size: [f[o + 5], f[o + 6]], spread: f[o + 7] }) : type === 1 ? new Sphere({ radius: f[o + 5] }) : type === 2 ? new Directional({ angularDiameter: u[0] >= 6 ? f[o + 5] : 0 }) : type === 3 ? new Spot({ radius: f[o + 5], innerAngle: f[o + 6], outerAngle: f[o + 7] }) : type === 4 ? new Disk({ radius:f[o + 28], normalize:!!u[o + 30] }) : new Cylinder({ radius:f[o + 28], length:f[o + 29], normalize:!!u[o + 30], treatAsLine:!!u[o + 31] });
         if (type === 0 && u[o + 8]) light.texture = textures[u[o + 8] - 1];
         if (type === 3 && u[o + 10]) {
             const key = `${u[o + 9]}:${u[o + 10]}`;
@@ -81,7 +81,7 @@ export async function referenceScene(bytes, sourceRoot) {
     const o = u[14], camera = u[o] === 0 ? new Camera({ projection: 'perspective', fov: f[o + 1], near: f[o + 2], far: f[o + 3] }) : new Camera({ projection: 'orthographic', left: f[o + 4], right: f[o + 5], bottom: f[o + 6], top: f[o + 7], near: f[o + 2], far: f[o + 3] });
     [camera.zoom, camera.fStop, camera.focusDistance, camera.sensorHeight, camera.metersPerUnit] = [f[o + 8], f[o + 9], f[o + 10], f[o + 11], f[o + 12]];
     camera.transform = f.slice(o + 16, o + 32);
-    const { initOpenPbrEnergyLut } = await load('renderer/openPbrEnergyLut.browser.js');
+    const { initOpenPbrEnergyLut, getOpenPbrEnergyLutData, packedEnergyLut } = await load('renderer/openPbrEnergyLut.browser.js');
     await initOpenPbrEnergyLut();
     installWebGPUConstants();
     const device = new CaptureDevice();
@@ -141,11 +141,11 @@ export async function referenceScene(bytes, sourceRoot) {
     const {LightHitTree} = await load('renderer/lightHitTree.js');
     const {estimateEnvironmentPower} = await load('renderer/lightSampling.js');
     const {makeRayTraceUniform} = await load('renderer/wgpuSceneUniform.js');
-    // The Web light table carries an extra texel per triangle for graph-emission
-    // instance IDs. Native uses the six-texel record and a 4096-pixel edge cap.
+    // Both tracers retain instance and vertex references for sampled emitters.
+    const emissiveInstanceIndices = true;
     const hitTree = new LightHitTree(lightSampling);
     const lighting = prepareSceneLightSampling(pass._analyticLights, pass._emissiveTriangles,
-        estimateEnvironmentPower(pass._envImageSource), 4096, undefined, undefined, undefined, false, hitTree);
+        estimateEnvironmentPower(pass._envImageSource), 4096, undefined, undefined, undefined, emissiveInstanceIndices, hitTree);
     const analytic = packSceneAnalyticLights(pass._analyticLights, pass._materialData.getLightTexturesIndices(),
         lighting.analyticPmfs, i => lighting.profiles.offsets[i]);
     const {buffer, views} = makeRayTraceUniform();
@@ -163,12 +163,18 @@ export async function referenceScene(bytes, sourceRoot) {
     const logicalBytes = atlasBytes.length / atlas.depthOrArrayLayers * layers;
     if (atlasBytes.subarray(logicalBytes).some(v => v !== 0)) throw new Error('Unused browser atlas layer contains data');
     nativeResources.set(20, atlasBytes.subarray(0, logicalBytes));
+    // Web stores the four interpolation neighbors per texel. Check the entire
+    // upload, then compare the scalar table used by native's R32Float texture.
+    const energy = pass._rayTraceBindGroups[1].descriptor.entries.find(e => e.binding === 9).resource.texture;
+    if (energy.format !== 'rgba32float' || !Buffer.from(textureBytes(energy)).equals(Buffer.from(packedEnergyLut().buffer)))
+        throw new Error('Browser OpenPBR energy texture differs from its packed interpolation table');
+    nativeResources.set(25, new Uint8Array(getOpenPbrEnergyLutData().buffer));
     const stacks = getTraversalStackSizes(nativeTlas, prepared.blases);
     const constants = {...pass._constants, ...sceneTraversalConstants(Math.max(stacks.tlas,32), stacks.blas), MATERIAL_CAPABILITIES: ALL_MATERIAL_SHADER_CAPABILITIES,
         LIGHT_CAPABILITIES: ALL_LIGHT_SHADER_CAPABILITIES};
     updateSceneShaderCapabilities(constants);
     constants.SCENE_CAPABILITIES = retainedShaderCapabilities(constants).SCENE_CAPABILITIES;
-    const nativeShader = wgpuShaderSource(constants, {sampleIndexedRandomJitter:true, transmissionDenoisingGuides:true, pairedTransmissionGuides:true, transparentShadows:true, channelIndependentRis:Boolean(constants.SPECTRAL),
+    const nativeShader = wgpuShaderSource(constants, {emissiveInstanceIndices, nativeAccumulation:true, viewportCapture:false, opaqueReflectionGuides:true, displayAovStorage:true, previewJitter:true, sampleIndexedRandomJitter:true, transmissionDenoisingGuides:true, pairedTransmissionGuides:true, transparentShadows:true, packedPaneFlags:true, channelIndependentRis:Boolean(constants.SPECTRAL),
         shareSpectralPrefix:Boolean(constants.SPECTRAL)&&!!(flags&2),compactVertices:true, hasDisplacement:pass._hasDisplacement, hasAlpha:false,
         hasSceneAlpha:Boolean(constants.HAS_ALPHA),hasAnisotropyDirections:Boolean(constants.USE_ANISOTROPY_DIRECTIONS),
         hasCoatNormals:Boolean(constants.USE_COAT_NORMAL_FRAMES),analyticLightStorage:true,lightTree:hitTree.spatial,blasLayoutMask:1}, true);

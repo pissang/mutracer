@@ -44,7 +44,9 @@ impl GpuScene {
         GpuDevice::wait(&self.gpu.device)?;
         let result = completion.require_success("blocking render");
         self.gpu.release_sampling(&done);
-        if target.restart_sampling(&self.gpu, &completion, result)? {
+        if target.restart_sampling(&self.gpu, &completion, result)?
+            || self.retry_material(target)?
+        {
             return Ok(());
         }
         let gpu_ms = timer
@@ -69,7 +71,7 @@ impl GpuScene {
         end: u32,
         timer: Option<&profiling::GpuTimer>,
         aov: Option<&aov_scheduled::ScheduledAov>,
-        mut tail: Option<&mut std::collections::VecDeque<wgpu::CommandBuffer>>,
+        mut tail: Option<&mut StripQueue>,
     ) -> Result<native_completion::Batch> {
         let trace = dispatch::Trace::target(self, target);
         let started = std::time::Instant::now();
@@ -128,7 +130,12 @@ impl GpuScene {
                 inline_aov: aov_for_sample.filter(|_| target.caustics.is_none()),
             };
             let before = commands.finished.len();
-            let aov_encoded = pass.encode(&mut commands);
+            let material_tail = if target.verifying_material() {
+                tail.take()
+            } else {
+                None
+            };
+            let aov_encoded = pass.encode(&mut commands, material_tail);
             if let Some(c) = &target.caustics {
                 c.after(
                     &mut uploads,
@@ -161,8 +168,8 @@ impl GpuScene {
             {
                 debug_assert!(end == start + 1 && timer.is_none());
                 let keep = if target.caustics.is_some() { 1 } else { ahead };
-                tail.extend(commands.finished.drain(before + keep..));
-                tail.push_back(encoder.finish());
+                tail.extend(commands.finished.drain(before + keep..).map(Strip::Ready));
+                tail.push_back(Strip::Ready(encoder.finish()));
                 target.submit_sampling(&self.gpu, sample, uploads.commands(commands.finished));
                 continue;
             }

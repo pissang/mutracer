@@ -31,7 +31,8 @@ export function snapshotFields(object: object): unknown[] {
   for (const key of Object.keys(object)) {
     const value = (object as Record<string, unknown>)[key];
     values.push(key);
-    if (value instanceof Texture) values.push(...snapshotTexture(value));
+    if (value && typeof value === 'object' && 'revision' in value) values.push(value, value.revision);
+    else if (value instanceof Texture) values.push(...snapshotTexture(value));
     else if (Array.isArray(value) || ArrayBuffer.isView(value)) {
       values.push(...Array.from(value as ArrayLike<number>));
     } else values.push(value);

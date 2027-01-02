@@ -16,7 +16,8 @@ function snapshot(lights: readonly SceneLight[]) {
     if (type !== 'AmbientLight' && type !== 'DirectionalLight' && type !== 'RectLight' && type !== 'SpotLight') return;
     if (type === 'RectLight' && light.texture || type === 'SpotLight' && light.iesProfile) return;
     const shape = type === 'RectLight' ? [...light.transform, ...light.size, light.spread]
-      : type === 'SpotLight' ? [...light.transform, light.radius, light.innerAngle, light.outerAngle] : [];
+      : type === 'SpotLight' ? [...light.transform, light.radius, light.innerAngle, light.outerAngle]
+      : type === 'DirectionalLight' ? [light.angularDiameter] : [];
     const axis = type === 'DirectionalLight' ? Array.from(light.transform).slice(8, 11) : undefined;
     result.push({type, shape, axis, power: light.color.map(c => c * light.intensity)});
   }

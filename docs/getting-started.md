@@ -125,7 +125,7 @@ cameras have no depth of field.
 | `CylinderLight` | `{ length?, radius?, color?, intensity?, normalize?, treatAsLine? }` | Lateral surface around local X; end caps do not emit |
 | `SphereLight` | `{ radius?, color?, intensity? }` | Spherical emitter; radius 0 is a point |
 | `SpotLight` | `{ color?, intensity?, radius?, innerAngle?, outerAngle?, iesProfile? }` | Cone, optional IES emission |
-| `DirectionalLight` | `{ color?, intensity? }` | Emits along local -Z |
+| `DirectionalLight` | `{ color?, intensity?, angularDiameter? }` | Emits along local -Z. Angular diameter ranges from 0 to π radians. The default `0` gives sharp shadows. |
 | `AmbientLight` | `{ color?, intensity? }` | Uniform environment radiance |
 | `EnvironmentLight` | `{ map }` | Equirectangular HDR illumination |
 

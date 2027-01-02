@@ -1,4 +1,5 @@
 import { describe, it, expect } from 'vitest';
+import { createHash } from 'node:crypto';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { NativeSceneEncoder, cameraWords } from '../../native/src/scene-descriptor';
@@ -144,12 +145,17 @@ describe('native scene descriptor boundary', () => {
     });
     it('applies incremental edits exactly like a fresh descriptor without resending geometry', async () => {
         const {scene, camera, geometry, material} = fixture(), enc = encoder();
-        const replica = new DescriptorReplica();
+        const sha256 = (data: Uint8Array) => createHash('sha256').update(data).digest();
+        const replica = new DescriptorReplica(sha256);
         const check = async (delta?: boolean) => {
             const update = await enc.prepare(scene, camera, [320,192]);
             if (delta !== undefined) expect(update.full).toBe(!delta);
             const next = replica.apply(update.parts);
-            expect(next).toEqual(await encoder().encode(scene,camera,[320,192]));
+            const fresh = await encoder().encode(scene,camera,[320,192]);
+            expect(next).toEqual(fresh);
+            const reference = new DescriptorReplica(sha256);
+            reference.apply(rawDescriptorUpdate(undefined, fresh).parts);
+            expect(replica.fingerprint()).toEqual(reference.fingerprint());
             update.accept();
             return update.parts.reduce((n,p)=>n+p.byteLength,0);
         };

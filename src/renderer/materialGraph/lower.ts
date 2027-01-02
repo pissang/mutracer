@@ -1,7 +1,6 @@
-import type MaterialGraph from '../../scene/MaterialGraph.js';
 import type OpenPBRMaterial from '../../scene/OpenPBRMaterial.js';
 import type Texture from '../../scene/Texture.js';
-import {normalizeGraph, type GraphInput} from './normalize.js';
+import type {GraphInput, NormalizedGraph} from './normalize.js';
 import {evaluateNode, numeric, outputValue} from './evaluate.js';
 import {varyingCategory} from './fold.js';
 import {width} from './nodes.js';
@@ -27,9 +26,9 @@ const component=(v:number[],i:number)=>v[i%v.length];
 /** A conservative, lossless slot lowering. Missing resources still use the
  * original graph and its authored image defaults. Normal images explicitly select their
  * world tangent frame instead of the ordinary cotangent convention. */
-export function planDirectMaterial(graph:MaterialGraph, images:Map<string,ImageInfo>,material:MaterialValues={},diagnose?:(reason:string)=>void):DirectMaterial|undefined {
+export function planDirectMaterial(g:NormalizedGraph, images:Map<string,ImageInfo>,material:MaterialValues={},diagnose?:(reason:string)=>void):DirectMaterial|undefined {
   const reject=(reason:string)=>{diagnose?.(reason);return undefined;};
-  const g=normalizeGraph(graph);if(g.diagnostics.length)return reject('invalid-graph');
+  if(g.diagnostics.length)return reject('invalid-graph');
   // Emitters need the installed graph proposal as well as their evaluated coat.
   if(!material.unlit && (['emissionColor','emissionLuminance'].some(p=>p in g.terminal) || (material.emissionLuminance ?? 0)>0 && ['coatColor','coatWeight'].some(p=>p in g.terminal)))return reject('emission-context');
   const values:(Value|undefined)[]=[],failures:(string|undefined)[]=[];

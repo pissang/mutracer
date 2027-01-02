@@ -36,7 +36,7 @@ describe('unified editing query generation', () => {
         expect(values.structs.SurfaceInteraction.size).toBe(272);
         expect(values.structs.OpenPbrPreparedBsdf.size).toBe(736);
         expect(values.structs.Path.size).toBe(96);
-        expect(values.structs.MXResult.size).toBe(432);
+        expect(values.structs.MXResult.size).toBe(464);
         if (unified) {
           expect(values.structs.MaterialQueryState.size).toBe(96);
           expect(values.structs.ScatteringWork.size).toBe(48);

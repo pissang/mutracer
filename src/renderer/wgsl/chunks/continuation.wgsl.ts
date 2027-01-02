@@ -1,7 +1,9 @@
-import {surveyLanes, CONTINUATION_BINDING, probeGroups, probeMasks, probeWords, queueHeaderFields, type PathContinuation} from '../../continuationLayout.js';
+import {guideState} from '../../materialGraph/guideState.js';
+import {materialCall, type MaterialShaderHooks} from '../materialShaderHooks.js';
+import {resumeWidth, graphSlot, surveyLanes, CONTINUATION_BINDING, probeGroups, probeMasks, probeWords, queueHeaderFields, type PathContinuation} from '../../continuationLayout.js';
 
 const nextDepth = 3;
-function pathFlags(surface: boolean) {
+export function pathFlags(surface: boolean) {
   return [
     ...(surface ? [] : ['path.volumeScattered']),
     'path.scatteringMediumEntered', 'path.scatteringIsDelta', 'path.isNextRefraction',
@@ -30,17 +32,7 @@ var<private> surveyBase: u32;
 var<private> surveyBit: u32;
 `;
   return /* wgsl */ `
-struct Continuation {
-  origin: vec3f, near: f32,
-  direction: vec3f, order: i32,
-  li: vec3f, alpha: f32,
-  beta: vec3f, pdf: f32,
-  rng: vec4u,
-  albedo: vec3f, tr: f32,
-  normal: vec3f, pixel: u32,
-  flags: u32, counter: u32, triangle: i32, instance: i32,
-}
-struct PathQueue {${queueHeaderFields}
+${continuationRecord}struct PathQueue {${queueHeaderFields}
   paths: array<Continuation>
 }
 @group(3) @binding(${CONTINUATION_BINDING}) var<storage, read_write> queue: PathQueue;
@@ -109,7 +101,7 @@ export function enqueue(mode: PathContinuation, tracking = false) {
       }
       let index = atomicAdd(&queue.count, 1u);
       if (index >= arrayLength(&queue.paths)) { continue; }
-      let pixel = samplingPixel.x + samplingPixel.y * u32(rtUniform.outputSize.x);
+      let pixel = rasterIndex;
       let flags = ${packed.join(' | ')};
       queue.paths[index] = Continuation(path.ray.o, path.ray.tMin, path.ray.d, path.ray.minOrder,
         path.li, path.alpha, path.beta, path.scatteringPdf, s0,
@@ -178,4 +170,141 @@ export function coordinates(edge: number, mode: PathContinuation, native = false
     let width = u32(outputSize.x);
     coord = vec2u(pixel % width, pixel / width);
   }`;
+}
+
+export const continuationRecord = `struct Continuation {
+  origin: vec3f, near: f32,
+  direction: vec3f, order: i32,
+  li: vec3f, alpha: f32,
+  beta: vec3f, pdf: f32,
+  rng: vec4u,
+  albedo: vec3f, tr: f32,
+  normal: vec3f, pixel: u32,
+  flags: u32, counter: u32, triangle: i32, instance: i32,
+}
+`;
+
+// Both launches consume contiguous blocks of hits. A compute grid is
+// one group tall. The indirect raster can clip its last tile row, so keep
+// that partial row linear to visit each remaining ticket exactly once.
+function graphLaneOffset(edge: number) {
+  if (resumeWidth % edge !== 0) {
+    return `let lane = select(globalId.x * ${edge}u + globalId.y, globalId.x + globalId.y * ${resumeWidth}u, graphQ.resume >= ${resumeWidth}u);`;
+  }
+  const bits: string[] = [];
+  for (let bit = 1; bit < edge; bit *= 2) {
+    bits.push(`((x & ${bit}u) * ${bit}u)`, `((y & ${bit}u) * ${bit * 2}u)`);
+  }
+  return /* wgsl */ `let x = globalId.x;
+    let y = globalId.y;
+    let row = y & ~${edge - 1}u;
+    let morton = ${bits.join(' | ') || '0u'};
+    var lane = row * ${resumeWidth}u + (x & ~${edge - 1}u) * ${edge}u + morton;
+    if (graphQ.resume >= ${resumeWidth}u && (row + ${edge}u) * ${resumeWidth}u > graphQ.attempted - graphQ.first) {
+      lane = x + y * ${resumeWidth}u;
+    }`;
+}
+
+export function graphCoordinates(edge: number, splitPair = false) {
+    return /* wgsl */ `
+  if (graphQ.resume != 0u) {
+    ${graphLaneOffset(edge)}
+    let ticket = graphQ.first + lane;
+    if (ticket >= graphQ.attempted) { return; }
+    let index = graphIndex(ticket);
+    atomicAdd(&graphQ.resumed, 1u);${splitPair ? `
+    let layer = ${graphSlot('index')}.layer;
+    // A fresh guide has no surface to restore. Positive depths restore
+    // their own hits in pairedGuide, after this dispatch.
+    if (layer == 0) { atomicAdd(&graphQ.fast, 1u); }
+    if (layer >= 0) { return; }` : ''}
+    let pixel = ${graphSlot('index')}.pixel;
+    let width = u32(outputSize.x);
+    coord = vec2u(pixel % width, pixel / width);
+    graphLast = index + 1u;
+    graphFast = ${splitPair ? 'true' : graphSlot('index') + '.layer < 0'};
+    graphReady = true;
+  }`;
+}
+
+// The material boundary is after traversal and before any material or light
+// draws. In particular depth has not advanced yet for a secondary surface.
+export function surfaceLoop(mode: PathContinuation | undefined, deferred: boolean, lightTree: boolean, viewport: boolean, paired: boolean) {
+  if (deferred) return `  var startEvent = 0;
+${graphRestore(true, lightTree, viewport, paired)}  for (var event = startEvent; event <= eventLimit; event++) {`;
+  return mode ? restore(mode) : '  for (var event = 0; event <= eventLimit; event++) {';
+}
+
+export function surfaceMaterial(hooks: MaterialShaderHooks, lightTree: boolean, viewport: boolean, paired: boolean) {
+  return `    ${graphQuery('surface', lightTree, viewport, paired)}
+    graphMiss = !si.hit;
+    ${materialCall('&ma', 'si', hooks)}
+    graphMiss = false;
+    if (graphSuspended) { return vec4f(0); }
+`;
+}
+
+function graphFlags(surface: boolean) {
+  return pathFlags(surface).concat(surface ? ['sampleIgnored'] : ['resample', 'previewLighting']);
+}
+
+export function graphRestore(surface: boolean, lightTree: boolean, viewport = false, paired = false) {
+  const flags = graphFlags(surface);
+  const unpack = (name: string) => `${name} = (p.flags & ${1 << flags.indexOf(name)}u) != 0u;`;
+  return /* wgsl */ `
+  if (graphFast) {
+    let h = &${graphSlot('graphLast-1u')};
+    hashedCounter = (*h).counter;${surface ? `
+    // main already reconstructed the initial camera path.
+    if ((*h).layer != -1) {` : ''}
+    let tail = &${graphSlot('graphLast-1u', 'tails')};
+    let p = (*tail).path;
+    path.ray = Ray(p.origin, p.near, p.direction, p.order);
+    path.li = p.li; path.alpha = p.alpha; path.beta = p.beta; path.scatteringPdf = p.pdf;
+${lightTree ? '    path.lightTreeOrigin = (*tail).origin;' : ''}
+    ${(surface ? flags : pathFlags(false)).map(unpack).join('\n    ')}
+    samplingBounce = (*tail).sampling; bounceIndex = (*tail).bounce;
+    depth = -2 - (*h).layer;
+    ${surface ? `(*outAux).albedo = p.albedo; (*outAux).normal = p.normal;
+    startEvent = i32(p.flags >> 16u);
+    ${guideState(false, viewport, paired)}` : `${unpack('resample')}
+    first = false; query = true; event = i32(p.flags >> 16u);
+    ${unpack('previewLighting')}
+    ${guideState(false, false, false)}`}${surface ? '\n    }' : ''}
+  }
+`;
+}
+
+export function graphQuery(kind: 'surface' | 'volume' | 'secondary', lightTree: boolean, viewport = false, paired = false) {
+  const surface = kind === 'surface';
+  const camera = kind === 'volume';
+  const flags = graphFlags(surface);
+  return /* wgsl */ `if (graphReady) {${!camera ? '' : `
+        if (first) { layer = ${graphSlot('graphLast-1u')}.layer; }`}
+        restoreSurface(&si, path.ray);
+      } else {
+        intersectScene(path.ray, &si, depth, event != 0, path.isNextRefraction, ${surface ? 'event == 0' : camera ? 'first && layer == 0' : 'false'});
+        if (saveSurface(&si,${camera ? 'select(-1, layer, first)' : '-1'})) {
+          if (graphSave != 0u${camera ? ' && !first' : ''}) {
+            ${surface ? '' : 'if (split) { atomicAdd(&graphQ.misses,1u); }'}
+            let h = &${graphSlot('graphSave-1u')};
+            // Nonnegative layers belong to the volume walk. Reserve -1 for
+            // a fresh camera path and encode every saved depth below it.
+            ${surface ? `if (event == 0) {
+              (*h).layer = -1;
+            } else {` : ''}
+            let tail = &${graphSlot('graphSave-1u', 'tails')};
+            (*h).layer = -2 - depth;
+            ${guideState(true, viewport, paired)}
+            (*tail).sampling = samplingBounce; (*tail).bounce = bounceIndex;
+            let flags = ${flags.map((v,i)=>`select(0u,${1<<i}u,${v})`).join(' | ')};
+            (*tail).path = GraphPath(path.ray.o,path.ray.tMin,path.ray.d,path.ray.minOrder,path.li,path.alpha,
+              path.beta,path.scatteringPdf,${surface ? '(*outAux).albedo,1.,(*outAux).normal' : `select((*outAux).albedo,graphAlbedo,!followGuide && graphTr<1.),graphTr,
+              select((*outAux).normal,graphNormal,!followGuide && graphTr<1.)`},flags | (u32(event)<<16u));
+            ${lightTree ? '(*tail).origin = path.lightTreeOrigin;' : ''}${surface ? '\n            }' : ''}
+            ${surface ? viewport && !paired ? 'if (si.albedoSampled) { accumulateGuideMaterial((*h).pixel); }' : '' : '(*tail).maximum = graphMax;'}
+          }
+          return vec4f(0);
+        }
+      }`;
 }

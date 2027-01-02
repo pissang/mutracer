@@ -18,8 +18,6 @@ use std::{
 };
 
 const SCENE_ABI: u32 = mutracer_native::layout::version::SCENE as u32;
-const MAX_HEADER: usize = 1024 * 1024;
-const MAX_PAYLOAD: usize = 512 * 1024 * 1024;
 
 fn invalid(pointer: &str, message: impl Into<String>) -> Error {
     Error::validation(pointer, message, "See the version 1 stdio protocol.")
@@ -430,7 +428,7 @@ impl Session {
                     writer,
                     json!({"type":"ok","id":id,"protocol":1,"shotVersion":1,"descriptorVersions":[SCENE_ABI],
                     "capabilities":["shot-json","descriptor-v9","asset-path","asset-bytes","shot-edit","png","oidn","image-decode","exr","render-settings","display-settings","frame-sample-sequence","check-settings","settings-fps","oidn-clean-aux-large","structured-warnings","temporal-offline","oidn3-temporal","descriptor-camera","optional-scene-hash","descriptor-delta","async-png","experimental-capture","capture-region","experimental-sample-tiles","experimental-artifact-scan"],
-                    "maxHeaderBytes":MAX_HEADER,"maxPayloadBytes":MAX_PAYLOAD,"build":env!("MUTRACER_CLI_BUILD_ID")}),
+                    "maxHeaderBytes":MAX_HEADER,"maxPayloadBytes":MAX_PAYLOAD,"maxDescriptorBytes":MAX_DESCRIPTOR,"build":env!("MUTRACER_CLI_BUILD_ID")}),
                     None,
                 )
             }

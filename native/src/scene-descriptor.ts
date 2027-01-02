@@ -13,16 +13,24 @@ import { normalizeGraph } from '../../src/renderer/materialGraph/normalize';
 import { flattenGraph } from '../../src/renderer/materialGraph/flatten';
 import { textureWrapIndex } from '../../src/scene/TextureState';
 import {hostGeometries,hostTextures} from './scene-descriptor-resources';
-import { changedWordSpans, descriptorUpdate, fullPacketParts, type WordSpan } from './descriptor-transport';
+import { changedWordSpans, descriptorUpdate, fullPacketParts, type DescriptorReplica, type WordSpan } from './descriptor-transport';
 const EMPTY_PIXELS = new Uint8Array();
 const NONE = 0xffffffff;
 const colorMaps = new Set(['map', 'emissiveMap', 'fuzzColorMap', 'specularColorMap']);
 const aliases: Record<string, string> = { opacity: 'geometryOpacity', thinWalled: 'geometryThinWalled' };
 interface MaterialRange { start: number; end: number; records: WordSpan[]; }
+interface Payload {
+    source: ArrayLike<number>;
+    length: number;
+    revision?: number;
+    owner?: object;
+    field?: number;
+    itemSize?: number;
+}
 interface Encoding {
     length: number;
     records: Map<number, Uint32Array>;
-    payloads: Map<number, { source: ArrayLike<number>; length: number }>;
+    payloads: Map<number, Payload>;
     materials: OpenPBRMaterial[];
     textureOrder: Texture[];
     materialRanges: MaterialRange[];
@@ -33,7 +41,7 @@ class LayoutChanged extends Error {}
 class Words {
     chunks: {at: number; data: Uint32Array}[] = [];
     records: Map<number, Uint32Array>;
-    payloads = new Map<number, {source: ArrayLike<number>; length: number}>();
+    payloads = new Map<number, Payload>();
     length = 0;
     materials: OpenPBRMaterial[] = [];
     textureOrder: Texture[] = [];
@@ -64,6 +72,14 @@ class Words {
         if (!payload) this.records.set(at, words);
         return at;
     }
+    instancePayload(owner: object, data: Float32Array, revision: number) {
+        const old = this.previous?.payloads.get(this.length);
+        if (old?.owner === owner && old.revision === revision && old.source === data && old.length === data.length)
+            return this.reusePayload(data.length);
+        const at = this.append(data, true, true, false);
+        this.payloads.set(at, {source:data, length:data.length, owner, revision});
+        return at;
+    }
     bytes(data: Uint8Array, payload = false) {
         const at = this.length, length = Math.ceil(data.byteLength / 4);
         if (payload) {
@@ -78,8 +94,7 @@ class Words {
         if (!payload) this.records.set(at, words);
         return at;
     }
-    // Geometry is unchanged according to the detector. Preserve its allocation
-    // without walking attributes or retaining a second serialized copy.
+    // The source and revision match. Retain the range without walking it.
     reusePayload(length: number) {
         const at = this.length, old = this.previous?.payloads.get(at);
         if (!old || old.length !== length) throw new LayoutChanged();
@@ -108,13 +123,15 @@ class Words {
         if (this.length > NONE) throw new Error('Scene exceeds the SDK descriptor word limit');
         return fullPacketParts(this.length, this.chunks.slice().sort((a,b)=>a.at-b.at).map(chunk=>chunk.data));
     }
-    deltaSpans(): WordSpan[] {
+    deltaSpans(replica?: DescriptorReplica): WordSpan[] {
         if (this.length !== this.previous?.length) throw new LayoutChanged();
         const spans: WordSpan[] = [];
         for (const {at, data} of this.chunks) {
             const old = this.previous?.records.get(at);
             if (!data.length) continue;
-            if (!old || old.length !== data.length) spans.push({at,data});
+            if (replica && this.payloads.has(at)) {
+                for (const span of replica.changedPayload(at, data)) spans.push(span);
+            } else if (!old || old.length !== data.length) spans.push({at,data});
             else for (const span of changedWordSpans(old,data,at)) spans.push(span);
         }
         return spans.sort((a,b)=>a.at-b.at);
@@ -138,8 +155,13 @@ export class NativeSceneEncoder {
     detect(scene: Scene) { return this.detector.detect(scene); }
     async prepare(scene: Scene, camera: Camera, size: [number, number], changes = this.detect(scene)) {
         let w: Words, spans: WordSpan[] | undefined;
-        if (this.committed && changes.meshes !== 'full') {
-            try {w = await this.build(scene, camera, size, this.committed, changes); spans = w.deltaSpans();}
+        // Replacing a geometry or attribute can invalidate the scene tracker
+        // while preserving the descriptor layout. Check every payload boundary
+        // before retaining offsets in that case.
+        const checkLayout = changes.meshes === 'full' && !changes.membershipOnly && !changes.added.length &&
+            this.committed?.records.get(0)?.[H.MESH_COUNT] === scene.meshes.length;
+        if (this.committed && (changes.meshes !== 'full' || checkLayout)) {
+            try {w = await this.build(scene, camera, size, this.committed, changes); spans = w.deltaSpans(this.replica);}
             catch (error) {if (!(error instanceof LayoutChanged)) throw error; w = await this.build(scene, camera, size);}
         } else {w = await this.build(scene, camera, size);}
         const snapshot = w.snapshot();
@@ -164,7 +186,7 @@ export class NativeSceneEncoder {
     private graphs = new WeakMap<OpenPBRMaterial, {graph: NonNullable<OpenPBRMaterial['graph']>; revision: number; normalized: ReturnType<typeof normalizeGraph>; ir: ReturnType<typeof flattenGraph>}>();
     private canonicalPixels = new WeakMap<Texture, Map<string, {raw: Uint8Array | Float32Array; linear: boolean; data: Uint8Array | Float32Array}>>();
     private skyCache = new Map<string, Promise<EnvironmentMapSource>>();
-    constructor(private sky: SkyResolver, private imagePixels?: ImagePixels, private ids: 'scene' | 'ordered' = 'scene') { }
+    constructor(private sky: SkyResolver, private imagePixels?: ImagePixels, private ids: 'scene' | 'ordered' = 'scene', private replica?: DescriptorReplica) { }
     private readPixels(texture: Texture): Uint8Array | Float32Array {
         const cached = this.pixels.get(texture);
         if (cached?.image === texture.image && cached.version === texture.version)
@@ -310,10 +332,18 @@ export class NativeSceneEncoder {
                     continue;
                 const n = key === 'tangent' ? 4 : key === 'color' || key === 'position' || key === 'normal' ? 3 : key === 'uv' || key === 'uv1' ? 2 : 1;
                 const count = attr.array.length / attr.itemSize;
-                if (previous && !changes?.geometries.includes(g)) {gs.u[o + field] = w.reusePayload(count * n); continue;}
+                const topology = key === 'indices' || key === 'materialIndex';
+                const revision = topology ? g.topologyVersion : g.version;
+                const old = previous?.payloads.get(w.length);
+                if (previous && changes?.meshes === 'full' && (old?.field !== field || old.length !== count * n)) throw new LayoutChanged();
+                if (old && old.owner === g && old.field === field && old.itemSize === attr.itemSize &&
+                    old.source === attr.array && old.revision === revision) {
+                    gs.u[o + field] = w.reusePayload(count * n);
+                    continue;
+                }
                 const values = attr.itemSize === n ? attr.array : Array.from({ length: count * n }, (_, j) => j % n < attr.itemSize ? attr.array[Math.floor(j / n) * attr.itemSize + j % n] : 1);
-                gs.u[o + field] = w.append(values, key !== 'indices' && key !== 'materialIndex', true, false);
-                w.payloads.set(gs.u[o + field], {source:attr.array, length:values.length});
+                gs.u[o + field] = w.append(values, !topology, true, false);
+                w.payloads.set(gs.u[o + field], {source:attr.array, length:values.length, revision, owner:g, field, itemSize:attr.itemSize});
             }
         });
         scene.meshes.forEach((mesh, i) => { const o = i * MESH.WORDS; ms.u[o + MESH.GEOMETRY] = geometryIds.get(mesh.geometry)!; ms.u[o + MESH.MATERIAL] = materialIds.get(mesh.materials[0] as OpenPBRMaterial)!; ms.f.set(mesh.transform, o + MESH.TRANSFORM); ms.u[o + MESH.FLAGS] = Number(!mesh.visible); ms.u[o + MESH.MATERIAL_COUNT] = mesh.materials.length; ms.u[o + MESH.MATERIAL_TABLE] = w.append(mesh.materials.map(m => materialIds.get(m as OpenPBRMaterial)!)); });
@@ -323,11 +353,25 @@ export class NativeSceneEncoder {
             const batches = w.reserve(scene.meshes.length * 4);
             h[H.BATCH_OFFSET] = batches.at;
             scene.meshes.forEach((mesh, i) => { const data = mesh.instanceData, o = i * 4; batches.u[o] = data?.count ?? NONE; if (data) {
-                batches.u[o + 1] = w.append(data.transforms, true, true, !changes?.transforms.includes(mesh));
+                // Moving the parent also appears in changes.transforms, but
+                // leaves the local instance matrices untouched.
+                batches.u[o + 1] = w.instancePayload(mesh, data.transforms, data.transformsVersion);
                 if (data.colors)
-                    batches.u[o + 2] = w.append(data.colors, true, true, !changes?.colors.includes(mesh as never));
+                    batches.u[o + 2] = w.instancePayload(mesh, data.colors, data.colorsVersion);
             } });
         }
+        const appendGraph = (graph: NonNullable<typeof graphData[number]>) => {
+            const record = w.reserve(GRAPH.WORDS), u = record.u, ir = graph.ir;
+            u[GRAPH.VERSION] = ir.version;
+            for (const [data, count, offset, stride, floats] of [[ir.nodes, GRAPH.NODE_COUNT, GRAPH.NODES, 5, false], [ir.inputs, GRAPH.INPUT_COUNT, GRAPH.INPUTS, 5, false], [ir.terminal, GRAPH.TERMINAL_COUNT, GRAPH.TERMINALS, 3, false], [ir.parameters, GRAPH.PARAMETER_COUNT, GRAPH.PARAMETERS, 4, true], [graph.slots, GRAPH.TEXTURE_COUNT, GRAPH.TEXTURES, 1, false]] as const) {
+                u[count] = data.length / stride;
+                u[offset] = data.length ? w.append(data, floats) : 0;
+            }
+            const ids = w.reserve(graph.normalized.nodes.length * 2);
+            u[GRAPH.AUTHOR_IDS] = ids.at;
+            graph.normalized.nodes.forEach((node, j) => { const text = new TextEncoder().encode(node.id); ids.u[j * 2] = w.bytes(text); ids.u[j * 2 + 1] = text.length; });
+            return record.at;
+        };
         materials.forEach((material, i) => {
             const start = w.length;
             const old = previous?.materialRanges[i];
@@ -361,18 +405,7 @@ export class NativeSceneEncoder {
                     extensions.f.set(p.key === 'displacementStepSize' && value === 0 ? [Math.abs(material.displacementScale) > 1e-6 ? Math.abs(material.displacementScale) / 32 : .01] : typeof value === 'number' ? [value] : value as number[], at + 1);
             });
             const graph = graphData[i];
-            if (graph) {
-                const record = w.reserve(GRAPH.WORDS), u = record.u, ir = graph.ir;
-                mats.u[o + M.GRAPH] = record.at;
-                u[GRAPH.VERSION] = ir.version;
-                for (const [data, count, offset, stride, floats] of [[ir.nodes, GRAPH.NODE_COUNT, GRAPH.NODES, 5, false], [ir.inputs, GRAPH.INPUT_COUNT, GRAPH.INPUTS, 5, false], [ir.terminal, GRAPH.TERMINAL_COUNT, GRAPH.TERMINALS, 3, false], [ir.parameters, GRAPH.PARAMETER_COUNT, GRAPH.PARAMETERS, 4, true], [graph.slots, GRAPH.TEXTURE_COUNT, GRAPH.TEXTURES, 1, false]] as const) {
-                    u[count] = data.length / stride;
-                    u[offset] = w.append(data, floats);
-                }
-                const ids = w.reserve(graph.normalized.nodes.length * 2);
-                u[GRAPH.AUTHOR_IDS] = ids.at;
-                graph.normalized.nodes.forEach((node, j) => { const text = new TextEncoder().encode(node.id); ids.u[j * 2] = w.bytes(text); ids.u[j * 2 + 1] = text.length; });
-            }
+            if (graph) mats.u[o + M.GRAPH] = appendGraph(graph);
             w.recordMaterial(start,firstChunk);
         });
         const pixelOffsets = new Map<Uint8Array | Float32Array, number>();
@@ -392,6 +425,8 @@ export class NativeSceneEncoder {
                 ls.f[o + L.SPREAD_OR_OUTER] = light.spread;
                 ls.u[o + L.TEXTURE] = light.texture ? textureId(light.texture as Texture) + 1 : 0;
             }
+            if (light.type === 'DirectionalLight')
+                ls.f[o + L.SIZE] = light.angularDiameter;
             if (light.type === 'SphereLight' || light.type === 'SpotLight')
                 ls.f[o + L.SIZE] = light.radius;
             if (light.type === 'DiskLight' || light.type === 'CylinderLight') {
@@ -417,6 +452,18 @@ export class NativeSceneEncoder {
         h[H.BACKGROUND_TEXTURE] = Array.isArray(background) ? 0 : backgroundId + 1;
         header.f.set(Array.isArray(background) ? background : [0, 0, 0, 1], H.BACKGROUND_COLOR);
         const envLight = scene.lights.find(light => light.type === 'EnvironmentLight');
+        if (envLight?.type === 'EnvironmentLight') {
+            if (envLight.cameraGraph && !envLight.radianceGraph) throw Error('cameraGraph requires radianceGraph');
+            for (const [port, graph] of [[H.ENVIRONMENT_GRAPH, envLight.radianceGraph], [H.CAMERA_GRAPH, envLight.cameraGraph]] as const) {
+                if (!graph) continue;
+                const normalized = normalizeGraph(graph);
+                h[port] = appendGraph({normalized, ir: flattenGraph(normalized), slots: []});
+            }
+            if (envLight.radianceGraph && background === undefined) {
+                h[H.BACKGROUND_TEXTURE] = 0;
+                h[H.QUALITY_FLAGS] |= 4;
+            }
+        }
         const transform = envLight?.type === 'EnvironmentLight' ? envLight.transform : undefined;
         const yaw = transform ? Math.atan2(transform[8], transform[10]) : 0;
         const described = background && !Array.isArray(background) && 'type' in background ? background : undefined;

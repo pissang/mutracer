@@ -14,11 +14,17 @@ starts immediately after the payload. For example, an asset with 5 bytes has
 prefix `05 00 00 00`, then the 5 asset bytes. An absent `bytes` field means
 there is no length prefix or payload. Read from one buffered stream throughout.
 
+The worker accepts payloads up to `maxPayloadBytes` (512 MiB). For scene
+requests in `descriptor-v9` or `descriptor-delta` format, use
+`maxDescriptorBytes` (1,536 MiB) for both the packet and the reconstructed
+descriptor. Reject a `hello` reply if `maxDescriptorBytes` is missing or
+is not a positive unsigned 32-bit integer.
+
 ## Requests
 
 | Type | Fields | Final reply |
 | --- | --- | --- |
-| `hello` | `protocol: 1` | `ok` with `protocol`, `shotVersion`, `descriptorVersions`, `capabilities`, `maxHeaderBytes` and `maxPayloadBytes` |
+| `hello` | `protocol: 1` | `ok` with `protocol`, `shotVersion`, `descriptorVersions`, `capabilities`, `maxHeaderBytes`, `maxPayloadBytes` and `maxDescriptorBytes` |
 | `scene` | `format: "shot-json" \| "descriptor-v9" \| "descriptor-delta"`, `bytes`, optional `baseDir` for shot JSON and `skipSceneHash` (default `false`) | `ok` with `sceneHash` unless skipped. Replaces the scene and clears prior edits. |
 | `camera` | `bytes`, a 128-byte `mt_camera_v4` record | `ok`; replaces the current descriptor's camera until the next `scene`. Send it instead of the whole descriptor when only the camera moves |
 | `asset` | `name`, `format: "gltf" \| "image" \| "hdr" \| "exr"`, and either `path` or `bytes` | `ok`; registers a resource for later scene input |

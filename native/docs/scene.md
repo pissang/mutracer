@@ -156,16 +156,18 @@ Assign a normalized `MaterialGraph` with `OpenPbrMaterial::set_graph` (Rust) or
 `mt_scene_material_set_graph` (C), then submit and update the scene. `None` / a
 null graph restores the material's constants and maps. Graphs use the browser's
 [MaterialX node and terminal subset](../../docs/material-graphs.md)
-on both Software and HWRT, including surface and shadow opacity. HSV conversions
-and `hsvadjust` accept color3/color4 and preserve alpha. The
+on both Software and HWRT. Surface and shadow opacity may differ. A graph can
+supply both base and coat normals. Lit emission and coat absorption support
+UVs, position and interpolated vertex normals. HSV conversions and `hsvadjust`
+accept color3/color4 and preserve alpha. See the
 [C graph declarations](../include/mutracer-material-graph.h) and
-[scene format](scene-format.md#material-graphs-v8) describe the normalized input; this API
-does not read XML. `fold_constants` / `mt_material_graph_fold` can resolve
-uniform terminal values without a GPU.
+[scene format](scene-format.md#material-graphs-v8) for the normalized input.
+This API does not read XML. Use `fold_constants` or `mt_material_graph_fold`
+to resolve uniform terminal values without a GPU.
 
 Numeric and retained-texture edits can commit incrementally. Node, connection,
 type or terminal changes require full preparation. A new shader can take much
-longer than a parameter edit; unchanged camera, size and render settings let the
+longer than a parameter edit. Unchanged camera, size and render settings let the
 installed graph keep sampling while it prepares. Only the latest request
 installs, and installation restarts accumulation for every affected render.
 Invalid graphs retain the installed graph, or use constants and maps when no
@@ -178,13 +180,16 @@ Read located errors from `Engine::diagnostics().material_graphs` or
 `mt_engine_material_graph_diagnostics`. With light tracing or photon mapping,
 graph-driven specular or coverage inputs keep their graph shading on receivers
 but exclude that material from the caustic caster set, matching the browser.
-The existing lit-emission graph fallback still applies. Author IDs provide
-diagnostic locations; graph-wide compilation errors have an empty node and port.
+In these modes lit emission and its coat absorption use constant values.
+Author IDs identify diagnostic locations. Graph-wide compilation errors
+have an empty node and port.
 
-Graph parameters and generated shaders add memory and compilation cost. Graph
-textures share the ordinary texture limits and budget, including the full UDIM
-grid. Reusing one structure with different parameter values avoids shader
-compilation. Restarting the application can require compilation again.
+Native automatically chooses between GPU interpretation and specialized
+shaders for each graph structure. Large graphs can still delay the first
+frame or slow sampling. Sharing a structure across materials with different
+parameters saves compilation work. Restarting the application can require
+compilation again. Graph textures share the ordinary texture limits and
+budget, including the full UDIM grid.
 
 ## Visibility
 

@@ -1,4 +1,5 @@
 import {INSTANCE_VEC4_STRIDE} from '../../src/renderer/bvhAccel.js';
+import {graphSlot} from '../../src/renderer/continuationLayout.js';
 import {materialAlphaModeConstants} from '../../src/renderer/materialConstants.js';
 import {GROUP, HWRT_BINDING} from './layout.js';
 import {cameraJitterWgsl} from '../../src/renderer/wgsl/chunks/sampling.wgsl.js';
@@ -39,6 +40,9 @@ fn mtTriangle(index: vec3i) -> Triangle {
   return Triangle(vertexPosition(index.x),
     vertexPosition(index.y),
     vertexPosition(index.z));
+}
+fn mtTriangleNormal(tri: Triangle) -> vec3f {
+  return normalize(cross(tri.p1 - tri.p0, tri.p2 - tri.p0));
 }
 fn mtWorldToLocal(instance: i32) -> mat4x4f {
   return mat4x4f(instancesBuffer[instance * 10 + 1], instancesBuffer[instance * 10 + 2],
@@ -84,7 +88,7 @@ ${flat ? flatTriangleCandidate(features) : /* wgsl */ `
     let w2l = mtWorldToLocal(instance);
     let o = (w2l * vec4f(ray.o, 1.0)).xyz;
     let d = (w2l * vec4f(ray.d, 0.0)).xyz;
-    var normal = normalize(cross(tri.p1 - tri.p0, tri.p2 - tri.p0));
+    var normal = mtTriangleNormal(tri);
     var barycentric = vec3f(1.0 - candidate.barycentrics.x - candidate.barycentrics.y, candidate.barycentrics);
     var t = candidate.t;
     var micro = false;
@@ -99,7 +103,7 @@ ${features.hasDisplacement ? /* wgsl */ `
       tri.p0 += n0 * matData.displacementBias;
       tri.p1 += n1 * matData.displacementBias;
       tri.p2 += n2 * matData.displacementBias;
-      normal = normalize(cross(tri.p1 - tri.p0, tri.p2 - tri.p0));
+      normal = mtTriangleNormal(tri);
       let minMaxH = bitcast<i32>(bvhBuffer[record].w);
       if (abs(insData.w) > 0.0 && minMaxH > 0) {
         let map = i32(matData.displacementMapIndex);
@@ -168,19 +172,25 @@ ${diagnostic ? `    if (instance == mtWantedInstance && record == mtWantedRecord
   if (hit.kind == RAY_QUERY_INTERSECTION_GENERATED) { return generated; }
   let instance = i32(hit.instance_custom_data);
   let record = mtRecord(instance, hit.primitive_index);
-  let tri = mtTriangle(mtIndices(instance, record));
   let barycentric = vec3f(1.0 - hit.barycentrics.x - hit.barycentrics.y, hit.barycentrics);
-  let normal = normalize(cross(tri.p1 - tri.p0, tri.p2 - tri.p0));
+  // A flat hit only needs identity and barycentrics until tie resolution
+  // finishes. mtComplete loads its vertices once for both normal and shading.
+  let normal = ${flat ? 'vec3f(0.0)' : 'mtTriangleNormal(mtTriangle(mtIndices(instance, record)))'};
   return MtHit(hit.kind, hit.t, instance, record, barycentric, normal, false);
 }
 
 fn mtClosest(ray: Ray, limit: f32, onlyInstance: i32, skipRecord: i32, skipInstance: i32,
     doubleSided: bool, isRefractionRay: bool, resolveCoincident: bool) -> MtHit {
   let queryHash = hashedCounter;
-  var miss: MtHit;
-  let nearest = mtTrace(ray, limit, false, onlyInstance, skipRecord, skipInstance, doubleSided, isRefractionRay, miss, queryHash);
-  if (!resolveCoincident || nearest.kind == RAY_QUERY_INTERSECTION_NONE) { return nearest; }
-  return mtTrace(ray, limit, false, onlyInstance, skipRecord, skipInstance, doubleSided, isRefractionRay, nearest, queryHash);
+  // Keep nearest-hit and bounded tie resolution at one query site. Both
+  // passes use the original seed, including for displaced primitives.
+  var best: MtHit;
+  let passes = select(1, 2, resolveCoincident);
+  for (var passIndex = 0; passIndex < passes; passIndex++) {
+    best = mtTrace(ray, limit, false, onlyInstance, skipRecord, skipInstance, doubleSided, isRefractionRay, best, queryHash);
+    if (best.kind == RAY_QUERY_INTERSECTION_NONE) { break; }
+  }
+  return best;
 }
 fn mtSurfaceMaterial(fallback: i32, index: vec3i, barycentric: vec3f, record: i32) -> i32 {
   let savedHash = hashedCounter;
@@ -188,23 +198,55 @@ fn mtSurfaceMaterial(fallback: i32, index: vec3i, barycentric: vec3f, record: i3
   hashedCounter = savedHash;
   return material;
 }
-fn mtComplete(ray: Ray, si: ptr<function, SurfaceInteraction>, hit: MtHit) {
+fn mtComplete(ray: Ray, si: ptr<function, SurfaceInteraction>, hit: MtHit, resolvedMaterial: i32) {
   (*si).hit = false;
   if (hit.kind == 0u) { return; }
   let w2l = mtWorldToLocal(hit.instance);
   let o = (w2l * vec4f(ray.o, 1.0)).xyz;
   let d = (w2l * vec4f(ray.d, 0.0)).xyz;
+  mtCompleteAt(si, hit, o + hit.t * d, resolvedMaterial);
+}
+fn mtCompleteAt(si: ptr<function, SurfaceInteraction>, hit: MtHit, localPos: vec3f, resolvedMaterial: i32) {
   let index = mtIndices(hit.instance, hit.record);
   (*si).triangleIndex = hit.record;
   (*si).rayT = hit.t;
   (*si).sourceOrder = hit.instance;
-  completeSurfaceInteraction(si, mtTriangle(index), hit.barycentric, index, hit.micro,
-    hit.instance, hit.normal, o + hit.t * d, -1);
+  let tri = mtTriangle(index);
+  let normal = ${flat ? 'mtTriangleNormal(tri)' : 'hit.normal'};
+  completeSurfaceInteraction(si, tri, hit.barycentric, index, hit.micro,
+    hit.instance, normal, localPos, resolvedMaterial);
 }
 fn intersectScene(ray: Ray, si: ptr<function, SurfaceInteraction>, bounces: i32, doubleSided: bool, isRefractionRay: bool, resolveCoincident: bool) {
-  let hit = mtClosest(ray, RAY_MAX_DISTANCE, -1, (*si).triangleIndex, (*si).instanceIndex, doubleSided, isRefractionRay, resolveCoincident);
+${features.materialHooks?.compactHit && flat ? `  var hit: MtHit;
+  var resolvedMat = -1;
+  if (graphReady) {
+    let h = &${graphSlot('graphLast-1u')};
+    hit.kind = 1u; hit.t = (*h).distance; hit.instance = (*h).instance; hit.record = (*h).triangle;
+    hit.barycentric = vec3f((*h).bx, (*h).by, (*h).bz); hit.micro = false;
+    mtCompleteAt(si, hit, (*h).position, (*h).material);
+    return;
+  } else {
+    hit = mtClosest(ray, RAY_MAX_DISTANCE, -1, (*si).triangleIndex, (*si).instanceIndex, doubleSided, isRefractionRay, resolveCoincident);
+${pathDiagnostic ? `    mtPathRecord(ray, (*si).albedoSampled, hit.kind != 0u, hit.instance, hit.record, hit.t, hit.barycentric, bounces, doubleSided, isRefractionRay, (*si).triangleIndex);` : ''}
+    if (hit.kind != 0u) {
+      let fallback = i32(unpackMaterialIndex(bitcast<i32>(instancesBuffer[hit.instance * 10].z)).x);
+      let matIdx = triangleMaterial(fallback, hit.record);
+      if (materialsBuffer[matIdx]._padding1 != 0.0) {
+        let w2l = mtWorldToLocal(hit.instance);
+        let localPos = (w2l * vec4f(ray.o, 1.0)).xyz + hit.t * (w2l * vec4f(ray.d, 0.0)).xyz;
+        (*si).hit = true; (*si).triangleIndex = hit.record; (*si).rayT = hit.t;
+        (*si).sourceOrder = hit.instance; (*si).instanceIndex = hit.instance;
+        (*si).materialIndex = matIdx; (*si).barycentrics = hit.barycentric.xy;
+        // Preserve the ray query's third weight and the unprojected local hit.
+        (*si).barycentricZ = hit.barycentric.z; (*si).position = localPos;
+        return;
+      }
+      resolvedMat = matIdx;
+    }
+  }
+  mtComplete(ray, si, hit, resolvedMat);` : `  let hit = mtClosest(ray, RAY_MAX_DISTANCE, -1, (*si).triangleIndex, (*si).instanceIndex, doubleSided, isRefractionRay, resolveCoincident);
 ${pathDiagnostic ? `  mtPathRecord(ray, (*si).albedoSampled, hit.kind != 0u, hit.instance, hit.record, hit.t, hit.barycentric, bounces, doubleSided, isRefractionRay, (*si).triangleIndex);` : ''}
-  mtComplete(ray, si, hit);
+  mtComplete(ray, si, hit, -1);`}
 }
 fn intersectSceneShadow(ray: Ray, lightDistance: f32, currTriangleIndex: i32,currInstanceIndex:i32) -> bool {
   let limit = min(max(lightDistance, 0.0), RAY_MAX_DISTANCE);
@@ -213,7 +255,7 @@ fn intersectSceneShadow(ray: Ray, lightDistance: f32, currTriangleIndex: i32,cur
   return mtTrace(ray, limit, true, -1, currTriangleIndex, currInstanceIndex, true, false, miss, hashedCounter).kind != 0u;
 }
 fn intersectSceneBevel(ray: Ray, si: ptr<function, SurfaceInteraction>, instanceIndex: i32, maxDistance: f32) {
-  mtComplete(ray, si, mtClosest(ray, maxDistance, instanceIndex, -1, -1, true, false, false));
+  mtComplete(ray, si, mtClosest(ray, maxDistance, instanceIndex, -1, -1, true, false, false), -1);
 }
 `;
 }
@@ -246,26 +288,23 @@ function flatTriangleCandidate(features: WGPUShaderFeatures): string {
       i32(materialsBuffer[triangleMaterial(materialIndex, record)].alphaMode) != ${materialAlphaModeConstants.opaque};
     ${panes ? `// Test eligibility before loading geometry for an otherwise opaque candidate.
     let checkPane = shadow && shadowPaneEligible(triangleMaterial(materialIndex, record));
-    ` : ''}var normal: vec3f;
-    if (${checks} || resolveTie) {
+    ` : ''}if (${checks}) {
       let index = mtIndices(instance, record);
       let tri = mtTriangle(index);
-      normal = normalize(cross(tri.p1 - tri.p0, tri.p2 - tri.p0));
-      if (${checks}) {
-        let w2l = mtWorldToLocal(instance);
-        let d = (w2l * vec4f(ray.d, 0.0)).xyz;
-        if (checkSide && dot(normal, d) > 0.0) { continue; }
-        if (checkAlpha) {
-          let o = (w2l * vec4f(ray.o, 1.0)).xyz;
-          if (!intersectionAlphaPasses(materialIndex, index, barycentric, o + t * d, normal, record${features.materialHooks?.graph?.opacity ? ', instance' : ''})) {${panes ? '\n            shadowRemaining.x--;' : ''}
-            continue;
-          }
-        }${panes ? `
-        if (checkPane && transmitShadowPane(triangleMaterial(materialIndex, record), index, barycentric, normal, w2l, ray.d)) { continue; }` : ''}
-      }
+      let normal = mtTriangleNormal(tri);
+      let w2l = mtWorldToLocal(instance);
+      let d = (w2l * vec4f(ray.d, 0.0)).xyz;
+      if (checkSide && dot(normal, d) > 0.0) { continue; }
+      if (checkAlpha) {
+        let o = (w2l * vec4f(ray.o, 1.0)).xyz;
+        if (!intersectionAlphaPasses(materialIndex, index, barycentric, o + t * d, normal, record${features.materialHooks?.graph?.opacity ? ', instance' : ''})) {${panes ? '\n          shadowRemaining.x--;' : ''}
+          continue;
+        }
+      }${panes ? `
+      if (checkPane && transmitShadowPane(triangleMaterial(materialIndex, record), index, barycentric, normal, w2l, ray.d)) { continue; }` : ''}
     }
     if (resolveTie) {
-      best = MtHit(candidate.kind, t, instance, record, barycentric, normal, false);
+      best = MtHit(candidate.kind, t, instance, record, barycentric, vec3f(0.0), false);
       bestCatcher = catcher;
     } else { rayQueryConfirmIntersection(&query); }
 `;

@@ -1,3 +1,4 @@
+import {EMITTER_INDEX_BIAS} from '../../src/renderer/lightConstants.js';
 import {buildWebTLAS,tlasInstanceSlots,INSTANCE_WORD_STRIDE} from '../../src/renderer/bvhAccel.js';
 import {updateMeshInstances} from '../../src/renderer/prepareMeshBVH.js';
 import {graphContextDiagnostics} from '../../src/renderer/materialGraph/context.js';
@@ -21,16 +22,24 @@ function graph(category='texcoord') {
 }
 function install(material:OpenPBRMaterial) {const state=new MaterialGraphState();state.request([material]);state.install(state.requested,state.revision);return state;}
 describe('lit graph emission',()=>{
- it.each(['texcoord','position'])('accepts %s on lit emitters with a black fallback',category=>{
+ it.each(['texcoord','position','normal'])('accepts %s on lit emitters with a black fallback',category=>{
   const material=new OpenPBRMaterial({graph:graph(category),emissionColor:[0,0,0],emissionLuminance:0}),state=install(material);
   expect(state.diagnostics).toEqual([]);expect(state.active.graphs[0]).toBeDefined();
   expect(state.emissionProposal(material)).toEqual([1,1,1]);
   expect([...state.pack(new Float32Array(MATERIAL_FLOAT_COUNT),[]).slice(offset,offset+3)]).toEqual([1,1,1]);
  });
- it.each(['normal','tangent','bitangent','normalmap','transformnormal'])('rejects reachable %s at its node and terminal',category=>{
+ it.each(['tangent','bitangent','normalmap','transformnormal'])('rejects reachable %s at its node and terminal',category=>{
   const material=new OpenPBRMaterial({graph:graph(category)}),state=install(material);
   expect(state.diagnostics).toContainEqual(expect.objectContaining({code:'unsupported-emission-graph',node:'source',port:'emissionColor'}));
   expect(state.active.graphs[0]).toBeUndefined();expect(state.emissionProposal(material)).toBeUndefined();
+ });
+ it('validates shared graph inputs independently for each material',()=>{
+  const shared=graph(), projected=new OpenPBRMaterial({graph:shared,uvProjection:'triplanar'});
+  const regular=new OpenPBRMaterial({graph:shared}), state=new MaterialGraphState();
+  state.request([projected,regular]);
+  expect(state.diagnostics).toMatchObject([{code:'unsupported-emission-graph',materialId:projected.aovId}]);
+  expect(state.requested.graphs[0]).toBeUndefined();
+  expect(state.requested.graphs[1]?.diagnostics).toEqual([]);
  });
  it('allows frame-dependent branches that do not feed emission',()=>{
   const g=graph();g.setNode({id:'normal',category:'normalmap',type:'vector3'}).setTerminal({emissionColor:{node:'color'},normal:{node:'normal'}});
@@ -39,13 +48,15 @@ describe('lit graph emission',()=>{
  it('rejects implicit shading-frame inputs and projected UV emission',()=>{
   const ir=flattenGraphUnchecked(normalizeGraph(new MaterialGraph({nodes:[{id:'source',category:'convert',type:'color3',inputs:{in:{type:'vector3',value:[0,0,1]}}}],terminal:{emissionColor:{node:'source'}}})));
   ir.inputs[2]=GraphSource.Geometry;ir.inputs[3]=graphGeometry.indexOf('normal');
+  expect(graphContextDiagnostics(ir,false,false,true,false,true)).toEqual([]);
+  ir.inputs[3]=graphGeometry.indexOf('tangent');
   expect(graphContextDiagnostics(ir,false,false,true,false,true)[0]).toMatchObject({node:0,code:'unsupported-emission-graph'});
   expect(install(new OpenPBRMaterial({graph:graph(),uvProjection:'triplanar'})).diagnostics[0]).toMatchObject({port:'emissionColor',code:'unsupported-emission-graph'});
   expect(install(new OpenPBRMaterial({graph:graph('position'),uvProjection:'triplanar'})).diagnostics).toEqual([]);
  });
  it('validates coat dependencies when emission is graphed or constant',()=>{
   for(const emission of [false,true]) {
-   const g=graph('normal');g.setTerminal(emission?{emissionColor:{node:'color'},coatColor:{node:'color'}}:{coatColor:{node:'color'}});
+   const g=graph('tangent');g.setTerminal(emission?{emissionColor:{node:'color'},coatColor:{node:'color'}}:{coatColor:{node:'color'}});
    const material=new OpenPBRMaterial({graph:g,emissionLuminance:emission?0:2});
    expect(install(material).diagnostics).toContainEqual(expect.objectContaining({code:'unsupported-emission-graph',port:'coatColor',node:'source'}));
   }
@@ -81,13 +92,17 @@ describe('lit graph emission',()=>{
  });
  it('packs browser instance slots without changing the six-texel fallback layout',()=>{
   const material=new OpenPBRMaterial({emissionLuminance:2}),mesh=new InstancedMesh(createPlaneGeometry(),material,{count:2});
-  const binding={mesh,geometry:mesh.geometry,materialIndices:[0],instanceSlots:[5,9]},cache=new EmissiveTriangleCache();
+  const binding={mesh,geometry:mesh.geometry,materialIndices:[0],instanceSlots:[5,9],vertexOffset:2**24},cache=new EmissiveTriangleCache();
   let triangles=cache.collect([binding],[material]);expect(triangles.map(t=>t.instanceIndex)).toEqual([5,5,9,9]);
   const legacy=packEmissiveTriangles(triangles),browser=packEmissiveTriangles(triangles,undefined,true);
   expect(legacy.length).toBe(4*24);expect(browser.length).toBe(4*28);
   for(let i=0;i<4;i++) {expect(browser.slice(i*28,i*28+24)).toEqual(legacy.slice(i*24,i*24+24));expect(browser[i*28+24]).toBe(i<2?5:9);}
   const choices=new LightChoiceBuffer(),lighting=prepareSceneLightSampling([],triangles,0,4096,choices,undefined,undefined,true);
   expect(lighting.emissiveTexels).toBe(28);expect(lighting.lightData[24]).toBe(5);expect(lighting.lightData[52]).toBe(5);expect(lighting.choiceCount).toBe(4);
+  const vertexIds=(packed:Float32Array)=>Array.from(new Uint32Array(packed.buffer,packed.byteOffset+25*4,3),v=>v-EMITTER_INDEX_BIAS);
+  expect(vertexIds(browser)).toEqual(triangles[0].vertices!.map(i=>i+binding.vertexOffset));
+  binding.vertexOffset=42;
   binding.instanceSlots=[3,-1];triangles=cache.collect([binding],[material]);expect(triangles.map(t=>t.instanceIndex)).toEqual([3,3]);
+  expect(vertexIds(packEmissiveTriangles(triangles,undefined,true))).toEqual(triangles[0].vertices!.map(i=>i+42));
  });
 });

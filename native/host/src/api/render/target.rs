@@ -1,5 +1,14 @@
 use super::*;
 
+// Restart and retained-scene refinement must never reuse a viewport-only
+// target for ordinary sampling, even at the same camera and sample offset.
+#[derive(Clone, Copy, PartialEq)]
+pub(super) enum TargetPurpose {
+    Beauty,
+    DirectViewport,
+    CenterMaterial,
+}
+
 pub(super) fn submit(
     render: &mut RenderState,
     count: u32,
@@ -152,13 +161,10 @@ pub(super) fn target_step(
                 .map(|plan| (plan.counts.as_ref(), plan.tile)),
             pixel_list: key.sample_tiles.as_ref().is_some_and(|plan| plan.compact),
             window: key.window,
-            center_material: key.center_material,
+            center_material: key.purpose == TargetPurpose::CenterMaterial,
             reflected_metal_guides: key.reflected_metal_guides,
             viewport_guides: key.viewport_guides,
-            direct: render
-                .sequence
-                .as_ref()
-                .is_some_and(sequence::Inputs::direct),
+            direct: key.purpose == TargetPurpose::DirectViewport,
         },
     ));
     if result.is_err() {

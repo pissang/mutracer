@@ -11,7 +11,7 @@ const output=resolve(process.env.MUTRACER_EDITING_QUERY_OUTPUT??'.cache/editing-
 const cases=process.env.MUTRACER_EDITING_QUERY_CASES?.split(',');
 const server=await createServer({root,configFile:false,cacheDir:resolve(temporary,'vite'),optimizeDeps:{entries:['tests/gpu/editingQueries.ts']},server:{host:'127.0.0.1',port:0},plugins:[{
  name:'editing-query-regression',transform(source,id){
-  if(process.env.MUTRACER_EDITING_QUERY_BUILT==='1'&&/\/tests\/gpu\/editing(?:Queries|TextureSampling)\.ts$/.test(id.replaceAll('\\','/')))return source.replaceAll('../../src/','../../lib/');
+  if(process.env.MUTRACER_EDITING_QUERY_BUILT==='1'&&/\/tests\/(?:gpu\/editing(?:Queries|TextureSampling)|helpers\/graphCompiler)\.ts$/.test(id.replaceAll('\\','/')))return source.replaceAll('../../src/','../../lib/');
  },configureServer(vite){vite.middlewares.use((req,res,next)=>{
   if(req.url!=='/editing-queries.html')return next();res.setHeader('Content-Type','text/html');res.end('<script type="module" src="/tests/gpu/editingQueries.ts"></script>');
  });}

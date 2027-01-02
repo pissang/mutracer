@@ -1,16 +1,23 @@
+import {queryCoordinates, queryIntersection} from './queuedQuery.wgsl.js';
+import {WORKGROUP_SIZE} from '../continuationLayout.js';
 import {materialCall, type MaterialShaderHooks} from './materialShaderHooks.js';
 import { DEPTH_SAMPLE_GRID } from '../depthQuery.js';
 
 /** Extra entry point in the ray-tracing module; reuses its scene bindings. */
-export function createDepthQueryWgsl(materialHooks: MaterialShaderHooks = {}) { return /* wgsl */ `
+export function createDepthQueryWgsl(materialHooks: MaterialShaderHooks = {}) {
+  const queued = !!materialHooks.queuedQueries;
+  const coords = queued ? 'coord' : 'id';
+  const edge = queued ? WORKGROUP_SIZE : DEPTH_SAMPLE_GRID;
+  return /* wgsl */ `
 @group(3) @binding(4) var<uniform> depthArea: vec4f;
 
-@compute @workgroup_size(${DEPTH_SAMPLE_GRID}, ${DEPTH_SAMPLE_GRID})
-fn depthQuery(@builtin(global_invocation_id) id: vec3u) {
-  let index = id.x + id.y * ${DEPTH_SAMPLE_GRID}u;
+@compute @workgroup_size(${edge}, ${edge})
+fn depthQuery(@builtin(global_invocation_id) id: vec3u) {${queued ? queryCoordinates(DEPTH_SAMPLE_GRID + 'u') + `
+  if (any(coord >= vec2u(${DEPTH_SAMPLE_GRID}u))) { return; }` : ''}
+  let index = ${coords}.x + ${coords}.y * ${DEPTH_SAMPLE_GRID}u;
   let picking = depthArea.z < 0.0;
   if (picking && index != 0u) {return;}
-  let offset = vec2f(id.xy) / ${DEPTH_SAMPLE_GRID - 1}.0 * 2.0 - 1.0;
+  let offset = vec2f(${queued ? 'coord' : 'id.xy'}) / ${DEPTH_SAMPLE_GRID - 1}.0 * 2.0 - 1.0;
   let uv = select(depthArea.xy + depthArea.zw * offset * vec2f(1.0, -1.0), depthArea.xy, picking);
   outColor[index] = vec4f(0.0);
   if (any(uv < vec2f(0.0)) || any(uv > vec2f(1.0))) { return; }
@@ -22,9 +29,7 @@ fn depthQuery(@builtin(global_invocation_id) id: vec3u) {
   // Ignore invisible catchers and alpha-cutout holes, without stochastic DOF
   // or pixel jitter. A bounded continuation prevents coincident surfaces
   // from keeping the query alive indefinitely.
-  for (var layer = 0; layer < 32; layer++) {
-    intersectScene(ray, &si, 0, false, false, true);
-    if (!si.hit) { return; }
+  ${queryIntersection(queued, true)}
     var material: OpenPbrResolvedMaterial;
     ${materialCall('&material', 'si', materialHooks)}
     if (material.materialType != SHADOW_CATCHER && material.alpha > 0.0) {

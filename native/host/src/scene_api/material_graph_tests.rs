@@ -299,28 +299,124 @@ fn coverage_graph() -> MaterialGraph {
         ..Default::default()
     }
 }
+fn validate_entry(source: &str, entry: &str) {
+    let module = naga::front::wgsl::parse_str(source)
+        .unwrap_or_else(|e| panic!("{}", e.emit_to_string(source)));
+    naga::valid::Validator::new(
+        naga::valid::ValidationFlags::all(),
+        naga::valid::Capabilities::all(),
+    )
+    .validate(&module)
+    .unwrap();
+    assert!(module.entry_points.iter().any(|point| point.name == entry));
+}
+
+fn large_graph() -> MaterialGraph {
+    scaled_graph(17)
+}
+
+fn scaled_graph(nodes: u32) -> MaterialGraph {
+    // Keep the UV dependency live beyond the small-graph limit.
+    let mut large = coverage_graph();
+    for i in 3..nodes {
+        large.nodes.push(GraphNode {
+            category: category::MULTIPLY,
+            implementation: 1,
+            port_type: port_type::FLOAT,
+            first_input: large.inputs.len() as u32,
+            input_count: 2,
+        });
+        large.inputs.extend([
+            GraphInput {
+                port: port::IN1,
+                port_type: port_type::FLOAT,
+                source_kind: source::NODE,
+                source: large.terminals[1].node,
+                output: output::OUT,
+            },
+            GraphInput {
+                port: port::IN2,
+                port_type: port_type::FLOAT,
+                source_kind: source::PARAMETER,
+                source: 3,
+                output: output::OUT,
+            },
+        ]);
+        large.terminals[1].node = i;
+        large.author_ids.push(format!("scale{i}"));
+    }
+    large
+}
+
 #[test]
 fn software_and_hwrt_material_graph_sources_validate_through_aot() {
+    use crate::layout::continuation::MATERIAL;
+
     let (mut scene, material) = scene();
-    for (graph, custom_coverage) in [(graph(), false), (coverage_graph(), true)] {
+    for (graph, deferred) in [
+        (graph(), false),
+        (coverage_graph(), false),
+        (large_graph(), true),
+        // Exercise the dense interpreter as well as the specialized queue.
+        (scaled_graph(360), true),
+    ] {
         scene.material_mut(material).unwrap().graph = Some(graph);
         let descriptor = scene.descriptor().unwrap();
         for hardware in [false, true] {
-            let (scene, assets, _) = crate::scene::prepare_retained(&descriptor, hardware).unwrap();
-            let source = std::str::from_utf8(&assets[&scene.shader]).unwrap();
-            if hardware && custom_coverage {
-                assert!(source.contains("fn mx_eval"));
+            let (scene, assets, retained) =
+                crate::scene::prepare_retained(&descriptor, hardware).unwrap();
+            assert!(
+                scene
+                    .native_layout
+                    .as_ref()
+                    .unwrap()
+                    .material_graphs
+                    .is_empty()
+            );
+            validate_entry(std::str::from_utf8(&assets[&scene.shader]).unwrap(), "main");
+
+            assert_eq!(
+                scene.native_layout.as_ref().unwrap().deferred_materials,
+                deferred
+            );
+            let window = crate::api::RenderRegion {
+                x: 265,
+                y: 197,
+                width: 113,
+                height: 71,
             }
-            let module = naga::front::wgsl::parse_str(source)
-                .unwrap_or_else(|e| panic!("{}", e.emit_to_string(source)));
-            naga::valid::Validator::new(
-                naga::valid::ValidationFlags::all(),
-                naga::valid::Capabilities::all(),
-            )
-            .validate(&module)
-            .unwrap();
-            let layout = scene.native_layout.as_ref().unwrap();
-            assert!(layout.material_graphs.is_empty());
+            .window([640, 480]);
+            for window in [None, Some(window)] {
+                let packet = retained
+                    .target_with_reflections(
+                        &Default::default(),
+                        window.map_or([16, 16], |w| w.size),
+                        0,
+                        0,
+                        hardware,
+                        &crate::api::Camera::default().to_bytes(),
+                        &Default::default(),
+                        crate::scene::TargetInputs::Beauty,
+                        false,
+                        false,
+                        window,
+                        MATERIAL,
+                    )
+                    .unwrap();
+                if !deferred {
+                    assert_eq!(
+                        (packet.volume, packet.graph_stride, packet.graph_waves),
+                        (0, 0, 0)
+                    );
+                    validate_entry(packet.shader.as_deref().unwrap(), "main");
+                    continue;
+                }
+                assert_eq!(packet.volume, MATERIAL);
+                assert!(packet.graph_stride < crate::layout::continuation::GRAPH_STRIDE);
+                let (trace, graph) = packet.shader.as_deref().unwrap().split_once('\0').unwrap();
+                validate_entry(trace, "main");
+                validate_entry(graph.trim_start_matches('\0'), "graphPass");
+            }
         }
     }
 }
@@ -424,7 +520,7 @@ fn raw_graph_validation_rejects_out_of_bounds_spans_and_legacy_graph_records() {
     }
 }
 #[test]
-fn lit_graph_fallback_has_identical_shader_and_gpu_resources_to_constants() {
+fn lit_graph_prepares_distinct_shader_and_validates_on_both_tracers() {
     let (mut scene, material) = scene();
     {
         let m = scene.material_mut(material).unwrap();
@@ -446,33 +542,10 @@ fn lit_graph_fallback_has_identical_shader_and_gpu_resources_to_constants() {
     for hardware in [false, true] {
         let (a, assets_a, _keep_a) = crate::scene::prepare_retained(&with_graph, hardware).unwrap();
         let (b, assets_b, _keep_b) = crate::scene::prepare_retained(&constants, hardware).unwrap();
-        assert!(
-            a.native_layout
-                .as_ref()
-                .unwrap()
-                .material_graphs
-                .iter()
-                .any(|d| d.code == "unsupported-emission-graph")
-        );
+        assert!(a.native_layout.as_ref().unwrap().material_graphs.is_empty());
         assert!(b.native_layout.as_ref().unwrap().material_graphs.is_empty());
-        assert_eq!(assets_a[&a.shader], assets_b[&b.shader]);
-        let mut layout_a = a.native_layout.clone().unwrap();
-        let mut layout_b = b.native_layout.clone().unwrap();
-        layout_a.material_graphs.clear();
-        layout_b.material_graphs.clear();
-        assert_eq!(
-            serde_json::to_value(layout_a).unwrap(),
-            serde_json::to_value(layout_b).unwrap(),
-            "hardware={hardware}: only located diagnostics may differ"
-        );
-        for (id, data) in &assets_a {
-            if *id != crate::AssetId::Packet(31) {
-                assert_eq!(
-                    Some(data),
-                    assets_b.get(id),
-                    "hardware={hardware}, resource={id:?}"
-                );
-            }
-        }
+        assert_ne!(assets_a[&a.shader], assets_b[&b.shader]);
+        let source = std::str::from_utf8(&assets_a[&a.shader]).unwrap();
+        validate_entry(source, "main");
     }
 }

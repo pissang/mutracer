@@ -753,8 +753,12 @@ or an active volume with noise or edge fade.
   frame can each incur pipeline compilation.
 - `on` requests compaction immediately, with a 64 MiB default. `fixed` requires
   an explicit tier. Set `MUTRACER_NATIVE_CONTINUATION_MIB` to 64, 128, 256 or
-  512 for a fixed tier, or use it as the queue ceiling for `auto` (default 512).
-  The ceiling applies per target. A replacement may briefly coexist with
+  512 for a fixed tier. In `auto`, this variable caps each target's queue.
+  The default ceiling is 512 MiB for volume compaction and 2048 MiB for
+  material graphs. Graph queues use the active record size and target dimensions.
+  Smaller queues split the work into tiles. If allocation fails, the renderer
+  retries with a smaller graph queue down to 64 MiB.
+  A replacement may briefly coexist with
   the old allocation. Device and memory limits can reduce capacity or prevent
   compaction. Overflow paths continue in place. Rejected modes and invalid
   budgets are reported through the native log callback.

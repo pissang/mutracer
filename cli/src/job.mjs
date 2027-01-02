@@ -1,15 +1,12 @@
 import {sketchControlValues} from '../../src/util/sketchControls.ts';
-import {createHash} from 'node:crypto';
-import {mkdir, open, readFile, readdir, rename, unlink, writeFile} from 'node:fs/promises';
+import {atomic, digest, framePath, hashJson, readFrame, runtimeIdentity, sequenceCache, writeFrame} from './frame-cache.mjs';
+import {mkdir, open, readFile, readdir, unlink} from 'node:fs/promises';
 import {resolve} from 'node:path';
 import {CAMERA as C} from '../../native/src/layout.ts';
 import {NativeError, Worker, nativeCommand} from './worker.mjs';
 import {planSampling} from './offline-sampling.mjs';
 import {prepare} from './shot.mjs';
 import {number, options, temporalLatency} from './options.mjs';
-
-const digest = data => createHash('sha256').update(data).digest('hex');
-const hashJson = object => digest(JSON.stringify(object));
 
 // A missing map file means no supplemental samples for that frame.
 async function supplementMap(map, index, [width, height], cap) {
@@ -28,12 +25,6 @@ async function supplementMap(map, index, [width, height], cap) {
   const counts = Buffer.alloc(pixels);
   for (let i = 0; i < pixels; i++) counts[i] = Math.min(cap, Math.max(0, Math.round(info[4 * i + 3])));
   return counts;
-}
-
-async function atomic(file, data) {
-  const temporary = `${file}.${process.pid}.tmp`;
-  try { await writeFile(temporary,data); await rename(temporary,file); }
-  finally { await unlink(temporary).catch(error => { if (error.code !== 'ENOENT') throw error; }); }
 }
 
 async function lock(directory) {
@@ -133,7 +124,7 @@ async function captureShot(worker, shot, replayShot, opts, values, directory, de
       const t = index / fps;
       const scene = await shot.frame(t,index);
       const plan = planning?.plans[index - begin];
-      if (plan && await scene.source !== planning.sources[index - begin]) {
+      if (plan && scene.source !== planning.sources[index - begin]) {
         throw new Error(`frame(${index}) changed when replayed after the geometry pilot.`);
       }
       const words = new Float32Array(scene.camera.buffer,scene.camera.byteOffset,C.WORDS);
@@ -179,7 +170,8 @@ async function captureShot(worker, shot, replayShot, opts, values, directory, de
  *   report:{emit:Function, warn?:Function, frames?:Function, scan?:Function},
  *   onFrame?:(frame:{frame:number,t:number,bytes:Buffer})=>unknown}} job
  */
-export async function runJob({command, file, url, values, module, report, signal, onFrame, quiet = false, strict = false}) {
+export async function runJob({command, file, url, values, module, report, signal, onFrame, quiet = false, strict = false},
+  {observeHash, workerFactory = Worker.open, encodeVideo = nativeCommand, runtime = runtimeIdentity} = {}) {
   const check = () => signal?.throwIfAborted();
   const emit = record => {
     check();
@@ -196,7 +188,7 @@ export async function runJob({command, file, url, values, module, report, signal
   }
   async function openWorker() {
     check();
-    const worker = await Worker.open({signal,quiet});
+    const worker = await workerFactory({signal,quiet});
     worker.onPlan = emit;
     worker.onReport = emit;
     worker.onWarning = warning => emit({event:'warning', ...warning});
@@ -212,17 +204,22 @@ export async function runJob({command, file, url, values, module, report, signal
   if (values['artifact-scan']) {
     report.scan(opts.first,opts.last);
   }
+  const video = command === 'render' || command === 'preview';
+  const cache = values['cache-dir'];
+  const refresh = values['refresh-cache'];
+  // Only the still cache and the default video manifest include file dependencies.
+  const trackAssets = video ? !cache : command === 'still' && !!cache;
   let worker = await openWorker();
   let release;
   let shot;
   try {
     async function setupShot() {
       shot?.dispose();
-      shot = await prepare(module,url,worker,opts.settings,state);
+      shot = await prepare(module,url,worker,opts.settings,state,{observeHash,trackAssets});
     }
     await setupShot();
     const {settings,fps,duration,first,last,time,stride} = opts;
-    if (['render','preview'].includes(command)) {
+    if (video) {
       if (!worker.info.capabilities.includes('async-png')) throw new NativeError('Update the native CLI for asynchronous PNG encoding.', 2);
       settings.pngCompression = opts.pngCompression;
     }
@@ -236,29 +233,35 @@ export async function runJob({command, file, url, values, module, report, signal
     const timeA = command === 'still' ? time : first / fps;
     const indexA = command === 'still' ? Math.floor(time * fps) : first;
     const otherIndex = Math.min(Math.max(0,Math.ceil(duration*fps)-1),indexA+1);
+    const history = settings.denoise === 'oidn3Temporal' || settings.denoise === 'temporal';
+    // Only resumable manifests and jobs that may recreate the shot need an
+    // identity across setups. Forced full packets own separate allocations.
+    const identifyReplay = command === 'capture' ? opts.sampleBudget !== undefined :
+      video && !history && !cache;
     let orderedReplay = false;
     async function checkReplay() {
-      const early = await (await frame(timeA,indexA,true)).source;
-      if (orderedReplay) return early;
+      if (orderedReplay) return (await frame(timeA,indexA,true)).source;
+      const firstPose = (await frame(timeA,indexA,true)).descriptor;
       await frame(otherIndex/fps,otherIndex,true);
-      if (await (await frame(timeA,indexA,true)).source === early) return early;
-      if (command === 'capture') {
-        // Capture can replay identical frame sequences from a fresh setup,
-        // even when a shot's transforms retain floating-point pose state.
+      let replay = await frame(timeA,indexA,true);
+      if (!firstPose.equals(replay.descriptor)) {
+        if (command !== 'capture') throw new Error(`frame(t=${timeA}) is not deterministic. Assign an absolute pose from t and frame.`);
+        // Capture can replay an ordered sequence from a fresh setup.
         await setupShot();
-        if (await (await frame(timeA,indexA,true)).source === early) {
-          orderedReplay = true;
-          return early;
-        }
+        replay = await frame(timeA,indexA,true);
+        if (!firstPose.equals(replay.descriptor)) throw new Error('Shot setup is not deterministic.');
+        orderedReplay = true;
       }
-      throw new Error(`frame(t=${timeA}) is not deterministic. Assign an absolute pose from t and frame.`);
+      return identifyReplay ? replay.source : undefined;
     }
     const early = await checkReplay();
     const canCheck = worker.info.capabilities.includes('check-settings');
+    let preflight;
     let estimate, denoiserWeights, directLightCandidates, warmupFrames = 0;
     if (canCheck || command === 'validate') {
       const scene = await frame(timeA,indexA);
       await worker.scene(scene);
+      if (video && history && cache && !refresh) preflight = scene;
       if (canCheck) {
         const index = command === 'still' ? indexA : first + Math.floor((last-first)/stride)*stride;
         const {header} = await worker.request('check',{t:command === 'still' ? time : index/fps,frame:index,settings});
@@ -274,7 +277,6 @@ export async function runJob({command, file, url, values, module, report, signal
     if (strict && fallback) throw new NativeError('Set MUTRACER_OIDN_WEIGHTS to the three cleanAuxLarge weights or disable strict.',2);
     const frames = command === 'still' ? 1 : Math.floor((last-first)/stride)+1;
     const traceSize = settings.size.map(edge => Math.ceil(Math.fround(edge / Math.fround(settings.upscale ?? 1))));
-    const history = settings.denoise === 'oidn3Temporal' || settings.denoise === 'temporal';
     const latency = settings.denoise === 'temporal' ? temporalLatency(settings) : 0;
     const contextStart = history && opts.preset ? 0 : latency ? Math.max(0,first-latency-1) : first;
     const contextEnd = Math.min(Math.max(0,Math.ceil(duration*fps)-1),last+latency);
@@ -322,44 +324,61 @@ export async function runJob({command, file, url, values, module, report, signal
       }, opts, values, output, denoiserWeights, emit);
       return;
     }
-    if (command === 'still' && settings.denoise === 'temporal') {
+    if (cache && (!canCheck || !worker.info.build)) throw Error('Update the native worker to use --cache-dir.');
+    const identity = cache && {runtime:await runtime(),build:worker.info.build,settings,denoiserWeights,
+      fps,command,directLightCandidates,warmupFrames};
+    if (command === 'still') {
       const scene = await frame(time,indexA);
-      const inputs = [{frame:indexA,t:time,scene}];
-      const bytes = await retryGpu(() => indexA, async () => {
+      let path, source;
+      if (cache) {
+        const slot = hashJson({version:2,identity,file,state,time,indexA,assets:shot.assets});
+        const identify = () => hashJson([slot,scene.source]);
+        const directory = resolve(cache,'stills');
+        await mkdir(directory,{recursive:true});
+        path = resolve(directory,slot+'.'+extension);
+        const bytes = !refresh && await readFrame(path,identify);
+        if (bytes) {
+          await atomic(output,bytes);
+          emit({event:'reused',frame:indexA,path:output});
+          return;
+        }
+        source = identify();
+      }
+      const result = settings.denoise === 'temporal' ? await retryGpu(() => indexA, async () => {
         let image;
-        for await (const result of worker.temporalFrames(inputs,settings)) {
-          if (result.frame !== indexA || image) throw new NativeError('Unexpected temporal still frame.');
-          image = result.bytes;
+        for await (const frame of worker.temporalFrames([{frame:indexA,t:time,scene}],settings)) {
+          if (frame.frame !== indexA || image) throw new NativeError('Unexpected temporal still frame.');
+          image = frame;
         }
         if (!image) throw new NativeError('Missing temporal still frame.');
         return image;
-      });
+      }) : await render(scene,indexA,time);
       if (quiet) emit({event:'submitted',frame:indexA,t:time});
-      await atomic(output,bytes);
-      emit({event:'frame',frame:indexA,path:output});
-      return;
-    }
-    if (command === 'still') {
-      const {header,bytes} = await render(await frame(time,indexA), indexA,time);
-      if (quiet) emit({event:'submitted',frame:indexA,t:time});
-      await atomic(output,bytes);
-      emit({event:'frame',frame:indexA,path:output,elapsedMs:header.elapsedMs});
+      if (path) await writeFrame(path,source,result.bytes);
+      await atomic(output,result.bytes);
+      emit({event:'frame',frame:indexA,path:output,elapsedMs:result.header?.elapsedMs});
       return;
     }
 
-    const directory = resolve(values['keep-frames'] ?? `${output}.frames`);
+    // Independent frames are identified by their actual worker descriptors.
+    // A change elsewhere in the timeline need not invalidate every pose.
+    const key = cache ? hashJson({version:2,identity,file,stride,first,last,preset:opts.preset,presetVersion:opts.presetVersion})
+      : hashJson({version:1,build:worker.info.build,settings,denoiserWeights,fps,stride,first,last,early,
+        assets:shot.assets,module:file ? digest(await readFile(file)) : undefined,state,preset:opts.preset,presetVersion:opts.presetVersion});
+    const directory = cache ? resolve(cache,'videos',key) : resolve(values['keep-frames'] ?? `${output}.frames`);
     await mkdir(directory,{recursive:true});
     release = await lock(directory);
-    const key = hashJson({version:1,build:worker.info.build,settings,denoiserWeights,fps,stride,first,last,early,assets:shot.assets,module:file ? digest(await readFile(file)) : undefined,state,preset:opts.preset,presetVersion:opts.presetVersion});
-    const manifest = resolve(directory,'node-manifest.json');
-    try {
-      if ((await readFile(manifest,'utf8')).trim() !== key) throw new Error('Render settings changed. Use a new frame directory.');
-    } catch (error) {
-      if (error.code !== 'ENOENT') throw error;
-      if ((await readdir(directory)).some(name => name.toLowerCase().endsWith('.png'))) {
-        throw new Error('Frame directory contains PNGs without a manifest.');
+    if (!cache) {
+      const manifest = resolve(directory,'node-manifest.json');
+      try {
+        if ((await readFile(manifest,'utf8')).trim() !== key) throw new Error('Render settings changed. Use a new frame directory.');
+      } catch (error) {
+        if (error.code !== 'ENOENT') throw error;
+        if ((await readdir(directory)).some(name => name.toLowerCase().endsWith('.png'))) {
+          throw new Error('Frame directory contains PNGs without a manifest.');
+        }
+        await atomic(manifest,key + '\n');
       }
-      await atomic(manifest,key + '\n');
     }
     let publishedAt = performance.now();
     const published = event => {
@@ -368,7 +387,29 @@ export async function runJob({command, file, url, values, module, report, signal
       publishedAt = now;
     };
     const pastOnly = settings.denoise === 'oidn3Temporal';
-    if (settings.denoise === 'temporal' || pastOnly) {
+    const sequence = cache && history ? sequenceCache(directory,key,contextStart,contextEnd,first,last,stride) : undefined;
+    let reused = false;
+    if (sequence && !refresh) {
+      let beforeVerification;
+      const verified = await sequence.verify(index => {
+        beforeVerification ??= preflight.source;
+        return frame(index/fps,index);
+      });
+      if (verified) {
+        for (let index=first; index<=last; index+=stride) {
+          emit({event:'reused',frame:index,path:framePath(directory,index)});
+        }
+        reused = true;
+      } else if (verified === false) {
+        // Restore the same absolute-pose preflight state after a failed replay.
+        await setupShot();
+        await checkReplay();
+        if ((await frame(timeA,indexA)).source !== beforeVerification) throw Error('Shot setup changed during cache verification.');
+      }
+    }
+    preflight = undefined;
+    if (history && !reused) {
+      await sequence?.start();
       // Submit the surrounding shot context even when only a subrange is exported.
       const end = contextEnd;
       let next = first, windowKey, begin, canTrim = false;
@@ -395,8 +436,9 @@ export async function runJob({command, file, url, values, module, report, signal
           for (let index=begin; index<=end; index+=stride) {
             const started = performance.now();
             const scene = await frame(index/fps,index);
+            if (sequence) sequence.input(scene.source);
             if (index>=next && index<=last) {
-              sources.set(index,{source:scene.source,started,sceneMs:performance.now()-started});
+              sources.set(index,{started,sceneMs:performance.now()-started});
             }
             yield {frame:index,t:index/fps,scene};
           }
@@ -412,13 +454,13 @@ export async function runJob({command, file, url, values, module, report, signal
           if (index !== expected) throw new NativeError(`Unexpected temporal frame ${index}.`);
           expected += stride;
           if (index<next || index>last) continue;
-          const path = resolve(directory,`frame_${String(index).padStart(6,'0')}.png`);
+          const path = framePath(directory,index);
           const writeStarted = performance.now();
-          const {source,started,sceneMs,sceneTransferMs,requestMs} = sources.get(index);
+          const {started,sceneMs,sceneTransferMs,requestMs} = sources.get(index);
           if (onFrame) await onFrame({frame:index,t:index/fps,bytes:Buffer.from(bytes)});
           check();
           await atomic(path,bytes);
-          await atomic(path+'.json',JSON.stringify({source:await source,png:digest(bytes)}));
+          sequence?.output(bytes);
           sources.delete(index);
           published({event:'frame',frame:index,t:index/fps,path,samples:settings.spp,actualExposure,
             timing:{...timing,sceneMs,sceneTransferMs,requestMs,writeMs:performance.now()-writeStarted,totalMs:performance.now()-started}});
@@ -426,7 +468,8 @@ export async function runJob({command, file, url, values, module, report, signal
         }
         if (expected <= end) throw new NativeError('Incomplete temporal sequence.');
       });
-    } else {
+      await sequence?.complete();
+    } else if (!history) {
       const completed = new Set();
       let current = first;
       await retryGpu(() => current, async () => {
@@ -437,21 +480,14 @@ export async function runJob({command, file, url, values, module, report, signal
             const started = performance.now();
             const t = index / fps;
             const scene = await frame(t,index);
-            const source = scene.source;
-            const path = resolve(directory,`frame_${String(index).padStart(6,'0')}.png`);
-            const sidecar = path + '.json';
-            try {
-              const cache = JSON.parse(await readFile(sidecar,'utf8'));
-              if (cache.source !== await source) throw new Error(`Frame ${index} changed. Use a new frame directory.`);
-              if (digest(await readFile(path)) === cache.png) {
-                completed.add(index);
-                emit({event:'reused',frame:index,path});
-                continue;
-              }
-            } catch (error) {
-              if (error.code !== 'ENOENT') throw error;
+            const identify = () => cache ? hashJson([key,index,scene.source]) : scene.source;
+            const path = framePath(directory,index);
+            if (!refresh && await readFrame(path,identify,cache ? undefined : index)) {
+              completed.add(index);
+              emit({event:'reused',frame:index,path});
+              continue;
             }
-            pending.set(index,{source,path,sidecar,t,started,sceneMs:performance.now()-started});
+            pending.set(index,{source:identify(),path,t,started,sceneMs:performance.now()-started});
             current = pending.keys().next().value;
             yield {frame:index,t,scene};
           }
@@ -459,10 +495,9 @@ export async function runJob({command, file, url, values, module, report, signal
         const submitted = (index,_header,timing) => Object.assign(pending.get(index),timing);
         for await (const {frame:index,bytes,timing} of worker.temporalFrames(inputs(),settings,submitted,{prefetch:true})) {
           if (index !== pending.keys().next().value) throw new NativeError(`Unexpected frame ${index}.`);
-          const {source,path,sidecar,t,started,sceneMs,sceneTransferMs,requestMs} = pending.get(index);
+          const {source,path,t,started,sceneMs,sceneTransferMs,requestMs} = pending.get(index);
           const writeStarted = performance.now();
-          await atomic(path,bytes);
-          await atomic(sidecar,JSON.stringify({source:await source,png:digest(bytes)}));
+          await writeFrame(path,source,bytes);
           pending.delete(index);
           completed.add(index);
           published({event:'frame',frame:index,t,path,samples:settings.spp,timing:{...timing,sceneMs,sceneTransferMs,requestMs,writeMs:performance.now()-writeStarted,totalMs:performance.now()-started}});
@@ -471,11 +506,15 @@ export async function runJob({command, file, url, values, module, report, signal
         if (pending.size) throw new NativeError('Incomplete PNG sequence.');
       });
     }
+    // The native encoder reads every numbered PNG in the directory.
+    if (cache && (await readdir(directory)).filter(name => /\d\.png$/i.test(name)).length !== frames) {
+      throw Error('Unexpected images in the video cache. Use a fresh --cache-dir.');
+    }
     const encode = ['encode',directory,'--fps',String(fps),'-o',output];
     if (stride !== 1) encode.push('--stride',String(stride));
     if (values['contact-sheet']) encode.push('--contact-sheet',resolve(values['contact-sheet']));
     check();
-    await nativeCommand(encode,{signal,quiet,expectedFrames:quiet ? frames : undefined});
+    await encodeVideo(encode,{signal,quiet,expectedFrames:quiet ? frames : undefined});
   } finally {
     try { shot?.dispose(); }
     finally { await Promise.all([release?.(), worker.close()]); }

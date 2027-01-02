@@ -23,15 +23,10 @@ pub(crate) fn requested() -> bool {
 }
 
 impl DummyTarget {
-    pub fn for_adapter(
-        adapter: &wgpu::Adapter,
-        hardware_ray_query: bool,
-        requested: bool,
-    ) -> Option<Self> {
+    pub fn for_adapter(adapter: &wgpu::Adapter, requested: bool) -> Option<Self> {
         // In wgpu 30 writable fragment storage is a downlevel requirement,
         // not a Features bit in DeviceDescriptor. Check imported devices too.
-        (hardware_ray_query
-            && adapter.get_info().backend == wgpu::Backend::Metal
+        (adapter.get_info().backend == wgpu::Backend::Metal
             && requested
             && adapter
                 .get_downlevel_capabilities()
@@ -195,12 +190,16 @@ pub(crate) fn augment_wgsl(
 
 #[derive(Clone)]
 pub(crate) enum RayPipeline {
-    Compute(wgpu::ComputePipeline),
+    // Only valid on a scene without its own target. Publication resolves the
+    // default via the normal target cache if a specialized target is unavailable.
+    InlineSource(Arc<str>, bool),
+    Compute(wgpu::ComputePipeline, Vec<wgpu::ComputePipeline>),
     Fragment(Fragment),
 }
 
 #[derive(Clone)]
 pub(crate) struct Fragment {
+    pub(super) graphs: Vec<wgpu::ComputePipeline>,
     pipeline: wgpu::RenderPipeline,
     target: DummyTarget,
     device: wgpu::Device,
@@ -220,16 +219,18 @@ impl RayPipeline {
             ..Default::default()
         };
         if !fragment {
-            return Self::Compute(gpu.device.create_compute_pipeline(
-                &wgpu::ComputePipelineDescriptor {
-                    label: Some(entry),
-                    layout: Some(layout),
-                    module,
-                    entry_point: Some(entry),
-                    compilation_options: options,
-                    cache: gpu.pipeline_cache.as_ref(),
-                },
-            ));
+            return Self::Compute(
+                gpu.device
+                    .create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+                        label: Some(entry),
+                        layout: Some(layout),
+                        module,
+                        entry_point: Some(entry),
+                        compilation_options: options,
+                        cache: gpu.pipeline_cache.as_ref(),
+                    }),
+                Vec::new(),
+            );
         }
         let pipeline = gpu
             .device
@@ -259,6 +260,7 @@ impl RayPipeline {
                 cache: gpu.pipeline_cache.as_ref(),
             });
         Self::Fragment(Fragment {
+            graphs: Vec::new(),
             pipeline,
             target: gpu.fragment_target.clone().unwrap(),
             device: gpu.device.clone(),
@@ -266,20 +268,21 @@ impl RayPipeline {
     }
 
     pub fn into_compute(self) -> wgpu::ComputePipeline {
-        let Self::Compute(pipeline) = self else {
+        let Self::Compute(pipeline, _) = self else {
             unreachable!("compute-only kernel")
         };
         pipeline
     }
 
     pub fn fragment(&self) -> bool {
-        matches!(self, Self::Fragment(_))
+        matches!(self, Self::Fragment(_) | Self::InlineSource(_, true))
     }
 
     pub fn get_bind_group_layout(&self, index: u32) -> wgpu::BindGroupLayout {
         match self {
-            Self::Compute(p) => p.get_bind_group_layout(index),
+            Self::Compute(p, _) => p.get_bind_group_layout(index),
             Self::Fragment(p) => p.pipeline.get_bind_group_layout(index),
+            Self::InlineSource(..) => unreachable!("unpublished target"),
         }
     }
 
@@ -292,8 +295,9 @@ impl RayPipeline {
         label: &str,
     ) {
         profiling::viewer::record(stage, |writes| match self {
+            Self::InlineSource(..) => unreachable!("unpublished target"),
             Self::Fragment(p) => p.draw(encoder, groups, grid.extent, label, writes),
-            Self::Compute(p) => {
+            Self::Compute(p, _) => {
                 let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
                     label: Some(label),
                     timestamp_writes: writes,
@@ -308,6 +312,32 @@ impl RayPipeline {
     }
 }
 
+enum Draw<'a> {
+    Rows(std::ops::Range<u32>),
+    Resume(&'a wgpu::Buffer),
+}
+
+// Every pixel can own at most one live record. Keep the enclosing strip and
+// its origin intact, splitting only the primary draw when its worst case exceeds capacity.
+fn material_batches(
+    [width, height]: [u32; 2],
+    slots: u32,
+) -> impl ExactSizeIterator<Item = std::ops::Range<u32>> {
+    // If even one row cannot fit, let verification request inline shading
+    // once instead of encoding a full set of waves per row.
+    // The next coverage estimate multiplies the busiest part by the part
+    // count. Balance their heights so a short tail cannot inflate it.
+    let limit = (slots / width).max(1);
+    let rows = if slots < width {
+        height
+    } else {
+        height.div_ceil(height.div_ceil(limit))
+    };
+    (0..height)
+        .step_by(rows as usize)
+        .map(move |start| start..start.saturating_add(rows).min(height))
+}
+
 impl Fragment {
     pub fn draw(
         &self,
@@ -317,7 +347,14 @@ impl Fragment {
         label: &str,
         writes: Option<wgpu::ComputePassTimestampWrites<'_>>,
     ) {
-        self.pass(encoder, groups, extent, label, writes, None);
+        self.pass(
+            encoder,
+            groups,
+            extent,
+            label,
+            writes,
+            Draw::Rows(0..extent[1]),
+        );
     }
 
     pub fn trace(
@@ -327,13 +364,16 @@ impl Fragment {
         extent: [u32; 2],
         label: &str,
         writes: Option<wgpu::ComputePassTimestampWrites<'_>>,
-        queue: Option<&crate::continuation::Queue>,
+        readbacks: &mut crate::continuation::MaterialReadbacks,
     ) {
-        let Some(dispatch) = queue.and_then(crate::continuation::Queue::dispatch) else {
+        let Some(dispatch) = readbacks
+            .queue
+            .and_then(crate::continuation::Queue::dispatch)
+        else {
             return self.draw(encoder, groups, extent, label, writes);
         };
-        // Separate passes make the queue writes visible before prepare and
-        // the argument writes visible before resuming. Preserve the enclosing
+        // Compute dispatches are separate usage scopes. Prepare and the
+        // indirect graph draws can share one pass. Preserve the enclosing
         // sample's timing across both draws, even when the queue is empty.
         // The temporal scheduler retires exactly one timing per strip.
         // Only the primary draw represents its raster pixel count. The
@@ -352,9 +392,20 @@ impl Fragment {
                 dispatch.reset(&mut pass);
             } else {
                 dispatch.prepare(&mut pass);
+                if !self.graphs.is_empty() {
+                    for (i, group) in groups.into_iter().enumerate() {
+                        pass.set_bind_group(i as u32, group, &[]);
+                    }
+                    for graph in &self.graphs {
+                        pass.set_pipeline(graph);
+                        pass.dispatch_workgroups_indirect(
+                            &dispatch.args,
+                            crate::layout::continuation::DRAW_ARGS as u64,
+                        );
+                    }
+                }
             }
         };
-        control(encoder, true);
         let mut begin = writes.clone();
         if let Some(w) = &mut begin {
             w.end_of_pass_write_index = None;
@@ -363,26 +414,46 @@ impl Fragment {
         if let Some(w) = &mut end {
             w.beginning_of_pass_write_index = None;
         }
-        self.draw(
-            encoder,
-            groups,
-            extent,
-            label,
-            begin.filter(|w| w.beginning_of_pass_write_index.is_some()),
-        );
-        control(encoder, false);
-        let resume = [
-            crate::layout::continuation::RESUME_WIDTH as u32,
-            dispatch.height,
-        ];
-        self.pass(
-            encoder,
-            groups,
-            resume,
-            auxiliary,
-            end.filter(|w| w.end_of_pass_write_index.is_some()),
-            Some(&dispatch.args),
-        );
+        let slots = if self.graphs.is_empty() {
+            u32::MAX
+        } else {
+            dispatch.tile_limit()
+        };
+        let batches = material_batches(extent, slots);
+        let parts = batches.len();
+        for rows in batches {
+            let last = rows.end == extent[1];
+            control(encoder, true);
+            self.pass(
+                encoder,
+                groups,
+                extent,
+                label,
+                begin
+                    .clone()
+                    .filter(|w| rows.start == 0 && w.beginning_of_pass_write_index.is_some()),
+                Draw::Rows(rows),
+            );
+            let waves = dispatch.waves(self.graphs.len());
+            for wave in 0..waves {
+                control(encoder, false);
+                let resume = [
+                    crate::layout::continuation::RESUME_WIDTH as u32,
+                    dispatch.height,
+                ];
+                self.pass(
+                    encoder,
+                    groups,
+                    resume,
+                    auxiliary,
+                    end.clone().filter(|w| {
+                        last && wave + 1 == waves && w.end_of_pass_write_index.is_some()
+                    }),
+                    Draw::Resume(&dispatch.args),
+                );
+            }
+            readbacks.capture(&self.device, encoder, parts, extent);
+        }
     }
 
     fn pass(
@@ -392,7 +463,7 @@ impl Fragment {
         extent: [u32; 2],
         label: &str,
         writes: Option<wgpu::ComputePassTimestampWrites<'_>>,
-        indirect: Option<&wgpu::Buffer>,
+        draw: Draw<'_>,
     ) {
         let [width, rows] = extent;
         let view = self.target.view(&self.device, extent);
@@ -416,15 +487,16 @@ impl Fragment {
             ..Default::default()
         });
         pass.set_viewport(0., 0., width as f32, rows as f32, 0., 1.);
-        pass.set_scissor_rect(0, 0, width, rows);
         pass.set_pipeline(&self.pipeline);
         for (i, group) in groups.into_iter().enumerate() {
             pass.set_bind_group(i as u32, group, &[]);
         }
-        if let Some(args) = indirect {
-            pass.draw_indirect(args, 0);
-        } else {
-            pass.draw(0..3, 0..1);
+        match draw {
+            Draw::Resume(args) => pass.draw_indirect(args, 0),
+            Draw::Rows(range) => {
+                pass.set_scissor_rect(0, range.start, width, range.end - range.start);
+                pass.draw(0..3, 0..1);
+            }
         }
     }
 }
@@ -432,6 +504,31 @@ impl Fragment {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn material_batches_cover_the_strip_once_without_exceeding_capacity() {
+        use crate::layout::continuation as wire;
+        let (_, slots) = crate::continuation::material_slots(
+            wire::GRAPH_MIB * 1024 * 1024 - wire::DRAW_ARGS - wire::ARGS,
+        );
+        let slots = slots as u32;
+        for [width, height] in [[960, 540], [2560, 1440], [3840, 2160], [1919, 113]] {
+            let mut next = 0;
+            for rows in material_batches([width, height], slots) {
+                assert_eq!(rows.start, next);
+                assert!(!rows.is_empty());
+                assert!((rows.end - rows.start) * width <= slots);
+                next = rows.end;
+            }
+            assert_eq!(next, height);
+        }
+        assert_eq!(material_batches([8, 4], 32).count(), 1);
+        assert_eq!(material_batches([960, 540], 512).count(), 1);
+        assert_eq!(
+            material_batches([8, 5], 32).collect::<Vec<_>>(),
+            [0..3, 3..5]
+        );
+    }
 
     #[test]
     fn augment_wgsl_keeps_compute_and_skips_workgroup_entries() {

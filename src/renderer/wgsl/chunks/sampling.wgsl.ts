@@ -215,6 +215,32 @@ export function cameraJitterWgsl(size: string, indexedRandom: boolean): string {
   }` : ''}`;
 }
 
+export function cameraSampleWgsl(pixel: string, size: string, options: {
+  indexedRandom: boolean; preview: boolean; pixelOffset: boolean; sampleWhen?: string;
+}) {
+  const initialize = `  rng_initialize(${pixel}, i32(pixelSampleIndex ^ sampleHash(rtUniform.sequenceSeed)));`;
+  // With a combined inverse view-projection, merging normalized offsets
+  // changes ray rounding on Metal and moves narrow specular highlights.
+  // Separate projection and view transforms retain their original rounding.
+  if (options.preview && options.pixelOffset && !options.sampleWhen) return /* wgsl */ `${initialize}
+  var offset: vec2f;
+  if (hasPreviewJitter()) {
+    offset = previewPixelOffset(u32(outNormal[idx].a), ${size});
+  } else {
+    offset = sample2D(CAMERA_PIXEL) - .5;
+  }
+  jitter = offset / ${size};`;
+  const jitter = cameraJitterWgsl(size, options.indexedRandom);
+  if (!options.preview) return jitter + '\n' + initialize;
+  return /* wgsl */ `  if (!hasPreviewJitter()${options.sampleWhen ? ' && ' + options.sampleWhen : ''}) {
+${jitter}
+  }
+${initialize}
+  if (hasPreviewJitter()) {
+    jitter = previewSampleOffset(u32(outNormal[idx].a), ${size});
+  }`;
+}
+
 export const lensSamplingWgsl = /* wgsl */ `fn sampleCircle(ip: vec2f) -> vec2f {
   let p = 2.0 * ip - 1.0;
   let greater = abs(p.x) > abs(p.y);

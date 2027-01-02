@@ -91,6 +91,16 @@ the rules the validator enforces.
   linear RGBA32F equirectangular textures; their flip, wrap and UV transform
   fields are ignored. Lighting and the visible background are independent, but
   `MT_QUALITY_HIDE_BACKGROUND` cannot be combined with a background map.
+- In v9, header words 29 and 30 (`reserved_end[0]` and `reserved_end[1]`)
+  optionally point to [graph records](#material-graphs-v8) for environment
+  lighting and the camera. Zero in word 29 disables the multiplier.
+  Zero in word 30 reuses the lighting multiplier for camera rays.
+  Leave both zero in earlier versions.
+  A lighting graph requires an environment map. A camera graph requires the
+  lighting graph and applies only when the environment is the visible background
+  (`MT_QUALITY_HIDE_BACKGROUND` set). Leave word 31 zero.
+  Use an empty texture table and one `emissionColor` terminal.
+  See [directional inputs](../../docs/material-graphs.md#environment-lighting).
 - `environment_settings_offset` is 0 for default controls, or points to four
   finite floats: lighting intensity, lighting yaw, background intensity,
   background yaw. Intensities are nonnegative, default 1; yaw is local-to-world
@@ -209,6 +219,9 @@ reserved fields or UTF-8 padding reject the descriptor.
   with 0 ≤ inner ≤ outer < 90 and outer > 0.
 - Rectangular, spot and directional lights emit along their local -Z axis;
   local +X is the IES reference direction.
+- In version 6 and later, `size_or_radius` holds a directional light’s angular
+  diameter in radians. Zero gives sharp shadows. The renderer clamps the
+  diameter to π.
 - Only rectangular lights accept a texture. Only spot lights accept an IES
   profile: UTF-8 LM-63 Type C text with `TILT=NONE`, at most 16 KiB, without a
   terminating NUL (offset 0 and length 0 for none). Lights with the same offset

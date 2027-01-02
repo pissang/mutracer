@@ -86,7 +86,7 @@ describe('shader generation independent of source formatting', () => {
       const {WGPUFullQuadPass} = loader('src/renderer/WGPUFullQuadPass.ts');
       const compose = loader('src/renderer/wgsl/compose.frag.wgsl.ts');
       const pass = new WGPUFullQuadPass('formatting', device, {
-        inputs: ['colorTex', 'bloomTex', 'flatBackgroundMaskTex', 'foregroundTex', 'catcherBackgroundTex', 'shadowCatcherTex'],
+        inputs: ['colorTex', 'bloomTex', 'flatBackgroundMaskTex', 'foregroundTex', 'catcherBackgroundTex', 'guideBackgroundTex', 'shadowCatcherTex'],
         outputs: ['color', 'denoiseColor'], samplers: {linearSampler: {}},
         fsDefine: compose.composeDefine,
         fsMain: compose.createComposeMain('srgb', scratch, {toneLayout: 'packed', temporalCoverage: true}) + compose.compositeDenoiseOutputMain

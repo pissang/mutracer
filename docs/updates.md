@@ -170,14 +170,17 @@ WebGPU can compile a new path-tracing shader for the following changes. Feature
 presence is scene-wide: adding another material or light that uses an already
 supported feature does not by itself need another variant.
 
-Within compatible transport settings and data layouts, WebGPU retains prepared
-material, texture and lighting support for later edits. Turning a feature off
-and back on can reuse that support. The base shader supports diffuse, dielectric
-and metal materials: changing `baseMetalness` between 0 and 1 does not itself
-require another shader. Coat and fuzz are prepared together on the first use of
-either: switching between them or combining them does not itself require another
-shader. Transmission, thin film and subsurface are prepared as needed; dispersion
-and other transport/layout changes below can still require compilation.
+With compatible transport settings and data layouts, WebGPU can reuse a prepared
+shader when you turn a feature off and back on. Changing `baseMetalness` between
+0 and 1 needs no new shader. The first use of coat or fuzz prepares both.
+
+Scenes with volumes can often reuse the initial shader when you first raise
+`transmissionWeight` above zero. On supported GPUs, this also works for simple
+Sobol scenes with untextured materials and only directional or environment
+lighting. In scenes without volumes, using a material graph, coat or area light
+can require compilation on the first transmission edit. If a solid material
+has `transmissionDepth > 0`, enabling transmission can also introduce a medium
+and require a different shader.
 
 | Change | When a different shader variant is needed |
 | --- | --- |
@@ -185,6 +188,7 @@ and other transport/layout changes below can still require compilation.
 | Transport and transparency | Enabling/disabling medium or dispersion support, changing whether any non-opaque material exists, or changing whether deterministic primary BLEND splitting is needed |
 | Shading and geometry structure | Changing required UV/tangent/coat-normal frames, displacement or material-bevel support, vertex/BVH layouts or required traversal capacity |
 | Render settings | Changing `samplingPattern`, `bevelSamples`, or `alphaBlendStrategy` while BLEND materials exist |
+| Temporal denoising | With material graphs and independent coat normals, the first OIDN or custom temporal sequence can require a new shader. Start the sequence before the first render to prepare it directly. |
 | Texture capacity | Atlas: increasing the texture count beyond the current capacity. Both modes: first use or last removal of UV1 texture sampling also changes the shader |
 
 Replacing a `UdimTexture` reference follows the same texture-reference path as
@@ -203,12 +207,14 @@ bevel switch, sample count or seed. Data uploads, atlas/BVH work and accumulatio
 restarts may still be needed.
 
 A render waiting for a shader keeps its samples and image, and other renders keep
-sampling. Returning to a cached compatible combination reuses its pipeline, even
-while another combination is still compiling. Prepared
-combinations may be discarded after many different edits; recreating the Engine
-or recovering a lost device also requires preparing shaders again. Compilation time depends
-on the feature combination, BVH layout, browser and GPU driver. Denoising and
-post-processing passes have their own shaders and initialization costs.
+sampling. Returning to a cached compatible combination reuses its pipeline,
+even while another combination is still compiling. Many different edits can
+evict older shaders. Recreating the engine or recovering a lost device also
+requires preparing shaders again. Compilation time depends on the feature
+combination, BVH layout, browser and GPU driver. Switching
+between ordinary rendering and OIDN 3 temporal preview can require another
+path tracing shader on first use. Denoising and post-processing passes also
+have their own initialization costs.
 
 Analytic-light edits keep the environment map. Ambient and environment edits
 rebuild it. Rect-light texture edits require a full mesh update, because those
@@ -216,61 +222,63 @@ textures live in the material atlas.
 
 ### Material graph edits
 
-Changing an input value of a [material graph](./material-graphs.md)
-updates parameters without compiling, as long as the installed graph program or
-texture-slot plan can represent it. Texture references and pixel edits cost the
-same as texture edits above.
+Changing an input value of a [material graph](./material-graphs.md) avoids
+compilation when the current shader or [texture slots](./material-graphs.md#texture-slots)
+can represent the new value. Texture references and pixel edits cost the same
+as texture edits above.
 
-Changing categories, types, connections or terminals, or an edit that no longer
-fits a texture slot, compiles after a short debounce. Compilation can take
-hundreds of milliseconds or longer; materials with the same reachable structure
-share code. Interactive rendering, including `refineUntil()`, can show the
+Changing categories, types, connections or terminals, or losing texture-slot
+eligibility, can trigger compilation after a short debounce. Materials with
+the same reachable structure share code and keep their own parameters.
+Compilation can take hundreds of milliseconds or longer, especially with
+many distinct structures.
+
+Interactive rendering, including `refineUntil()`, can show the
 [graph fallback](./material-graphs.md#waiting-for-graphs) while compilation
-runs, then restarts accumulation when the new graph installs. With [editing
-prefetch](#editing-prefetch), compatible structures can render without that
-wait.
+runs, then restarts accumulation when the new graph installs. [Editing
+prefetch](#editing-prefetch) can avoid recompiling the path tracer for a
+compatible edit. The graph itself may still need compilation.
+Use [`converge()`](./api.md#convergeoptions) for fixed-sample offline
+output and frames for temporal denoising.
 
-Use [`converge()`](./api.md#convergeoptions) for fixed-sample offline output
-and frames for temporal denoising.
-
-When a scene has more distinct structures than compile in about a second, the
-less used ones run on a shared WebGPU graph interpreter, which costs more per
-hit. Structures covering the most surface area get specialized code shortly
-after, without restarting accumulation.
-
-Graphs add work at each hit of their materials; opacity graphs also run on
-shadow rays. Each material keeps its own parameters even when it shares code.
-Shader caches grow as new structures are tried; disposing the engine releases them.
+Graphs add work at each hit of their materials. Opacity graphs also run on
+shadow rays. Shader caches grow as you try new structures. Disposing the
+engine releases them.
 
 ### Editing prefetch
 
-To compile shaders behind a loading screen, `await render.converge({samples: 1})`
-before showing the image: it waits for the shaders the committed scene needs.
+On WebGPU, choose `shaderPrefetch` when constructing the engine.
 
-Material editors can construct the engine with `shaderPrefetch: 'editing'`
-(WebGPU) and call `engine.init()` before loading a model. On D3D12 and Metal,
-a shared editing variant starts compiling once the device is ready, while the
-model downloads and parses. Other WebGPU backends prefetch from the committed scene.
+- `'off'` (default) skips preparation for future edits to save memory and power.
+- `'idle'` prepares common edits such as enabling coat, dispersion or
+  transparency once the final image is ready and the GPU queue drains.
+  Preview frames and temporal sequences do not trigger this work. After a
+  blocking `converge()`, preparation allows about 80 ms for readback and
+  the next render.
+- `'editing'` also prepares a shared shader for interactive material and graph
+  edits. The Web editor uses this mode. Call `engine.init()` before loading the
+  model to overlap preparation with loading on D3D12 and Metal. Other WebGPU
+  backends start with the committed scene. Sampling can be slower while the
+  shared shader is active. On initial load, the engine can prepare a faster
+  shader once the scene has been stable for about two seconds. After you
+  change a graph's structure, the shared shader can stay active even while
+  idle. Undo can reuse a cached shader.
 
-The editing variant supports every material lobe, media, transparency, texture
-slot, analytic-light type, anisotropy and coat-normal frames, UV1 textures,
-displacement and material graph replacements. Once ready, it serves compatible
-material and graph edits without waiting for compilation, and later scenes reuse
-it when their capacities and settings fit. After about two seconds of stable
-rendering, the scene's own leaner variant replaces it without restarting
-accumulation; until then sampling is slower.
+The shared editing shader supports up to 250 atlas entries with the default
+BVH2 layout. Larger atlases, other BVH layouts, displacement maps, bevel,
+dispersion, caustics, different sampling or transparency settings and some
+graph structures can require separate shaders.
 
-The shared variant covers up to 250 atlas entries, shadow catchers and the
-default BVH2 layout. More atlas entries, other BVH layouts, material bevel,
-dispersion, caustics, sampling pattern, bevel sample count, alpha-blend strategy
-or a texture-binding fallback select another variant, compiled in the
-background; returning to a prepared combination reuses it. Geometry preparation,
-texture uploads and BVH construction still take their usual time.
+Idle preparation compiles up to four variants at once. After an edit uses a
+prepared shader, at most two more related variants are prepared for that
+shader. Resuming rendering stops new requests. Work in progress can still
+compete with rendering.
+Compilation time depends on the device, scene and driver cache. An early edit,
+a new combination of features or an evicted shader can still require compilation.
+Geometry preparation, texture uploads and BVH construction still take their usual time.
 
-Prefetch uses background compilation and can compete with the scene's own
-shaders. A cold start can take seconds to tens of seconds; browser and driver
-caches make later visits much faster. Graph structures the editing variant cannot
-represent compile as usual.
+To show the first image after the committed scene is ready, call
+`await render.converge({samples: 1})`. This does not wait for future edits.
 
 ## Geometry
 

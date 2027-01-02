@@ -33,6 +33,14 @@ fit in `SurfaceInteraction` padding.
 | `SurfaceInteraction` | 23 / 192 | 28 / 272 |
 | `Path` | 11 / 96 | 11 / 96 |
 
+Compact material queues add one `barycentricZ` member in the padding
+after `mediumType`. The byte sizes above stay unchanged. The compact
+`GraphHit` stores all three weights and the local hit point on WebGPU
+and both native tracers. Recomputing the third weight from the first two
+can change UV interpolation through rounding. Projected UVs use the local
+point directly, avoiding a round trip through world space. Two additional
+scalar outputs still fit in 64 bytes. A third scalar needs another 16-byte row.
+
 WebGPU spatial light selection adds the unoffset scattering position to
 `Path` (12 members, 112 bytes) for replaying the selection probability on a
 light hit. The ordinary power sampler keeps the layout above.
@@ -80,15 +88,15 @@ separately for the edited scenes.
 WGSL allocation sizes do not establish actual GPU registers, spills or occupancy.
 
 The D3D12 universal graph interpreter represents its complete `MXResult` as
-27 vector slots (432 WGSL bytes) rather than 27 named fields (208 bytes).
+29 vector slots (464 WGSL bytes). The named layout uses 29 fields (224 bytes).
 Terminal bytecode already carries the slot index, so Store writes the slot
-directly; consumers retain the terminal's scalar or RGB interpretation.
+directly. Consumers retain the terminal's scalar or RGB interpretation.
 Other shapes keep named fields. The logical instruction register budget stays
 at 16. Five additional browser slots hold the context's UV, object position,
 normal, tangent and bitangent. CPU packing redirects geometry operands to those
 slots, and the shared opacity boundary refreshes its three frame values.
 Shader installation repacks the private instruction copies for the installed
-shape; its shader key distinguishes the slot encoding from an equal family/terminal
+shape. Its shader key distinguishes the slot encoding from an equal family/terminal
 union in a natural shape. Cached logical programs retain their portable encoding.
 This representation needs both cold compilation and GPU timestamp comparisons:
 eager context loads

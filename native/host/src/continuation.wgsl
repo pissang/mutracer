@@ -7,7 +7,7 @@
     }
     @group(0) @binding(0) var<storage, read_write> q: Header;
     @group(0) @binding(1) var<storage, read_write> args: array<u32>;
-    @compute @workgroup_size(1) fn reset() {
+    @compute @workgroup_size(1) fn reset(@builtin(local_invocation_index) lane: u32) {
       atomicStore(&q.count, 0u);
       q.resume = 0u;
       atomicStore(&q.medium, 0u);
@@ -24,12 +24,14 @@
     }
     @compute @workgroup_size(1) fn prepareDraw() {
       q.attempted = atomicLoad(&q.count);
-      let capacity = arrayLength(&q.records);
-      let valid = min(q.attempted, capacity);
+      let valid = min(q.attempted, arrayLength(&q.records));
       atomicStore(&q.count, valid);
-      q.resume = 1024u;
-      let rows = (valid + q.resume - 1u) / q.resume;
-      let height = (capacity + q.resume - 1u) / q.resume;
+      // Use the same enclosing viewport at every stride. Only live rows are drawn.
+      let capacity = arrayLength(&q.records);
+      let width = 1024u;
+      q.resume = width;
+      let rows = (valid + width - 1u) / width;
+      let height = (capacity + width - 1u) / width;
       // The vertex shader needs both heights to clip a single quad. Pack
       // them in firstVertex, leaving the indirect firstInstance at zero.
       args[0] = 6u;

@@ -126,3 +126,25 @@ pub(crate) fn append(bytes: &mut Vec<u8>, source: &[u8], at: usize) -> Option<us
     }
     Some(target)
 }
+
+pub(super) fn validate_environment(w: &Words<'_>) -> Result<()> {
+    use crate::layout::header as h;
+    w.reserved(h::RESERVED_END, h::WORDS - h::RESERVED_END)?;
+    for port in [h::ENVIRONMENT_GRAPH, h::CAMERA_GRAPH] {
+        let at = w.u(port);
+        if at == 0 {
+            continue;
+        }
+        if w.u(h::VERSION) < 9 || w.u(h::ENVIRONMENT_TEXTURE) == 0 {
+            return Err("Environment graphs require a v9 environment map".into());
+        }
+        validate(w, at, 0)?;
+        if w.u(at + g::TEXTURE_COUNT) != 0 {
+            return Err("Environment graphs cannot reference textures".into());
+        }
+    }
+    if w.u(h::CAMERA_GRAPH) != 0 && w.u(h::ENVIRONMENT_GRAPH) == 0 {
+        return Err("Camera graph requires environment graph".into());
+    }
+    Ok(())
+}

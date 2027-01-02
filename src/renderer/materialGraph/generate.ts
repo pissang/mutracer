@@ -1,9 +1,8 @@
 // MaterialX 1.39.4 stdlib semantics; see THIRD_PARTY_NOTICES.md and LICENSES/MaterialX-*.txt.
-import {varyingCategory} from './fold.js';
+import {foldGraphNodes} from './fold.js';
 import {validateGraphIR} from './validate.js';
 import {width} from './types.js';
 import type {GraphType as Type} from './types.js';
-import {evaluateNumericNode, type Numeric} from './numeric.js';
 import {graphCategories, graphPorts, graphTerminals, graphTypes, graphOutputs, graphGeometry, GraphSource, type GraphIR} from './ir.js';
 export interface GeneratedGraphIR {
     source: string;
@@ -12,53 +11,46 @@ export interface GeneratedGraphIR {
     commonExpressions: number;
     foldedWidths: number[];
 }
-function outputValue(value: Numeric, output: string): Numeric {
-    if (output === 'outcolor') return value.slice(0,3);
-    return output === 'out' ? value : [value['xyzwrgba'.indexOf(output.slice(3)) % 4]];
-}
-/** Shared deterministic emitter. Parameters are runtime data, never shader literals. */
-export function generateGraphIR(graph: GraphIR, name = 'mx_eval'): GeneratedGraphIR {
+/** Shared deterministic emitter. Surface parameters are dynamic. Directional environment graphs specialize their constants. */
+export function generateGraphIR(graph: GraphIR, name = 'mx_eval', directional = false, packedScalars = false): GeneratedGraphIR {
     const diagnostics=validateGraphIR(graph);
     if(diagnostics.length) throw new Error(diagnostics.map(d=>`${d.code} node=${d.node} port=${d.port}: ${d.message}`).join('\n'));
     const parameters = graph.parameters.slice();
     const vec = (n: number, x: string) => `vec${n}f(${x})`;
+    const splat = (n: number, scalar: string) => n === 1 ? scalar : vec(n, scalar);
     const cast = (x: string, from: Type, to: Type) => width(from) === width(to) ? x : width(from) === 1 ? vec(width(to), x) : width(to) < width(from) ? `(${x}).${'xyzw'.slice(0, width(to))}` : vec(width(to), [x, ...Array.from({ length: width(to) - width(from) }, (_, i) => i + width(from) === 3 ? '1.0' : '0.0')].join(', '));
-    const refs: string[] = [], uniform: Numeric[] = [], lines: string[] = [], keys: string[] = [], expressions: string[] = [];
+    const refs: string[] = [], uniform = foldGraphNodes(graph), lines: string[] = [], keys: string[] = [], expressions: string[] = [];
     let foldedNodes = 0, commonExpressions = 0;
     const foldedWidths: number[] = [];
-    const param = (slot: number, type: Type) => `mx_parameter(base, ${slot})${width(type) === 4 ? '' : `.${'xyzw'.slice(0, width(type))}`}`;
+    const param = (slot: number, type: Type) => packedScalars && width(type) === 1
+        ? `mx_scalar(base, ${slot})`
+        : `${directional ? `world_parameters_${name}[${slot}]` : `mx_parameter(base, ${slot})`}${width(type) === 4 ? '' : `.${'xyzw'.slice(0, width(type))}`}`;
     const ref = (i: number, output: string) => output === 'out' ? refs[i] : `(${refs[i]}).${(output === 'outcolor' ? 'rgb' : output.slice(3)).replace('r', 'x').replace('g', 'y').replace('b', 'z').replace('a', 'w')}`;
     for (let i=0; i<graph.nodes.length/5; i++) {
         const at=i*5;
         const node = {category: graphCategories[graph.nodes[at]], type: graphTypes[graph.nodes[at+2]], inputs: {} as Record<string, {type: Type}>};
-        const a: Record<string, string> = {}, u: Record<string, Numeric> = {};
-        let isUniform = !varyingCategory(node.category);
+        const value = uniform[i];
+        if (value.length) {
+            refs[i] = param(parameters.length/4, node.type);
+            for (let k = 0; k < 4; k++) parameters.push(value[k] ?? 0);
+            foldedWidths.push(width(node.type));
+            foldedNodes++;
+            continue;
+        }
+        const a: Record<string, string> = {};
         for (let j=graph.nodes[at+3]; j<graph.nodes[at+3]+graph.nodes[at+4]; j++) {
             const input=j*5, port=graphPorts[graph.inputs[input]], type=graphTypes[graph.inputs[input+1]], kind=graph.inputs[input+2], source=graph.inputs[input+3], output=graphOutputs[graph.inputs[input+4]];
             node.inputs[port]={type};
             if (kind === GraphSource.Node) {
                 a[port] = ref(source, output);
-                if (uniform[source].length) u[port] = outputValue(uniform[source], output);
-                else isUniform = false;
             } else if (kind === GraphSource.Geometry) {
                 const geometry=graphGeometry[source];
                 a[port] = geometry === 'texcoord' ? 'uv' : geometry === 'objectPosition' ? `(mx_w2l * ${vec(4,'mx_position, 1.0')}).xyz` : `mx_${geometry}`;
-                isUniform = false;
             } else {
                 a[port] = param(source, type);
-                u[port] = parameters.slice(source*4,source*4+width(type));
             }
         }
-        uniform.push([]);
         let expr = '', c = node.category;
-        if (isUniform) {
-            uniform[i] = evaluateNumericNode(c, node.type, u).map(Math.fround);
-            refs[i] = param(parameters.length/4, node.type);
-            for(let k=0;k<4;k++) parameters.push(uniform[i][k] ?? 0);
-            foldedWidths.push(width(node.type));
-            foldedNodes++;
-            continue;
-        }
         const fit = (port: string) => cast(a[port], node.inputs[port].type, node.type);
         const select = (condition: string, yes: string, no: string) => `select(${no}, ${yes}, ${condition})`;
         switch (c) {
@@ -69,7 +61,9 @@ export function generateGraphIR(graph: GraphIR, name = 'mx_eval'): GeneratedGrap
                 else if(c.startsWith('worley'))expr=`mx_worley(${p},${dim},${n},${a.jitter},i32(${a.style}))${swizzle(3)}`;
                 else {
                     const value=c==='fractal3d'?`mx_fractal(${p},${n},i32(${a.octaves}),${a.lacunarity},${a.diminish})`:`mx_noise(${p},${dim},${n},false)`;
-                    expr=`(${value}${swizzle(4)} * ${fit('amplitude')}${c==='fractal3d'?'':` + ${width(node.type)===1?a.pivot:vec(n,a.pivot)}`})`;
+                    expr = c === 'fractal3d'
+                        ? `fma(${value}${swizzle(4)}, ${fit('amplitude')}, ${splat(n, '0.0')})`
+                        : `(${value}${swizzle(4)} * ${fit('amplitude')} + ${splat(n, a.pivot)})`;
                 }
                 break;
             }
@@ -158,10 +152,16 @@ export function generateGraphIR(graph: GraphIR, name = 'mx_eval'): GeneratedGrap
                 expr = node.type === 'boolean' ? select(`${a.in} != 0.0`, '1.0', '0.0') : node.type === 'integer' ? `trunc(${a.in})` : cast(a.in, node.inputs.in.type, node.type);
                 break;
             case 'add':
+                expr = `fma(${fit('in1')}, ${splat(width(node.type), '1.0')}, ${fit('in2')})`;
+                break;
             case 'subtract':
+                expr = `fma(${fit('in1')}, ${splat(width(node.type), '1.0')}, -(${fit('in2')}))`;
+                break;
             case 'multiply':
+                expr = `fma(${fit('in1')}, ${fit('in2')}, ${splat(width(node.type), '0.0')})`;
+                break;
             case 'divide':
-                expr = `(${fit('in1')} ${{ add: '+', subtract: '-', multiply: '*', divide: '/' }[c]} ${fit('in2')})`;
+                expr = `(${fit('in1')} / ${fit('in2')})`;
                 break;
             case 'modulo':
                 expr = `(${fit('in1')} - ${fit('in2')} * floor(${fit('in1')} / ${fit('in2')}))`;
@@ -220,6 +220,24 @@ export function generateGraphIR(graph: GraphIR, name = 'mx_eval'): GeneratedGrap
         refs[i] = `mx_n${i}`;
         keys.push(key); expressions.push(refs[i]);
         lines.push(`  let ${refs[i]} = ${expr};`);
+    }
+    if (directional) {
+        if (graph.terminal.length !== 3 || graphTerminals[graph.terminal[0]] !== 'emissionColor')
+            throw Error('An environment graph needs a single emissionColor output');
+        const constants: string[] = [];
+        for (let i = 0; i < parameters.length; i += 4) {
+            const values = parameters.slice(i,i+4);
+            if (!values.every(Number.isFinite)) throw Error('Nonfinite environment parameter');
+            constants.push(`vec4f(${values.join(',')})`);
+        }
+        const table = constants.length ? `const world_parameters_${name} = array(${constants.join(',')});\n` : '';
+        const source = `${table}fn ${name}(mx_position:vec3f) -> vec3f {
+  let mx_w2l = mat4x4f(vec4f(1,0,0,0),vec4f(0,1,0,0),vec4f(0,0,1,0),vec4f(0,0,0,1));
+  let mx_l2w = mx_w2l;
+${lines.join('\n')}
+  return ${ref(graph.terminal[1],graphOutputs[graph.terminal[2]])};
+}\n`;
+        return {source,parameters,foldedNodes,commonExpressions,foldedWidths};
     }
     for(let i=0;i<graph.terminal.length;i+=3) lines.push(`  result.${graphTerminals[graph.terminal[i]]} = ${ref(graph.terminal[i+1],graphOutputs[graph.terminal[i+2]])};`);
     const source = `fn ${name}(base: i32, uv: vec2f, uv1: vec2f, mx_position: vec3f, mx_normal: vec3f, mx_tangent: vec3f, mx_bitangent: vec3f, mx_w2l: mat4x4f, mx_l2w: mat4x4f, initial: MXResult) -> MXResult {\n  var result = initial;\n${lines.join('\n')}\n  return result;\n}`;

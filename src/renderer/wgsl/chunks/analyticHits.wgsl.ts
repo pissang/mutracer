@@ -5,7 +5,7 @@ export function analyticHitInSegmentWgsl(distance: string, ray: string, maximum:
   return `${distance} != INF && ${distance} > ${ray}.tMin && ${distance} <= ${maximum}`;
 }
 
-export function analyticHitsWgsl(caustics: boolean, transparentShadows = false, lightTree = false) {
+export function analyticHitsWgsl(caustics: boolean, deltaMis = false, lightTree = false) {
   return /* wgsl */ `
 fn accumulateAnalyticHits(path: ptr<function, Path>, channel: i32, maximum: f32) {
   // Each segment owns (tMin, end]. A light terminates shading, but null
@@ -47,7 +47,7 @@ ${lightTree ? `      var selection = light.selectionPmf;
         selection = traverseLightTree((*path).lightTreeOrigin, 0.0, leaf, header).probability;
       }
       lightSample.pdf *= selection;
-` : ''}      let misWeight = ${transparentShadows
+` : ''}      let misWeight = ${deltaMis
         ? 'select(bsdfMISWeight((*path).scatteringPdf, lightSample.pdf), 1.0, (*path).scatteringIsDelta)'
         : 'bsdfMISWeight((*path).scatteringPdf, lightSample.pdf)'};
       if (SPECTRAL) {

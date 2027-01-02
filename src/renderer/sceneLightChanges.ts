@@ -1,3 +1,4 @@
+import type MaterialGraph from '../scene/MaterialGraph.js';
 import type { SceneLight } from '../scene/Scene.js';
 import { snapshotFields, snapshotsEqual } from './sceneChangeDetector.js';
 import { generateEnvMapFromSceneComponents } from './envMapCreation.js';
@@ -8,9 +9,15 @@ import Texture from '../scene/Texture.js';
 export class SceneEnvironmentCache {
   private _snapshot: unknown[][] = [];
   private _image?: EnvironmentSource;
+  world?: MaterialGraph[];
+  worldKey?: string;
   update(lights: readonly SceneLight[]) {
     const ambient = lights.filter(light => light.type === 'AmbientLight');
     const environment = lights.filter(light => light.type === 'EnvironmentLight');
+    const light = environment[0];
+    if (light?.cameraGraph && !light.radianceGraph) throw Error('cameraGraph requires radianceGraph');
+    this.world = light?.radianceGraph ? [light.radianceGraph, ...light.cameraGraph ? [light.cameraGraph] : []] : undefined;
+    this.worldKey = this.world && JSON.stringify(this.world);
     // Orientation changes only the shader directions, not the radiance or its CDF.
     const next = [...ambient.map(snapshotFields), ...environment.map(light =>
       [light, light.map, light.map.image, light.map.version, light.map.source, light.intensity])];

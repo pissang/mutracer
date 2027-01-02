@@ -1,3 +1,4 @@
+import {mapBindings} from './mapSampling.wgsl.js';
 import {MAX_VOLUMES} from '../../../scene/SceneVolume.js';
 import type {MaterialShaderHooks} from '../materialShaderHooks.js';
 import {vertexAttributeReaders} from './vertexAttributes.wgsl.js';
@@ -126,7 +127,7 @@ ${hasAnisotropyDirections ? /* wgsl */ `
   // RGB channel a spectral path carries, 1 to 3. Zero keeps full RGB.
   spectralChannel: i32,
 
-  mediumType: i32,
+  mediumType: i32,${materialHooks.compactHit ? '\n  barycentricZ: f32,' : ''}
   mediumExtinction: vec3f,
   mediumScattering: vec3f,
   mediumAnisotropy: f32,
@@ -376,12 +377,7 @@ ${vertexAttributeReaders(compactVertices, hasAnisotropyDirections)}
 @group(0) @binding(3) var<storage, read> materialsBuffer: array<MaterialBuffer>;
 
 // Textures
-@group(1) @binding(0) var mapSampler: sampler;
-@group(1) @binding(1) var map: ${independentTextures ? 'binding_array<texture_2d<f32>>' : 'texture_2d_array<f32>'};
-// The first NUM_MAPS entries contain atlas placement; the second half stores
-// per-texture UV scale/offset; the third block stores the UV channel in x.
-@group(1) @binding(3) var<${independentTextures ? 'storage, read' : 'uniform'}> mapInfo: array<vec4f, NUM_MAPS * 3>;
-@group(1) @binding(4) var envMap: texture_2d<f32>;
+${mapBindings(independentTextures)}@group(1) @binding(4) var envMap: texture_2d<f32>;
 @group(1) @binding(5) var envMapDistribution: texture_2d<f32>;
 @group(1) @binding(6) var backgroundMap: texture_2d<f32>;
 @group(1) @binding(8) var lightSamplingData: texture_2d<f32>;

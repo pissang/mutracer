@@ -1,5 +1,6 @@
 import {lightTreeWgsl, spatialChoiceWgsl} from './lightTree.wgsl.js';
 import {
+  EMITTER_TEXELS, EMITTER_GRAPH_TEXELS, EMITTER_INDEX_BIAS,
   TREE_MIN_LIGHTS,
   LIGHT_CHOICE_ANALYTIC,
   LIGHT_CHOICE_EMISSIVE_TRIANGLE,
@@ -8,7 +9,20 @@ import {
 
 /** `sharedGraphEmission`: graph emission comes from the integrator's shared graph site
  * (`mx_vertex`), which evaluates each NEE candidate's light point in advance. */
-export function createSampleLightWgsl(instanceIndices=false, graphEmission=false, sharedGraphEmission=false, lightTree=false) { return /*wgsl */ `
+export function createSampleLightWgsl(instanceIndices=false, graphEmission=false, sharedGraphEmission=false, lightTree=false, environment=false) { return /*wgsl */ `
+fn light_sample_cone(axis: vec3f, randomV2: vec2f, oneMinusCosThetaMax: f32) -> vec3f {
+  let oneMinusCosTheta = randomV2.x * oneMinusCosThetaMax;
+  let cosTheta = 1.0 - oneMinusCosTheta;
+  let sinTheta = sqrt(max(0.0, oneMinusCosTheta * (2.0 - oneMinusCosTheta)));
+  let azimuth = TWOPI * randomV2.y;
+  var tangent: vec3f;
+  var bitangent: vec3f;
+  sampling_orthonormal_basis(axis, &tangent, &bitangent);
+  return axis * cosTheta
+    + tangent * (sinTheta * cos(azimuth))
+    + bitangent * (sinTheta * sin(azimuth));
+}
+
 fn light_sample_sphere(light: Light, scatterPos: vec3f, randomV2: vec2f, lightSample: ptr<function, LightSampleRec>) {
   let centerOffset = light.position - scatterPos;
   let centerDistance = length(centerOffset);
@@ -59,16 +73,7 @@ fn light_sample_sphere(light: Light, scatterPos: vec3f, randomV2: vec2f, lightSa
     // Rationalize 1 - cos(thetaMax): subtracting nearly equal f32 values
     // quantizes small emitters' solid angles into visible irradiance bands.
     let oneMinusCosThetaMax = sinThetaMaxSquared / (1.0 + cosThetaMax);
-    let oneMinusCosTheta = randomV2.x * oneMinusCosThetaMax;
-    let cosTheta = 1.0 - oneMinusCosTheta;
-    let sinTheta = sqrt(max(0.0, oneMinusCosTheta * (2.0 - oneMinusCosTheta)));
-    let azimuth = TWOPI * randomV2.y;
-    var tangent: vec3f;
-    var bitangent: vec3f;
-    sampling_orthonormal_basis(sphereAxis, &tangent, &bitangent);
-    sampledDirection = sphereAxis * cosTheta
-      + tangent * (sinTheta * cos(azimuth))
-      + bitangent * (sinTheta * sin(azimuth));
+    sampledDirection = light_sample_cone(sphereAxis, randomV2, oneMinusCosThetaMax);
     (*lightSample).pdf = 1.0 / max(
       TWOPI * oneMinusCosThetaMax,
       1e-8
@@ -198,11 +203,19 @@ fn light_sample_cylinder(light: Light, shadingPoint: vec3f, samplePoint: vec2f, 
 
 fn light_sample_directional(
   light: Light,
+  samplePoint: vec2f,
   result: ptr<function, LightSampleRec>
 ) {
-  (*result).direction = normalize(-light.u);
+  let axis = normalize(-light.u);
+  // Uniform solid angle. Fold the cone PDF into emission since directional
+  // lights have no BSDF hit strategy. Mean axial cosine is (1 + cos(radius))/2.
+  let width = light.radiusOrSpread;
+  (*result).direction = axis;
+  if (width > 0.0) {
+    (*result).direction = light_sample_cone(axis, samplePoint, width);
+  }
   (*result).normal = -(*result).direction;
-  (*result).emission = light.emission;
+  (*result).emission = light.emission / (1.0 - 0.5 * width);
   (*result).dist = INF;
   (*result).pdf = 1.0;
   (*result).isDelta = true;
@@ -240,7 +253,7 @@ fn sampleAnalyticLight(
     return;
   }
   if (HAS_SCENE_DIRECTIONAL_LIGHT && lightType == DIRECTIONAL_LIGHT) {
-    light_sample_directional(light, result);
+    light_sample_directional(light, samplePoint, result);
     return;
   }
   if (HAS_SCENE_DISK_LIGHT && lightType == DISK_LIGHT) {
@@ -259,7 +272,7 @@ fn sampleEnvLight(randomV2: vec2f, lightSample: ptr<function, LightSampleRec>) {
   let direction = sampleEnvmap(randomV2, &uv, &pdf);
   (*lightSample).pdf = pdf;
   (*lightSample).direction = direction;
-  (*lightSample).emission = textureLinear(envMap, uv).rgb;
+  (*lightSample).emission = textureLinear(envMap, uv).rgb${environment ? ' * mx_world(transpose(environmentOrientation()) * direction)' : ''};
   (*lightSample).dist = INF;
 }
 
@@ -273,7 +286,7 @@ fn loadLightSamplingTexel(texelIndex: i32) -> vec4f {
 }
 
 fn getEmissiveTriangle(index: i32) -> EmissiveTriangle {
-  let offset = index * ${instanceIndices ? 7 : 6};
+  let offset = index * ${instanceIndices ? EMITTER_GRAPH_TEXELS : EMITTER_TEXELS};
   let a = loadLightSamplingTexel(offset);
   let b = loadLightSamplingTexel(offset + 1);
   let c = loadLightSamplingTexel(offset + 2);
@@ -315,8 +328,19 @@ fn stratifyLightChoiceRandom(
   return stratified;
 }
 
-fn sampleEmissiveTriangleLight(
-  triangle: EmissiveTriangle,${instanceIndices ? '\n  instanceIndex: i32,' : ''}
+${instanceIndices && graphEmission ? `
+// Match the hit's smooth normal before map and graph perturbation. Keep the
+// geometric normal below for the area-to-solid-angle Jacobian.
+fn emitterReferences(index:i32) -> vec4f {
+  return loadLightSamplingTexel(index * ${EMITTER_GRAPH_TEXELS} + ${EMITTER_TEXELS});
+}
+fn emitterNormal(refs:vec4f, b:vec3f) -> vec3f {
+  let ids = bitcast<vec3i>(refs.yzw) - vec3i(${EMITTER_INDEX_BIAS});
+  let n = b.x * vertexNormal(ids.x) + b.y * vertexNormal(ids.y) + b.z * vertexNormal(ids.z);
+  return normalize((transpose(mx_w2l(i32(refs.x))) * vec4f(n, 0.0)).xyz);
+}
+` : ''}fn sampleEmissiveTriangleLight(
+  triangle: EmissiveTriangle,${instanceIndices && graphEmission && !sharedGraphEmission ? '\n  refs: vec4f,' : ''}
   scatterPos: vec3f,
   randomV2: vec2f,
   lightSample: ptr<function, LightSampleRec>
@@ -358,7 +382,7 @@ fn sampleEmissiveTriangleLight(
   (*lightSample).emission = getMaterialEmission(
     i32(triangle.materialIndex), uv, secondaryUv
   );
-${sharedGraphEmission ? `  (*lightSample).emission = mx_nee_lookup(i32(triangle.materialIndex),(*lightSample).emission);\n` : graphEmission ? `  (*lightSample).emission = mx_emission(i32(triangle.materialIndex),uv*materialsBuffer[i32(triangle.materialIndex)].uvScale,secondaryUv*materialsBuffer[i32(triangle.materialIndex)].uvScale,lightPosition,${instanceIndices ? 'instanceIndex' : '-1'},(*lightSample).emission);\n` : ''}  (*lightSample).selectionPmf = triangle.selectionPmf;
+${sharedGraphEmission ? `  (*lightSample).emission = mx_nee_lookup(i32(triangle.materialIndex),(*lightSample).emission);\n` : graphEmission ? `  (*lightSample).emission = mx_emission(i32(triangle.materialIndex),uv*materialsBuffer[i32(triangle.materialIndex)].uvScale,secondaryUv*materialsBuffer[i32(triangle.materialIndex)].uvScale,lightPosition,${instanceIndices ? 'i32(refs.x),emitterNormal(refs,barycentric)' : '-1,normal'},(*lightSample).emission);\n` : ''}  (*lightSample).selectionPmf = triangle.selectionPmf;
   (*lightSample).pdf = triangle.selectionPmf *
     ((*lightSample).dist * (*lightSample).dist) /
     max(triangle.area * cosLight, 1e-8);
@@ -417,7 +441,7 @@ ${lightTree ? `  var choice = selectLightChoice(rnd.z, tableOffset, choiceCount)
     (*lightSample).sourceType = 1u;
     (*lightSample).sourceIndex = u32(choice.sourceIndex);
     sampleEmissiveTriangleLight(
-      getEmissiveTriangle(choice.sourceIndex),${instanceIndices ? "\n      i32(loadLightSamplingTexel(choice.sourceIndex*7+6).x)," : ""}
+      getEmissiveTriangle(choice.sourceIndex),${instanceIndices && graphEmission && !sharedGraphEmission ? "\n      emitterReferences(choice.sourceIndex)," : ""}
       scatterPos,
       rnd.xy,
       lightSample
@@ -462,7 +486,7 @@ ${sharedGraphEmission ? '  mx_nee_candidate = candidateIndex;\n' : ''}  sampleLi
   );
 ${sharedGraphEmission ? '  mx_nee_candidate = 0xffffffffu;\n' : ''}}
 ${sharedGraphEmission ? /* wgsl */ `
-struct NeeGraphPoint { materialIndex: i32, instanceIndex: i32, uv: vec2f, uv1: vec2f, position: vec3f }
+struct NeeGraphPoint { materialIndex: i32, instanceIndex: i32, uv: vec2f, uv1: vec2f, position: vec3f, normal: vec3f }
 // The emissive point that NEE candidate candidateIndex selects from rnd, chosen as in
 // sampleLightForNEECandidate and sampleEmissiveTriangleLight; UVs are scaled.
 fn neeGraphPoint(rnd: vec3f, candidateIndex: u32, candidateCount: u32, point: ptr<function, NeeGraphPoint>) -> bool {
@@ -481,7 +505,10 @@ ${lightTree ? `  let choice = selectLightChoice(stratified.z, 0, choiceCount);
   let materialIndex = i32(triangle.materialIndex);
   let scale = materialsBuffer[materialIndex].uvScale;
   (*point).materialIndex = materialIndex;
-  (*point).instanceIndex = ${instanceIndices ? 'i32(loadLightSamplingTexel(choice.sourceIndex*7+6).x)' : '-1'};
+${instanceIndices ? `  let refs = emitterReferences(choice.sourceIndex);
+  (*point).instanceIndex = i32(refs.x);
+  (*point).normal = emitterNormal(refs, b);` : `  (*point).instanceIndex = -1;
+  (*point).normal = normalize(cross(triangle.p1 - triangle.p0, triangle.p2 - triangle.p0));`}
   (*point).uv = (b.x * triangle.uv0 + b.y * triangle.uv1 + b.z * triangle.uv2) * scale;
   (*point).uv1 = (b.x * triangle.secondaryUv0 + b.y * triangle.secondaryUv1 + b.z * triangle.secondaryUv2) * scale;
   (*point).position = b.x * triangle.p0 + b.y * triangle.p1 + b.z * triangle.p2;
