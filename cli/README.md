@@ -1,6 +1,7 @@
 # MuTracer for Node
 
-Render Three.js scenes to PNG or MP4 on a local GPU. Use Node 22+ on
+Render Three.js scenes to PNG or MP4 locally or [on Colab or RunPod](#remote-rendering).
+For local rendering, use Node 22+ on
 macOS 14+ (Apple silicon), Linux x64 (glibc and Vulkan) or Windows x64.
 Linux MP4 export needs ffmpeg on PATH. Allow space for all temporary PNG frames.
 
@@ -35,6 +36,74 @@ a cleaner video. Use a fresh output path after changing settings.
 Before a long render, run `validate` on the shot or model with the same preset.
 Scripts can read JSON lines from stdout and diagnostics from stderr.
 Check `summary.ok` for the final result.
+
+## Remote rendering
+
+Use Node 22+, `tar` and a fresh output path. Run only trusted scenes.
+
+- Only the input file is selected by default. Repeat `--include PATH` for
+  local imports and assets relative to its directory. Directories include
+  all descendants except dotfiles, hidden directories and `node_modules`.
+  Links and parent paths are rejected. Review directories before upload.
+  The CLI prints the losslessly compressed job size. Notebook embedding adds
+  about one third to that size. Large jobs can exceed memory or transfer limits.
+- Remote jobs support `still` and `render`, including `--set` and `--t` where
+  applicable. They install Three.js 0.185.1. Extra npm dependencies, frame
+  directories and contact sheets are unsupported.
+
+### RunPod
+
+Set `RUNPOD_API_KEY` locally. New Pods require `pods:read` and `pods:write`.
+Existing Pods require `pods:read`. Install OpenSSH with `ssh`,
+`ssh-keygen` and `scp`.
+
+```sh
+npx --no-install mutracer-node still scene.mjs --include exported --remote runpod --gpu 4090 -o image.png
+npx --no-install mutracer-node render scene.mjs --include exported --remote runpod --pod ID --preset draft -o clip.mp4
+```
+
+- By default each job creates a paid single-GPU Pod. Choose `--gpu 4090`
+  (default), `5090`, `A6000` or `L4`. Setup and transfers use billed time.
+  The CLI requests termination after download or failure. Check the printed
+  Pod name or ID in the RunPod console after interruptions or cleanup errors.
+- New Pods also have an automatic stop time of 120 minutes from the request.
+  Use `--max-minutes 1` through `1440` to change it. Include setup, rendering
+  and download time. A stop can interrupt a job and leave storage charges.
+- `--pod ID` uses an existing running Pod and leaves it running and billable.
+  It uses the assigned GPU unless you specify a required model. Use a trusted
+  Ubuntu 24.04 Pod with Python 3, Vulkan-capable NVIDIA drivers, writable
+  `/workspace` and direct root SSH via your local key or agent. The first
+  connection accepts the host key. The job installs system packages with apt.
+- Existing Pods retain copies of selected scene files in
+  `/workspace/.mutracer-assets-v1` to skip unchanged files on subsequent uploads.
+  They consume disk space until removed. Clear this directory between jobs if
+  you no longer need the files. New temporary Pods do not share this cache.
+
+### Colab
+
+For direct runs on macOS or Linux, install the
+[Google Colab CLI](https://github.com/googlecolab/google-colab-cli) and sign in
+with `colab sessions`.
+
+```sh
+npx --no-install mutracer-node still sketch.mjs --remote colab --gpu L4 --size 1920x1080 --spp 256 -o image.png
+npx --no-install mutracer-node render scene.mjs --include exported --remote colab --preset draft -o clip.mp4
+npx --no-install mutracer-node still scene.mjs --include exported --remote notebook -o shot.ipynb
+```
+
+- `--remote colab` requests a fresh GPU, uploads the job, downloads one PNG
+  or MP4 and requests shutdown. Setup and transfer time consume Colab quota.
+  After an interruption, check `colab sessions` and stop the printed session
+  with `colab stop -s NAME` if still active.
+- `--remote notebook` creates a local notebook with the scene and selected
+  assets embedded. Open it in a fresh Colab runtime. Adjust the size and
+  still sample count or video preset before running the cell. Blank fields
+  keep the original settings.
+  The cell starts a browser download and requests deletion of the entire
+  runtime on exit, including after errors. Save unrelated files first.
+- `--gpu` accepts `L4` (default), `T4`, `A100` or `H100`. Availability depends
+  on your account and capacity. A different GPU or missing Vulkan support
+  stops the job. Check the reported traversal for hardware ray tracing.
 
 ## Check the environment
 
@@ -238,6 +307,7 @@ physical or basic materials. Untextured Lambert and Phong materials use an
 approximate OpenPBR conversion. Toon and custom shaders are rejected with the
 scene location.
 
+Use `await load.bytes(path)` to read a binary asset as a Node Buffer.
 Use `load.pixels(width, height, rgba, options)` to make a texture from RGBA
 `Uint8Array`, `Uint8ClampedArray` or `Float32Array` pixels in row-major order.
 Bytes default to sRGB and floats to linear. Set `colorSpace: "linear"` for

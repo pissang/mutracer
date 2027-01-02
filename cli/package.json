@@ -13,6 +13,8 @@
   "main": "./dist/sdk.mjs",
   "files": [
     "dist/main.mjs",
+    "src/colab.py",
+    "src/runner.py",
     "dist/worker.mjs",
     "examples",
     "llms.txt",

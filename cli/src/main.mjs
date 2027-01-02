@@ -6,6 +6,7 @@ import {pathToFileURL} from 'node:url';
 import {parseArgs} from 'node:util';
 import {Report} from './report.mjs';
 import {NativeError} from './worker.mjs';
+import {remoteRender} from './remote.mjs';
 import {runJob} from './job.mjs';
 
 const report = Object.assign(new Report(record => process.stdout.write(JSON.stringify(record) + '\n')), {
@@ -17,6 +18,7 @@ function args() {
   const {values, positionals} = parseArgs({
     allowPositionals: true,
     options: {
+      pod: {type:'string'}, 'max-minutes': {type:'string'}, remote: {type:'string'}, gpu: {type:'string'}, include: {type:'string',multiple:true},
       json: {type:'boolean'}, motion: {type:'string'}, duration: {type:'string'},
       preset: {type:'string'}, output: {type: 'string', short: 'o'}, help: {type: 'boolean', short: 'h'},
       size: {type: 'string'}, spp: {type: 'string'}, upscale: {type:'string'}, 'warmup-frames': {type:'string'}, fps: {type: 'string'}, frames: {type: 'string'},
@@ -67,6 +69,9 @@ async function main() {
   if (command === 'doctor') return doctor(values.json);
   if (command === 'guide') return guide(file);
   if (command === 'init') return init(file);
+  if (values.remote !== undefined) return remoteRender(command,file,values,report);
+  if (values.pod !== undefined || values['max-minutes'] !== undefined) throw Error('Use --remote runpod.');
+  if (values.include || values.gpu !== undefined) throw Error('Use --gpu and --include with --remote.');
   const url = pathToFileURL(file);
   if (['still','preview','render'].includes(command)) report.start(command,file,resolve(values.output));
   // Keep authored diagnostics away from the CLI's JSON lines.

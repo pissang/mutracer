@@ -1,6 +1,6 @@
 ---
 name: mutracer-render
-description: Use when asked to render something with MuTracer or mutracer-node, even if the user names only a subject. Create or revise local stills, turntables and animations from a description, Blender project (.blend), GLB/glTF, Three.js scene or shot module.
+description: Use when asked to render something with MuTracer or mutracer-node, even if the user names only a subject. Create or revise stills, turntables and animations from a description, Blender project (.blend), GLB/glTF, Three.js scene, Sketch or shot module. Supports local, Google Colab and RunPod rendering.
 ---
 
 # MuTracer Render
@@ -8,6 +8,32 @@ description: Use when asked to render something with MuTracer or mutracer-node, 
 Start with the user's assets and preferred modeling tools. For a request like
 “render this chair with MuTracer”, make a PNG unless the request or existing
 project calls for motion. Reuse the source when revising a shot.
+
+## Render on Google Colab or RunPod
+
+Use the requested provider. Run only trusted scenes and upload only the selected
+assets. Use `mutracer-node guide` for setup, GPU options and costs.
+For a Sketch, keep its camera and pass requested controls with repeated
+`--set NAME=VALUE`. Include each relative dependency with `--include`.
+
+```sh
+npx --no-install mutracer-node still sketch.mjs --remote colab --gpu L4 --size 1920x1080 --spp 256 -o image.png
+npx --no-install mutracer-node still scene.mjs --include exported --remote notebook -o scene.ipynb
+npx --no-install mutracer-node still scene.mjs --include exported --remote runpod --gpu 4090 -o image.png
+```
+
+For Blender, use the Blender exporter locally to prepare `scene.mjs` and
+`exported/`. Check `exported/report.json` for missing assets and approximations.
+Keep the original project local. Use the second command for a portable notebook
+or replace `--remote notebook -o scene.ipynb` with `--remote colab -o scene.png`
+for direct rendering. For an exported animation use `render` and an MP4 output.
+Check the result, traversal and warnings. For interrupted Colab jobs, check the session
+with `colab sessions` and release only the session created for this job.
+
+RunPod creates a paid Pod and requests termination on exit. Check the Pod
+in the console if cleanup is uncertain. Allow for the automatic stop after
+120 minutes or set `--max-minutes` for a longer job. Only use `--pod ID`
+when the user requests an existing Pod. It retains scene files and stays billable.
 
 ## Choose the input
 
@@ -42,7 +68,7 @@ npx @meimu/mutracer-node render model.glb --motion turntable --duration 5 --pres
 
 ## Check the tools
 
-Use Node 22+ and a local GPU. Linux MP4 export needs ffmpeg.
+Use Node 22+. Local rendering requires a GPU and Linux MP4 export needs ffmpeg.
 Check an unfamiliar machine with `npx @meimu/mutracer-node doctor --json`.
 Report hardware ray tracing only when the render's `traversal` is `"hardware"`.
 
