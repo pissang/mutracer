@@ -8,7 +8,7 @@ import {LANES} from './bytecode.js';
 import {type GraphIR} from './ir.js';
 
 // Both shaders address the same storage, including optional tangent frames.
-interface QueueLayout extends GraphStateLayout {
+export interface QueueLayout extends GraphStateLayout {
     splitPair?: boolean;
     compactVertex?: CompactVertexConfig;
     frames: boolean;
@@ -16,7 +16,7 @@ interface QueueLayout extends GraphStateLayout {
     fields: string[];
 }
 
-function queue(layout: QueueLayout) {
+export function queue(layout: QueueLayout) {
     const {frames, fields} = layout;
     const state = stateMembers(layout);
     return /* wgsl */ `

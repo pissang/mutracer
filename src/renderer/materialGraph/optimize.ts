@@ -1,6 +1,6 @@
 import {GraphOp as Op, GRAPH_INSTRUCTION_FLOATS as stride, OperandKind, operandCode, operandKind} from './interpreter.js';
 import {graphTerminals} from './ir.js';
-import {RAMP_SHARED, SWIZZLE, RAMP_LINEAR, RAMP_EASE, SCALE_CHAIN, SLOPE} from './bytecode.js';
+import {RAMP_SHARED, SWIZZLE, RAMP_LINEAR, RAMP_EASE, SCALE_CHAIN, SLOPE, MUL_ADD} from './bytecode.js';
 
 const reg = (code: number) => code >= 0 && operandKind(code) === OperandKind.Register;
 const param = (code: number) => code >= 0 && operandKind(code) === OperandKind.Parameter;
@@ -95,7 +95,35 @@ function rewrite(r: number[], rows: number[][], slots: Slots, bases: number[], s
         else if (b && b[0] === Op.Binary && b[1] === 1 && (b[3] & 15) === 1 && w === 3)
             replace(SLOPE, [x, b[4], b[5]]);
     }
+    if (op === Op.Binary && sub === 0) {
+        if (a && a[0] === Op.Binary && a[1] === 2 && a[3] === type)
+            replace(MUL_ADD, [a[4], a[5], y]);
+        else if (b && b[0] === Op.Binary && b[1] === 2 && b[3] === type)
+            replace(MUL_ADD, [b[4], b[5], x]);
+    }
     return -1;
+}
+
+// Fuse single-use `fractal3d + scalar` into fractal's unused pivot slot (a[6]).
+// Runs only after virtual SSA construction so shared noise calls are never duplicated.
+function fuseFractalOffsets(rows: number[][]) {
+    const uses = new Int32Array(rows.length);
+    for (let i = 0; i < rows.length; i++)
+        for (let j = 4; j < stride; j++) if (reg(rows[i][j])) uses[rows[i][j] >> 8]++;
+    for (let i = 0; i < rows.length; i++) {
+        const r = rows[i];
+        if (r[0] !== Op.Binary || r[1] !== 0) continue;
+        const x = r[4], y = r[5];
+        const a = reg(x) && uses[x >> 8] === 1 ? rows[x >> 8] : undefined;
+        const b = reg(y) && uses[y >> 8] === 1 ? rows[y >> 8] : undefined;
+        if (a && a[0] === Op.Noise && a[1] === 2 && a[6] < 0 && a[3] === r[3] && (y & 7) === 1) {
+            const fused = a.slice(); fused[6] = y;
+            rows[i] = fused;
+        } else if (b && b[0] === Op.Noise && b[1] === 2 && b[6] < 0 && b[3] === r[3] && (x & 7) === 1) {
+            const fused = b.slice(); fused[6] = x;
+            rows[i] = fused;
+        }
+    }
 }
 
 // Assign virtual values before rewriting. A physical slot can be overwritten
@@ -130,6 +158,7 @@ function lower(code: number[], slots: Slots, bases: number[], limit: number, ter
             rows.push(r);
         }
     }
+    fuseFractalOffsets(rows);
     return allocate(rows, limit);
 }
 

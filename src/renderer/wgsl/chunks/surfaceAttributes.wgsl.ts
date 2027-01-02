@@ -34,7 +34,7 @@ fn anisotropy_axes(normal: vec3f, dp1: vec3f, dp2: vec3f, duv1: vec2f, duv2: vec
 
 export const smoothNormal = /* wgsl */ `bary.x * n0 + bary.y * n1 + bary.z * n2`;
 
-export function surfaceUvs(target: 'trace' | 'compact', runtimeVertexLayout = false) {
+export function surfaceUvs(target: 'trace' | 'compact', runtimeVertexLayout = false, uvScale = 'material.uvScale') {
   const enabled = runtimeVertexLayout ? runtimeVertexFlag('HAS_VERTEX_UV') : 'USE_UV';
   const position = target === 'compact' ? '(*h).position' : '(*si).position';
   const projectionNormal = target === 'compact' ? 'normal' : 'select(normal, normalForSphericalProj, isSphericalProj)';
@@ -64,8 +64,8 @@ export function surfaceUvs(target: 'trace' | 'compact', runtimeVertexLayout = fa
     secondaryUv = uv;
   }
 
-  uv = uv * material.uvScale;
-  secondaryUv = secondaryUv * material.uvScale;
+  uv = uv * ${uvScale};
+  secondaryUv = secondaryUv * ${uvScale};
 
   // Force repeating UVs for triplanar mapping
   if (uvProjection == ${uvProjectionConstants.triplanar}) {

@@ -1,10 +1,20 @@
 import {INSTANCE_VEC4_STRIDE} from '../bvhAccel.js';
 import {graphSlot} from '../continuationLayout.js';
+import {MATERIAL_ROW_COUNT, materialLayoutFields} from '../materialLayoutSchema.js';
 import {anisotropyAxes, geometryAxes, smoothNormal, surfaceTangent, surfaceUvs} from '../wgsl/chunks/surfaceAttributes.wgsl.js';
 import {vertexAttributeReaders} from '../wgsl/chunks/vertexAttributes.wgsl.js';
 import uvProjectionWgsl from '../wgsl/chunks/uvProjection.wgsl.js';
 import {runtimeVertexLayoutSource, WGPU_RUNTIME_VERTEX_CONSTANTS} from '../wgpuVertexLayout.js';
+import {DENSE_NEEDS_FRAME, DENSE_NEEDS_NORMAL, DENSE_NEEDS_UV} from './bytecode.js';
 import {graphCategories, graphGeometry, GraphSource, type GraphIR} from './ir.js';
+
+const materialFields = materialLayoutFields();
+const uvProjField = materialFields.find(f => f.name === 'uvProjection')!;
+const uvScaleField = materialFields.find(f => f.name === 'uvScale')!;
+const UV_ROW = uvProjField.row;
+const UV_PROJ_SWIZZLE = 'xyzw'[uvProjField.component];
+const UV_SCALE_SWIZZLE = 'xyzw'.slice(uvScaleField.component, uvScaleField.component + 2);
+if (uvScaleField.row !== UV_ROW) throw new Error('uvProjection and uvScale must share a material row');
 
 export interface CompactVertexConfig {
     compactVertices: boolean;
@@ -50,7 +60,9 @@ const VERTEX_CONSTANT_KEYS: string[] = [
 
 export function compactGraphPassDecls(graphs: readonly GraphGeometryNeeds[], vertex: CompactVertexConfig, frames: boolean): string {
     const uv = graphs.some(g => g.uv);
-    if (!uv && !graphs.some(g => g.normal)) return '';
+    const normal = graphs.some(g => g.normal);
+    const frame = graphs.some(g => g.frame);
+    if (!uv && !normal && !frame) return '';
     const c = vertex.constants ?? {};
     const runtime = !!vertex.runtimeVertexLayout;
     const constDecls = VERTEX_CONSTANT_KEYS
@@ -86,16 +98,23 @@ ${constDecls}
 ${piDecl}${rtUniformDecl}
 ${triBindings}
 ${attrBinding}
-${vertexAttributeReaders(vertex.compactVertices, frames)}
+${vertexAttributeReaders(vertex.compactVertices, frames, {normal: normal || uv, uv, uv1: uv, position: frame, tangent: frame})}
 ${indexFn}
 ${uv ? uvProjectionWgsl : ''}
-${graphs.some(g => g.frame) ? anisotropyAxes : ''}
+${frame ? anisotropyAxes : ''}
 `;
     if (runtime) code = runtimeVertexLayoutSource(code);
     return code;
 }
 
-export function compactGraphPassLoad(needs: GraphGeometryNeeds, vertex?: CompactVertexConfig): string {
+export interface CompactLoadOptions {
+    /** Read uvProjection/uvScale from materialsVec4: array<vec4f> instead of materialsBuffer. */
+    materialsVec4?: boolean;
+    /** Optional u32 expression holding DENSE_NEEDS_* bits to gate attribute reconstruction. */
+    needsMask?: string;
+}
+
+export function compactGraphPassLoad(needs: GraphGeometryNeeds, vertex?: CompactVertexConfig, options?: CompactLoadOptions): string {
     if (!needs.uv && !needs.normal && !needs.frame) {
         return /* wgsl */ `  let mx_uv = vec2f(0.0);
   let mx_uv1 = vec2f(0.0);
@@ -103,19 +122,64 @@ export function compactGraphPassLoad(needs: GraphGeometryNeeds, vertex?: Compact
   let mx_gt = vec3f(1.0, 0.0, 0.0);
   let mx_gb = vec3f(0.0, 1.0, 0.0);`;
     }
+    const vec4Mode = !!options?.materialsVec4;
+    const uvRead = vec4Mode
+        ? `let mx_uvRow = materialsVec4[mx_fallback * ${MATERIAL_ROW_COUNT} + ${UV_ROW}];
+  let uvProjection = i32(mx_uvRow.${UV_PROJ_SWIZZLE});`
+        : `let material = materialsBuffer[mx_fallback];
+  let uvProjection = i32(material.uvProjection);`;
+    const uvScaleExpr = vec4Mode ? `mx_uvRow.${UV_SCALE_SWIZZLE}` : 'material.uvScale';
+    if (options?.needsMask) {
+        const mask = options.needsMask;
+        const activeBits = (needs.uv ? DENSE_NEEDS_UV : 0) | (needs.normal ? DENSE_NEEDS_NORMAL : 0) | (needs.frame ? DENSE_NEEDS_FRAME : 0);
+        return /* wgsl */ `  var mx_uv = vec2f(0.0);
+  var mx_uv1 = vec2f(0.0);
+  var mx_n = vec3f(0.0, 0.0, 1.0);
+  var mx_gt = vec3f(1.0, 0.0, 0.0);
+  var mx_gb = vec3f(0.0, 1.0, 0.0);
+  if ((${mask} & ${activeBits}u) != 0u) {
+    let indices = mx_tri_indices(instance, (*h).triangle);
+    let i0 = indices.x; let i1 = indices.y; let i2 = indices.z;
+    let bary = vec3f((*h).bx, (*h).by, (*h).bz);
+${needs.uv ? `    let mx_fallback = bitcast<i32>(instancesBuffer[instance * ${INSTANCE_VEC4_STRIDE}].z) >> 8;
+    ${uvRead}` : ''}
+    var normal = vec3f(0.0, 0.0, 1.0);
+    let needNormal = ${needs.normal ? `(${mask} & ${DENSE_NEEDS_NORMAL}u) != 0u` : 'false'};
+    let needUv = ${needs.uv ? `(${mask} & ${DENSE_NEEDS_UV}u) != 0u` : 'false'};
+    if (needNormal${needs.uv ? ' || (needUv && uvProjection > 0)' : ''}) {
+      let n0 = vertexNormal(i0); let n1 = vertexNormal(i1); let n2 = vertexNormal(i2);
+      normal = normalize(${smoothNormal});
+      if (needNormal) {
+        mx_n = normalize(transpose(mat3x3<f32>(mx_w2l_m[0].xyz, mx_w2l_m[1].xyz, mx_w2l_m[2].xyz)) * normal);
+      }
+    }
+${needs.uv ? `    if (needUv) {
+${surfaceUvs('compact', vertex?.runtimeVertexLayout, uvScaleExpr)}
+      mx_uv = uv; mx_uv1 = secondaryUv;
+${needs.frame ? `      if ((${mask} & ${DENSE_NEEDS_FRAME}u) != 0u) {
+${surfaceTangent('compact', vertex?.runtimeVertexLayout)}
+        let p2 = vertexPosition(i2);
+        let dp1 = vertexPosition(i0) - p2;
+        let dp2 = vertexPosition(i1) - p2;
+        let mx_axes = ${geometryAxes};
+        mx_gt = normalize((mx_l2w_m * vec4f(mx_axes[0], 0.0)).xyz);
+        mx_gb = normalize((mx_l2w_m * vec4f(mx_axes[1], 0.0)).xyz);
+      }` : ''}
+    }` : ''}
+  }`;
+    }
     return /* wgsl */ `  let indices = mx_tri_indices(instance, (*h).triangle);
   let i0 = indices.x; let i1 = indices.y; let i2 = indices.z;
   let bary = vec3f((*h).bx, (*h).by, (*h).bz);
   let mx_fallback = bitcast<i32>(instancesBuffer[instance * ${INSTANCE_VEC4_STRIDE}].z) >> 8;
-  let material = materialsBuffer[mx_fallback];
-  let uvProjection = i32(material.uvProjection);
+  ${uvRead}
   var normal = vec3f(0.0, 0.0, 1.0);
   if (${needs.normal ? 'true' : 'uvProjection > 0'}) {
     let n0 = vertexNormal(i0); let n1 = vertexNormal(i1); let n2 = vertexNormal(i2);
     normal = normalize(${smoothNormal});
   }
   let mx_n = ${needs.normal ? 'normalize(transpose(mat3x3<f32>(mx_w2l_m[0].xyz, mx_w2l_m[1].xyz, mx_w2l_m[2].xyz)) * normal)' : 'vec3f(0.0, 0.0, 1.0)'};
-${needs.uv ? surfaceUvs('compact', vertex?.runtimeVertexLayout) + '  let mx_uv = uv; let mx_uv1 = secondaryUv;' : '  let mx_uv = vec2f(0.0); let mx_uv1 = vec2f(0.0);'}
+${needs.uv ? surfaceUvs('compact', vertex?.runtimeVertexLayout, uvScaleExpr) + '  let mx_uv = uv; let mx_uv1 = secondaryUv;' : '  let mx_uv = vec2f(0.0); let mx_uv1 = vec2f(0.0);'}
 ${needs.frame ? /* wgsl */ `${surfaceTangent('compact', vertex?.runtimeVertexLayout)}
   let p2 = vertexPosition(i2);
   let dp1 = vertexPosition(i0) - p2;

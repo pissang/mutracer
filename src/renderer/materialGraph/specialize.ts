@@ -2,6 +2,7 @@ import {graphRecordBytes, graphSlot} from '../continuationLayout.js';
 import {mapBindings, mapSampling} from '../wgsl/chunks/mapSampling.wgsl.js';
 import {extendedProgram} from './fixed.js';
 import {graphId, deferredModule, deferredTrace, graphOrdering} from './deferred.js';
+import {denseGraphInterpreterModule, shouldInterpretDeferredGraphs} from './denseGraph.js';
 import {LANES} from './bytecode.js';
 import type {MaterialQueueOptions, MaterialShaderHooks} from '../wgsl/materialShaderHooks.js';
 // MaterialX 1.39.4 operator semantics: https://github.com/AcademySoftwareFoundation/MaterialX/tree/v1.39.4/libraries/stdlib
@@ -37,7 +38,8 @@ export interface GraphInterpreterOptions { terminals: readonly string[]; /** Ine
     /** Universal browser result slots. Default false retains named fields. */ indexedResults?: boolean;
     /** Seed browser-only geometry registers before interpreting. Default false. */ geometryRegisters?: boolean;
     /** Share cellular hash channels in D3D12 universal kernels. Default false. */ vectorCells?: boolean;
-    /** Flatten Perlin corners. Defaults to false except in fixed deferred tracing kernels. */ flatPerlin?: boolean }
+    /** Flatten Perlin corners. Defaults to false except in fixed deferred tracing kernels. */ flatPerlin?: boolean;
+    /** Override automatic complexity-based deferred `graphPass` selection (test/benchmark seam). */ deferredMode?: 'auto' | 'interpret' | 'specialize' }
 /** Pure shared graph fragments; templates own signatures, call sites and layout.
  * Specialized structures get IDs 1..N; with `interpreter`, negative IDs address a
  * program header record in `materialsBuffer` (see `graphInterpreterShader`).
@@ -110,9 +112,11 @@ export function materialGraphShaderIR(structures: GraphIR[], frames = true, inte
     const queryGraph = (g: GraphIR) => ['opacity','shadowOpacity', ...emission].some(field => hasTerminal(g,field));
     const inline = useQueue ? structures.slice(0, programOffset).filter(queryGraph) : structures;
     declarations += graphMath(perlin, inline, useQueue ? queries : inlineFixed ? undefined : interpreter?.families);
+    const useDenseInterpreter = useQueue && !open && shouldInterpretDeferredGraphs(programs, interpreter?.deferredMode);
     let functions = '';
     const evaluator = (i: number) => `mx_eval_${i+1}`;
     structures.forEach((g, index) => {
+        if (useDenseInterpreter && index >= programOffset) return;
         const source = generateGraphIR(g, evaluator(index), false, index >= programOffset).source + '\n';
         if (useQueue) functions += source;
         if (!useQueue || index < programOffset && queryGraph(g)) declarations += source;
@@ -421,14 +425,34 @@ fn mx_nee_random(candidate:u32) -> vec3f {
             : `const NUM_MAPS = ${maps.count}; const USE_UDIM_MAPS = ${maps.udim};\n` +
               mapBindings(maps.independent) + mapSampling(maps.independent) + image;
         const enable = sample && maps?.independent ? 'enable wgpu_binding_array;\n' : '';
-        const math = open ? graphMath(perlin, [], interpreter?.families) : graphMathShaderIR(structures, false, undefined, false, perlin);
-        if (open && interpreter) {
-            functions = graphInterpreterShader(used, interpreter.salt, interpreter.families, {}, {
-                extended, sharedOpacity: true, operandLoop: interpreter.operandLoop, geometryRegisters: interpreter.geometryRegisters
+        if (useDenseInterpreter && programs) {
+            const densePrograms: GraphProgram[] = [];
+            for (const p of programs) if (p) densePrograms.push(p);
+            hooks.deferred = enable + denseGraphInterpreterModule({
+                programs: densePrograms,
+                specialized: structures.slice(0, programOffset),
+                specializedFunctions: functions,
+                recordDecl: record,
+                sampleCode: sample,
+                matrices,
+                layout,
+                direct: directGraph,
+                directOperands: !!interpreter?.directOperands,
+                extended,
+                salt: interpreter?.salt ?? 0,
+                vectorCells: !!interpreter?.vectorCells,
+                perlin,
             });
+        } else {
+            const math = open ? graphMath(perlin, [], interpreter?.families) : graphMathShaderIR(structures, false, undefined, false, perlin);
+            if (open && interpreter) {
+                functions = graphInterpreterShader(used, interpreter.salt, interpreter.families, {}, {
+                    extended, sharedOpacity: true, operandLoop: interpreter.operandLoop, geometryRegisters: interpreter.geometryRegisters
+                });
+            }
+            hooks.deferred = enable + deferredModule(sample + graphId(programOffset) + parameter + (programs ? surfaceScalarShader : '') +
+                matrices + record + math, functions, structures, layout, directGraph, open);
         }
-        hooks.deferred = enable + deferredModule(sample + graphId(programOffset) + parameter + (programs ? surfaceScalarShader : '') +
-            matrices + record + math, functions, structures, layout, directGraph, open);
     }
     return hooks;
 }

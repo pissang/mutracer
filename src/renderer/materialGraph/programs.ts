@@ -5,7 +5,8 @@ import {terminalTypes} from './nodes.js';
 import {graphMathShaderIR} from './specialize.js';
 import {graphInterpreterHelpers, graphInterpreterShader, graphProgramFamilies, GraphOp, lowerBrowserGeometryOperands, graphTerminalMask, GRAPH_INSTRUCTION_FLOATS, type GraphProgram} from './interpreter.js';
 import {optimizeEntry, alphaTerminal, shadowTerminal} from './optimize.js';
-import {DEFAULT_REGISTERS, EXTENDED_REGISTERS, LANES, packInstruction} from './bytecode.js';
+import {DEFAULT_REGISTERS, EXTENDED_REGISTERS, graphRegisterBudget, LANES, packInstruction} from './bytecode.js';
+import {packDenseGraphTail, type DenseProgramEntry} from './denseGraph.js';
 
 export const ALL_FAMILIES = new Set<GraphOp>();
 for (let op = GraphOp.Unary; op <= GraphOp.Normalmap; op++) ALL_FAMILIES.add(op);
@@ -56,11 +57,11 @@ export type GraphBinding = [material: number, key: string, base: number];
 
 // The shared surface site consumes ordinary opacity immediately after surface.
 // Shadow-only code follows emission, leaving all three existing offsets intact.
-function packedEntries(program: GraphProgram, chunks: (number[] | Float32Array)[], bases: number[]) {
+function packedEntries(program: GraphProgram, chunks: (number[] | Float32Array)[], bases: number[], registerBudget: number) {
     const logical = [program.surface.instructions, program.opacity.instructions, program.emission.instructions];
     const split = program.directOperands && program.opacity.terminals.includes('shadowOpacity') && program.opacity.terminals.includes('opacity');
     const pack = (index: number, terminal: number) => program.directOperands
-        ? optimizeEntry(logical[index], chunks, bases, program.registers, terminal) : logical[index];
+        ? optimizeEntry(logical[index], chunks, bases, registerBudget, terminal) : logical[index];
     const shadow = split ? pack(1, shadowTerminal) : [];
     const packed = [pack(0, -1), pack(1, split ? alphaTerminal : -1), pack(2, -1), shadow];
     const capacity = (program.surface.instructions.length + program.opacity.instructions.length * (split ? 2 : 1) + program.emission.instructions.length) / GRAPH_INSTRUCTION_FLOATS;
@@ -78,7 +79,9 @@ interface GraphUploadOptions {
 
 export function packGraphBuffer(buffer: Float32Array, chunks: (number[] | Float32Array)[],
     programs: ReadonlyMap<string, GraphProgram>, bindings: GraphBinding[], padding: number, options: GraphUploadOptions = {}) {
-    const headers = appendGraphPrograms(chunks, buffer.length / MATERIAL_FLOAT_COUNT, programs, bindings, options);
+    const bufferRecords = buffer.length / MATERIAL_FLOAT_COUNT;
+    const denseEntries = new Map<string, DenseProgramEntry>();
+    const headers = appendGraphPrograms(chunks, bufferRecords, programs, bindings, options, denseEntries);
     const packed = new Float32Array(buffer.length + chunks.length * MATERIAL_FLOAT_COUNT);
     packed.set(buffer);
     for (let i = 0; i < chunks.length; i++) packed.set(chunks[i], buffer.length + i * MATERIAL_FLOAT_COUNT);
@@ -90,10 +93,10 @@ export function packGraphBuffer(buffer: Float32Array, chunks: (number[] | Float3
             packSurfaceScalars(packed, base, program.parameterWidths.length);
         }
     }
-    return packed;
+    return packDenseGraphTail(packed, bufferRecords, chunks, denseEntries, bindings, emissionSlots);
 }
 
-export function appendGraphPrograms(chunks: (number[] | Float32Array)[], base: number, programs: ReadonlyMap<string, GraphProgram>, bindings: GraphBinding[], options: GraphUploadOptions = {}) {
+export function appendGraphPrograms(chunks: (number[] | Float32Array)[], base: number, programs: ReadonlyMap<string, GraphProgram>, bindings: GraphBinding[], options: GraphUploadOptions = {}, denseEntries?: Map<string, DenseProgramEntry>) {
     // Programs follow the parameter records; materials address their structure's
     // header record with a negative topology ID.
     const headers = new Map<string, number>(), parameters = new Map<string, number[]>();
@@ -103,12 +106,16 @@ export function appendGraphPrograms(chunks: (number[] | Float32Array)[], base: n
         slots.push(start + emissionSlots);
     }
     // The same dense ordinal drives both sorting and compiled dispatch.
-    const extended = options.extendedRegisters || [...programs.values()].some(extendedProgram);
+    const allPrograms = [...programs.values()];
+    const extended = options.extendedRegisters || allPrograms.some(extendedProgram);
+    const maxRegisters = Math.max(0, ...allPrograms.map(p => p.registers));
+    const registerBudget = graphRegisterBudget(maxRegisters, extended);
     let programIndex = 0;
     for (const [key, program] of programs) {
-        headers.set(key, base + chunks.length);
+        const headerRecord = base + chunks.length;
+        headers.set(key, headerRecord);
         const bases = parameters.get(key) ?? [];
-        const {packed, capacity, shadowCount} = packedEntries(program, chunks, bases);
+        const {packed, capacity, shadowCount} = packedEntries(program, chunks, bases, registerBudget);
         // Match mx_canon once per slot instead of at every parameter read.
         // Replace only the upload copy. Web chunks may alias authored arrays.
         if (program.directOperands) for (const start of bases) {
@@ -119,6 +126,7 @@ export function appendGraphPrograms(chunks: (number[] | Float32Array)[], base: n
                 chunks[start + i] = w === 1 ? [v[0], v[0], v[0], v[0]] : [v[0], v[1], w === 3 ? v[2] : 0, 0];
             }
         }
+        denseEntries?.set(key, {headerRecord, program, surface: packed[0], opacity: packed[1]});
         const header = new Float32Array(MATERIAL_FLOAT_COUNT);
         const [low, high] = graphTerminalMask(program.surface.terminals.concat(program.opacity.terminals));
         header.set([...packed.slice(0, 3).map(e => e.length / GRAPH_INSTRUCTION_FLOATS), low, high, shadowCount, ++programIndex]);

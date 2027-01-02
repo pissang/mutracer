@@ -1,4 +1,4 @@
-import {LANES, PREFIX, OP_BITS, SUB_BITS, DEST_SHIFT, DEFAULT_REGISTERS, EXTENDED_REGISTERS, typeShift, RAMP_SHARED, SWIZZLE, RAMP_LINEAR, RAMP_EASE, SCALE_CHAIN, SLOPE} from './bytecode.js';
+import {LANES, PREFIX, OP_BITS, SUB_BITS, DEST_SHIFT, DEFAULT_REGISTERS, EXTENDED_REGISTERS, typeShift, RAMP_SHARED, SWIZZLE, RAMP_LINEAR, RAMP_EASE, SCALE_CHAIN, SLOPE, MUL_ADD} from './bytecode.js';
 // MaterialX 1.39.4 stdlib semantics; see THIRD_PARTY_NOTICES.md and LICENSES/MaterialX-*.txt.
 import {varyingCategory} from './fold.js';
 import {width} from './types.js';
@@ -264,15 +264,17 @@ export function runGraphProgram(entry: GraphProgramEntry, parameter: (slot: numb
     return result;
 }
 
-type Operations = ReadonlyMap<GraphOp, ReadonlySet<number>>;
+export type Operations = ReadonlyMap<GraphOp, ReadonlySet<number>>;
 
 /** Exact operations for a closed entry. Fused instructions added during
  * packing must stay unconditional within their original opcode families. */
-export function graphEntryOperations(programs: readonly (GraphProgram | undefined)[], entry: 'emission' | 'opacity'): Operations {
+export function graphEntryOperations(programs: readonly (GraphProgram | undefined)[], entry: 'emission' | 'opacity' | 'queued'): Operations {
     const ops = new Map<GraphOp, Set<number>>();
     for (const program of programs) {
         if (!program) continue;
-        const code = (entry === 'emission' ? program.emission : program.opacity).instructions;
+        const code = entry === 'queued'
+            ? program.surface.instructions.concat(program.opacity.instructions)
+            : (entry === 'emission' ? program.emission : program.opacity).instructions;
         for (let i = 0; i < code.length; i += GRAPH_INSTRUCTION_FLOATS) {
             const op = code[i];
             if (op === GraphOp.Store) continue;
@@ -361,8 +363,9 @@ ${kase(GraphOp.Binary, `    case ${GraphOp.Binary}: {
       let x = ${a(0)}; let y = ${a(1)};
       switch sub {
 ${cases(GraphOp.Binary, [...scalar, 'x - y * floor(x / y)', 'pow(x, y)', 'min(x, y)', 'max(x, y)', 'vec4f(dot(x, y))', 'vec4f(cross(x.xyz, y.xyz), 0.0)', 'atan2(x, y)'])}
-        case ${SCALE_CHAIN}: { let scaled = x * y; return scaled * ${a(2)}; }
+        case ${SCALE_CHAIN}: { return fma(x, y, vec4f(0.0)) * ${a(2)}; }
         case ${SLOPE}: { let delta = y.x - ${a(2)}.x; return x * delta; }
+        case ${MUL_ADD}: { return fma(fma(x, y, vec4f(0.0)), vec4f(1.0), ${a(2)}); }
         default: { return x; }
       }
     }`)}
@@ -461,7 +464,9 @@ ${kase(GraphOp.Noise, `    case ${GraphOp.Noise}: {
         // Noise and fractal share one mx_noise_octaves call (one inlined lattice loop).
 ${uses(GraphOp.Noise, 0, 1, 2) ? `        case 0, 1, 2: {
           let fractal = sub == 2;
-          return mx_noise_octaves(p, dim, w, fractal, select(1, i32(${a(3)}.x), fractal), select(1.0, ${a(4)}.x, fractal), select(1.0, ${a(5)}.x, fractal)) * ${a(1)} + select(vec4f(${a(2)}.x), vec4f(0.0), fractal);
+          let raw = mx_noise_octaves(p, dim, w, fractal, select(1, i32(${a(3)}.x), fractal), select(1.0, ${a(4)}.x, fractal), select(1.0, ${a(5)}.x, fractal));
+          if(fractal) { return fma(fma(raw, ${a(1)}, vec4f(0.0)), vec4f(1.0), vec4f(${a(2)}.x)); }
+          return raw * ${a(1)} + vec4f(${a(2)}.x);
         }
 ` : ''}${uses(GraphOp.Noise, 3, 4) ? `        case 3, 4: { return vec4f(mx_cell(p, dim, -1)); }
 ` : ''}${uses(GraphOp.Noise, 5, 6) ? `        case 5, 6: { return vec4f(mx_worley(p, dim, w, ${a(6)}.x, i32(${a(7)}.x)), 0.0); }
