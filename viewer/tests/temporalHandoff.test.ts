@@ -47,9 +47,9 @@ function hold(f: ReturnType<typeof fixture>) {
   expect(f.handoff.waiting).toBe(true);
 }
 
-it('uses the default four-sample threshold and transition deadline', () => {
+it('uses the default two-sample threshold and transition deadline', () => {
   expect(HANDOFF_DEADLINE_MS).toBe(contract.handoffDeadlineMs);
-  expect(DEFAULT_HANDOFF_SAMPLES).toBe(contract.handoffRawSamples);
+  expect(DEFAULT_HANDOFF_SAMPLES).toBe(contract.viewerHandoffSamples);
 });
 
 it.each(schedule.viewportTemporalHandoff)('$name', row => {

@@ -44,8 +44,7 @@ impl Host {
             let id = c["id"].as_u64().unwrap();
             if self.target_configs.get(&id) != Some(c) {
                 let target = &self.targets[&id];
-                target
-                    .set_viewer_handoff_samples(c["handoffSamples"].as_u64().unwrap_or(4) as u32)?;
+                target.set_viewer_handoff_samples(wire::handoff_samples(c))?;
                 let fallback = c["fallback"].as_u64().and_then(|id| self.targets.get(&id));
                 target.set_fallback(fallback.map(Arc::as_ref))?;
                 #[cfg(all(target_os = "windows", feature = "dlss-rr"))]

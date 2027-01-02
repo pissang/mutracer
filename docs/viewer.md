@@ -81,7 +81,7 @@ Under **Render → Viewport**, choose how the viewer responds to motion.
 | --- | --- | --- |
 | Preview frame budget | 100 ms | Raise it for detail or lower it for faster feedback. The viewer adjusts resolution toward this target (16–500 ms). |
 | Preview bounces | 4 | Raise it to see more indirect light during interaction. |
-| Final handoff samples | 4 | After motion stops, keep the preview visible until the final render reaches this sample count or the sample limit, whichever is lower. Live denoising also waits for a filtered image. |
+| Final handoff samples | 2 | After motion stops, keep the preview visible until the final render reaches this sample count or the sample limit, whichever is lower. Live denoising also waits for a filtered image. |
 | Keep temporal preview | Off | Stay at preview quality after motion stops. Each new frame adds one sample per pixel until **Max samples**. This replaces the handoff to the final render. |
 
 New renders in **Export** use their own quality settings.

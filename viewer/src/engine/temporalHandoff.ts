@@ -5,7 +5,7 @@
 /** Longest wait for the optional transition snapshot. */
 export const HANDOFF_DEADLINE_MS = 350;
 /** Default minimum final samples before the temporal preview is replaced. */
-export const DEFAULT_HANDOFF_SAMPLES = 4;
+export const DEFAULT_HANDOFF_SAMPLES = 2;
 export const MAX_HANDOFF_SAMPLES = 64;
 /** Duration of the fade from the held temporal image into the final image. */
 export const HANDOFF_FADE_MS = 160;

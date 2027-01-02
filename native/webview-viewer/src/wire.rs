@@ -280,3 +280,23 @@ pub fn weight_path(name: &str) -> std::path::PathBuf {
         .join("../../oidn/weights")
         .join(name)
 }
+
+pub fn handoff_samples(config: &Value) -> u32 {
+    config["handoffSamples"].as_u64().unwrap_or(2) as u32
+}
+
+#[test]
+fn viewer_handoff_default_matches_display_schedule() {
+    let schedule: Value = serde_json::from_str(include_str!(
+        "../../../tests/fixtures/display-schedule.json"
+    ))
+    .unwrap();
+    assert_eq!(
+        handoff_samples(&serde_json::json!({})),
+        schedule["temporalContract"]["viewerHandoffSamples"]
+    );
+    assert_eq!(
+        handoff_samples(&serde_json::json!({"handoffSamples": 4})),
+        4
+    );
+}
