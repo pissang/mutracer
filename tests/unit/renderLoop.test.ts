@@ -336,12 +336,12 @@ describe('RenderLoop events and inference', () => {
 });
 
 describe('RenderLoop sampling between display frames', () => {
-  function receiptFixture() {
+  function receiptFixture(tiles = 1) {
     vi.stubGlobal('requestAnimationFrame', vi.fn(() => 1));
     vi.stubGlobal('cancelAnimationFrame', vi.fn());
-    const {engine, targets, operations} = renderFixture({backend: 'webgpu'});
+    const {engine, targets, operations} = renderFixture({backend: 'webgpu', tiles});
     const sync = new Source(engine);
-    const loop = new RenderLoop(engine, {preview: false, sync, final: {batchSamples: false}});
+    const loop = new RenderLoop(engine, {preview: false, sync, final: {batchSamples: tiles > 1}});
     loop.tick();
     const target = targets[0], draw = target.trace.bind(target);
     let batch: Promise<void> | undefined, release!: () => void;
@@ -353,7 +353,7 @@ describe('RenderLoop sampling between display frames', () => {
     target.pendingTraceBatch = () => batch;
     target.trace = vi.fn((camera, limit) => {
       if (!batch) submit();
-      if (!ready) return true;
+      if (!ready) return 'converging' as const;
       batch = undefined;
       return draw(camera, limit);
     });
@@ -361,6 +361,17 @@ describe('RenderLoop sampling between display frames', () => {
     return {loop, sync, submit, target, operations, async complete() {release(); await settle();},
       dispose() {loop.dispose(); engine.dispose();}};
   }
+  it.each([false, true])('reports first-sample readback as convergence and respects new input (moving %s)', async moving => {
+    const f = receiptFixture(2);
+    expect(f.loop.final.status).toBe('converging');
+    expect(f.loop.status).toBe('converging');
+    expect(f.loop.samples).toBe(0);
+    f.sync.moving = moving;
+    await f.complete();
+    expect(f.loop.samples).toBe(moving ? 0 : 1);
+    expect(f.submit).toHaveBeenCalledOnce();
+    f.dispose();
+  });
   it('publishes a checked batch before the next tick without presenting or scheduling another sample', async () => {
     const f = receiptFixture();
     const presents = () => f.operations.filter(o => o.kind === 'present').length;
@@ -591,7 +602,7 @@ it('reports preview inference as previewing even when its own sample budget is c
 it('keeps fallback presentation through final shader compilation and tiled sampling', () => {
   const {engine, targets} = renderFixture({tiles: 2, fits: false}); const sync = new Source(engine); sync.moving = true;
   const loop = new RenderLoop(engine, {sync, final: {maxSamples: 2}}); loop.tick(); loop.tick(); sync.moving = false;
-  expect(loop.tick()).toBe('previewing'); vi.mocked(targets[1].trace).mockReturnValueOnce(true);
+  expect(loop.tick()).toBe('previewing'); vi.mocked(targets[1].trace).mockReturnValueOnce('compiling');
   expect(loop.tick()).toBe('previewing'); expect(loop.final.status).toBe('compiling'); expect(loop.samples).toBe(0);
   expect(loop.tick()).toBe('converging'); expect(loop.samples).toBe(1); loop.dispose(); engine.dispose();
 });

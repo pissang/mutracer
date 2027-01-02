@@ -223,7 +223,7 @@ it.each([false, true])('finishes a caustic pipeline switch while presenting the 
     const started = revision; compiling = true;
     complete = () => { compiling = false; ready = started === revision; };
   });
-  final.activate(); expect(final.trace(camera, 8)).toBe(true);
+  final.activate(); expect(final.trace(camera, 8)).toBe('compiling');
   preview.activate(); preview.drawPostProcess(); preview.present();
   complete();
   final.activate(); final.trace(camera, 8); final.trace(camera, 8);
@@ -260,7 +260,7 @@ it.each(['bevelSamples', 'alphaBlendStrategy', 'samplingPattern'] as const)(
       const started = revision; compiling = true;
       complete = () => {compiling = false; ready = revision === started;};
     });
-    final.activate(); expect(final.trace(camera, 8)).toBe(true);
+    final.activate(); expect(final.trace(camera, 8)).toBe('compiling');
     preview.activate(); preview.drawPostProcess(); preview.present();
     complete();
     final.activate(); final.trace(camera, 8); final.trace(camera, 8);
@@ -899,17 +899,17 @@ it.each([false, true])('submits the whole offline batch and verifies every mater
     return {mapAsync: () => ready, getMappedRange: (_offset: number, size: number) => read(index, size), destroy() {}} as unknown as GPUBuffer;
   });
   pipeline.setOfflineRenderOptions({samplesPerBatch: samples, deferPostProcess: true, sampleSequenceOffset: 0});
-  expect(pipeline.trace(camera, samples)).toBe(true);
+  expect(pipeline.trace(camera, samples)).toBe('converging');
   expect(pass.createPass).toHaveBeenCalledTimes(samples);
   expect(resolve).toHaveLength(3);
   resolve[0](); resolve[2]();
   await Promise.resolve();
-  expect(pipeline.trace(camera, samples)).toBe(true);
+  expect(pipeline.trace(camera, samples)).toBe('converging');
   expect(pipeline.getTotalSamplesRendered()).toBe(0);
   resolve[1]();
   await Promise.resolve();
   expect(read).toHaveBeenCalledTimes(3);
-  expect(pipeline.trace(camera, samples)).toBe(reject);
+  expect(pipeline.trace(camera, samples)).toBe(reject && 'converging');
   expect(pass.rejectMaterialQueue).toHaveBeenCalledTimes(Number(reject));
   expect(pipeline.getTotalSamplesRendered()).toBe(reject ? 0 : samples);
   pipeline.dispose();
@@ -930,7 +930,7 @@ it.each([false, true])('replays unexpected secondary hits before publishing a ba
   }) as unknown as GPUBuffer);
   pipeline.setOfflineRenderOptions({samplesPerBatch: 2, deferPostProcess: true, sampleSequenceOffset: 7});
   async function submit(waveBudget: number) {
-    expect(pipeline.trace(camera, 2)).toBe(true);
+    expect(pipeline.trace(camera, 2)).toBe('converging');
     expect(pass.createPass.mock.calls.at(-1)?.at(5)).toBe(waveBudget);
     await pipeline.pendingTraceChecks!();
   }
@@ -939,7 +939,7 @@ it.each([false, true])('replays unexpected secondary hits before publishing a ba
   pipeline.restartSamples();
   extra = true;
   await submit(1);
-  expect(pipeline.trace(camera, 2)).toBe(true);
+  expect(pipeline.trace(camera, 2)).toBe('converging');
   expect(pipeline.getTotalSamplesRendered()).toBe(0);
   expect(pass.rejectMaterialQueue).toHaveBeenCalledTimes(Number(fault));
   if (!fault) {
@@ -958,7 +958,7 @@ it('holds offline tracing until the graph settles while preview sampling can con
   const offline = {samplesPerBatch: 3, deferPostProcess: true, sampleSequenceOffset: 19};
   pass.graphs.status = 'compiling';
   pipeline.setOfflineRenderOptions(offline);
-  expect(pipeline.trace(camera, 3)).toBe(true);
+  expect(pipeline.trace(camera, 3)).toBe('compiling');
   expect(pass.createPass).not.toHaveBeenCalled();
   expect(pipeline.getTotalSamplesRendered()).toBe(0);
 

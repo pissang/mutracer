@@ -107,8 +107,8 @@ export class MaterialReadbacks {
 
   // Keep the identity through settlement so the loop can distinguish a
   // delayed callback from the current batch, even on the same target.
-  get pendingBatch() {
-    if (!this.receipts.some(receipt => receipt.completed > 0)) return undefined;
+  pendingBatch(includePartial = false) {
+    if (!this.receipts.length || (!includePartial && !this.receipts.some(receipt => receipt.completed > 0))) return undefined;
     return this.batch ??= this.receipts.length === 1 ? this.receipts[0].ready :
       Promise.all(this.receipts.map(receipt => receipt.ready)).then(() => {});
   }

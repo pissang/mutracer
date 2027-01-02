@@ -325,7 +325,7 @@ export default class Render {
   /** @internal Explicit crop used for on-screen region presentation. */
   get _regionCrop() { return this._raster?.crop; }
   /** @internal */ get _pendingBatch() {
-    return !this._busy && this._current && this._engine._ready && this.status === 'compiling' ? this._target?.pendingTraceBatch?.() : undefined;
+    return !this._busy && this._current && this._engine._ready && this.status === 'converging' && !this._target?.isFirstFrame() ? this._target?.pendingTraceBatch?.() : undefined;
   }
   /** @internal */ get _output() { if (this._disposed) throw new Error('Render is disposed.'); return this._target; }
   /** @internal Reads packed pixel-center AOV records for offline geometry prediction. */
@@ -598,9 +598,9 @@ export default class Render {
   private _trace(target: RenderTarget, limit: number) {
     this._lastConvergeCamera = undefined;
     if (this._sampleStart === undefined) { this._sampleStart = performance.now(); this._sampleScale = this._adaptiveScale; }
-    const compiling = target.trace(this._targetCamera(this._engine._inputs.value!), limit);
-    if (compiling) this._sampleStart = undefined;
-    return compiling;
+    const phase = target.trace(this._targetCamera(this._engine._inputs.value!), limit);
+    if (phase === 'compiling') this._sampleStart = undefined;
+    return phase;
   }
   private _adaptResolution(surfaceOnly = false) {
     if (!this._busy && this.adaptiveResolution && this._frameTime > 0 && (surfaceOnly ? this.aovSamplesRendered > 0 : this.samples > 0)) {
@@ -665,7 +665,7 @@ export default class Render {
     const canContinue = (afterWait = false) => !controller.signal.aborted && !signal?.aborted &&
       !this._disposed && !this._busy && device !== undefined && device === this._engine.device &&
       (typeof document === 'undefined' || !document.hidden) && performance.now() < deadline &&
-      this.batchSamples && this.status === 'converging' && !this.denoising && this.samples > 0 &&
+      this.batchSamples && this.status === 'converging' && !this._pendingBatch && !this.denoising && this.samples > 0 &&
       this.gpuTileTimeMs !== undefined && this.gpuTileTimeMs <= this.timeBudgetMs &&
       this._engine.display.channel === 'final' && (!afterWait || this._engine._isPresented(this._target));
     if (!canContinue()) {
@@ -725,9 +725,9 @@ export default class Render {
     target.activate();
     if (this._denoisePending) return this._status = this.converged ? 'denoising' : 'converging';
     target.setPreserveDenoisedOutput?.(!!this._filter && this._schedule() !== 'converged');
-    const limit = this._nextSampleTarget();
-    const tracing = this.samples < limit;
-    if (tracing && this._trace(target, limit)) return this._status = 'compiling';
+    const limit = this._nextSampleTarget(), tracing = this.samples < limit;
+    const phase = tracing && this._trace(target, limit);
+    if (phase) return this._status = phase;
     // Completed targets poll deferred shader work, including the call that completes
     // one: a finished render is left idle, so a pending variant would never install.
     if ((!tracing || this.converged) && target.refineAovs && !target.refineAovs(this._targetCamera(this._engine._inputs.value!))) {
@@ -745,7 +745,7 @@ export default class Render {
     this._reloadDenoiser(); const target = this._synchronize();
     if (!target) return;
     target.activate();
-    if (this.samples < 1) this._status = this._trace(target, 1) ? 'compiling' : 'converging';
+    if (this.samples < 1) this._status = this._trace(target, 1) || 'converging';
     this._maybeDenoise();
     if (!this._denoisePending) this._adaptResolution();
   }
@@ -973,7 +973,7 @@ export default class Render {
             ...(options.roulette === 'sqrt' && this._engine.device ? {sqrtRoulette: true} : {}),
             ...(jitter && (fixed || name === 'final' ? {previewJitter: jitter} : {skipAovs: true}))});
           const before = target!.getTotalSamplesRendered(), batchStarted = performance.now();
-          this._status = target!.trace(this._targetCamera(camera), cap) ? 'compiling' : 'converging';
+          this._status = target!.trace(this._targetCamera(camera), cap) || 'converging';
           const count = target!.getTotalSamplesRendered();
           if (count !== previous) {
             previous = count; options.onProgress?.({stage: name, samples: Math.min(count, cap), targetSamples: cap});

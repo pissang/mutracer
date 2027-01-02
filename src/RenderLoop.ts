@@ -148,6 +148,8 @@ export default class RenderLoop {
     try {
       await batch;
       if (signal.aborted || render._pendingBatch !== batch || aovChannel(this.display.channel)) return;
+      // A partial grid may submit its next tile here. Yield to fresh input first.
+      if (render === this.final && render.batchSamples && !this._canRefill()) return;
       const before = render.samples;
       const status = refine(render);
       if (status === 'error') { this._setStatus('error'); return; }
@@ -250,10 +252,8 @@ export default class RenderLoop {
     // Execution may already be tracing final tiles while the canvas still shows
     // preview. Only a successful presentation transfers ownership of the image.
     const previewing = waitingForPreview || (!aov && current === this.preview && current.denoising) || (!!this.preview && this._presented === this.preview);
-    // A checked image remains usable while its next sample awaits validation.
-    // Reporting shader compilation here would stall loading and autofocus.
     const pending = !aov && current._pendingBatch;
-    const next = status === 'error' ? 'error' : previewing ? 'previewing' : pending && current.samples ? 'converging' : status;
+    const next = status === 'error' ? 'error' : previewing ? 'previewing' : status;
     this._finishedImage = next === 'finished' ? loopImageState(this.final, this.display) : undefined;
     if (!controller.signal.aborted && (pending || (refill && !previewing && current._refilling))) {
       if (pending) void this._finishBatch(current, pending, controller.signal, refine,

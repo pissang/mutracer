@@ -246,7 +246,8 @@ it('waits for submission and rejects unverified samples when the header cannot b
     batch.submitted();
     const [receipt] = batch.receipts;
     expect(receipt.status).toBeUndefined();
-    expect(batch.pendingBatch).toBeUndefined();
+    expect(batch.pendingBatch()).toBeUndefined();
+    expect(batch.pendingBatch(true)).toBe(receipt.ready);
     await receipt.ready;
     expect(copy.destroy).toHaveBeenCalledOnce();
     expect(receipt).toMatchObject({completed: 0, status: MaterialStatus.Invalid});
@@ -314,10 +315,10 @@ it('maps once per buffer, checks intermediate tiles and isolates targets sharing
     second.capture(encoder, {} as GPUBuffer, true);
     second.submitted();
     first.submitted();
-    const pending = first.pendingBatch;
+    const pending = first.pendingBatch();
     expect(pending).toBeDefined();
-    await Promise.all([pending, second.pendingBatch]);
-    expect(first.pendingBatch).toBe(pending);
+    await Promise.all([pending, second.pendingBatch()]);
+    expect(first.pendingBatch()).toBe(pending);
     expect(mapAsync).toHaveBeenCalledTimes(3);
     expect(getMappedRange).toHaveBeenCalledTimes(3);
     expect(getMappedRange).toHaveBeenCalledWith(0, materialReadbackBytes);
@@ -326,9 +327,9 @@ it('maps once per buffer, checks intermediate tiles and isolates targets sharing
     first.reset();
     expect(first.receipts).toHaveLength(0);
     expect(second.receipts).toHaveLength(1);
-    expect(first.pendingBatch).toBeUndefined();
+    expect(first.pendingBatch()).toBeUndefined();
     expect(second.consume()).toBe(1);
-    expect(second.pendingBatch).toBeUndefined();
+    expect(second.pendingBatch()).toBeUndefined();
   } finally {
     vi.unstubAllGlobals();
   }

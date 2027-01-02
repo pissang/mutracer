@@ -167,7 +167,7 @@ describe('Render.refineUntil', () => {
     const f = renderFixture({tiles: 3});
     if (stage === 'preparing') vi.spyOn(f.engine, '_ready', 'get').mockReturnValue(false);
     const render = new Render(f.engine, {batchSamples: true});
-    if (stage === 'compiling') {render.refine(); vi.mocked(f.targets[0].trace).mockReturnValue(true);}
+    if (stage === 'compiling') {render.refine(); vi.mocked(f.targets[0].trace).mockReturnValue('compiling');}
     const capacity = vi.spyOn(render, '_whenReadyToRefine');
     await render.refineUntil(Infinity);
     expect(render.status).toBe(stage === 'first-sample' ? 'converging' : stage);

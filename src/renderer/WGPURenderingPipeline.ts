@@ -748,7 +748,7 @@ label: 'Render complete image', size: { width, height }, format: displayTexture.
     return !skipAovs && !!execution?.aovs?.length && !rayTracePass.prepareAovs(execution.aovs, compactAov(), execution.viewportGuides);
   }
 
-  function trace(camera: Camera, maxSamples: number) {
+  function trace(camera: Camera, maxSamples: number): ReturnType<TargetPipeline['trace']> {
     applyTraceQuality();
     // A call to draw means accumulation has been invalidated. Cancel OIDN
     // before checking shader compilation: pipeline-affecting parameter changes
@@ -757,16 +757,16 @@ label: 'Render complete image', size: { width, height }, format: displayTexture.
     cancelDenoise();
     // Waiting for a shader is not an input change: this render's samples and
     // complete image stay valid, and only Render's restart discards them.
-    if (compiling(camera, offlineSamplesPerBatch > 0)) return true;
+    if (compiling(camera, offlineSamplesPerBatch > 0)) return 'compiling';
 
     // Never expose a partly traced sample. Ignore receipts invalidated by a restart.
     if (receipts.length && !isFirstFrame) {
       const completed = readbacks.consume();
-      if (completed === 'pending') return true;
+      if (completed === 'pending') return 'converging';
       if (typeof completed !== 'number') {
         if (completed === 'invalid') rayTracePass.rejectMaterialQueue(offlineSamplesPerBatch > 0);
         isFirstFrame = true;
-        return true;
+        return 'converging';
       }
       if (completed) {
         sampleCount += completed;
@@ -885,11 +885,11 @@ label: 'Render complete image', size: { width, height }, format: displayTexture.
     );
     readbacks.submitted();
     // Preserve the tile schedule. Publish the batch only after every header is verified.
-    if (receipts.length) { sampleCount = frameSampleCount; return true; }
+    if (receipts.length) { sampleCount = frameSampleCount; return 'converging'; }
     return finishTrace(camera, frameSampleCount, maxSamples, realtime);
   }
 
-  function finishTrace(camera: Camera, frameSampleCount: number, maxSamples: number, realtime: boolean) {
+  function finishTrace(camera: Camera, frameSampleCount: number, maxSamples: number, realtime: boolean): false {
     if (isPredictingFrame) {
       // This hidden timing probe has not resolved the OIDN input textures.
       // Exclude it from progressive samples so a 1spp target cannot denoise
@@ -1608,7 +1608,7 @@ label: 'Render complete image', size: { width, height }, format: displayTexture.
     setRealtimeDeferPostProcess(defer) { realtimeDeferPostProcess = defer; },
     getRealtimeSampleTime() { return lastGpuTraceTiming?.estimatedFullFrameTimeMs; },
     getRealtimeTileTime() { return lastGpuTraceTiming?.tileTimePerSampleMs; },
-    pendingTraceBatch() { return isFirstFrame || offlineSamplesPerBatch ? undefined : readbacks.pendingBatch; },
+    pendingTraceBatch() { return isFirstFrame || offlineSamplesPerBatch ? undefined : readbacks.pendingBatch(batchSamples); },
     pendingTraceChecks() { return isFirstFrame ? undefined : pendingMaterialChecks(receipts); },
     whenTraceAvailable() { return traceQueue.whenAvailable(); },
     get presentationComplete() { return !!presentationTexture || (!!execution?.viewportGuides && resolvedSamples > 0); },

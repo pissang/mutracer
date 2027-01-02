@@ -34,7 +34,7 @@ export function renderFixture(options: {tiles?: number; fits?: boolean; backend?
         }),
         get presentationComplete() { return complete; }, get presentationDenoised() { return false; },
         canCompleteSampleWithin: vi.fn(() => options.fits ?? true),
-        trace: vi.fn((camera: Camera, cap: number) => {
+        trace: vi.fn((camera: Camera, cap: number): ReturnType<RenderTarget['trace']> => {
           if (active !== label) throw new Error('Wrong active target');
           operations.push({id: label, kind: 'draw', camera: camera.clone(), cap});
           first = false;

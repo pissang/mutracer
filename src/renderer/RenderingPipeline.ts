@@ -220,7 +220,8 @@ export interface RenderPasses {
   isFirstFrame(): boolean;
   /** Discard accumulated samples and any asynchronous denoise output. */
   restartSamples(): void;
-  trace(camera: Camera, maxSamples: number): boolean;
+  /** A blocking phase skips post-processing. False allows normal sample handling. */
+  trace(camera: Camera, maxSamples: number): false | 'compiling' | 'converging';
   /** Start or poll compilation of the sampling shaders without sampling; true while compiling. */
   prepareTrace?(camera: Camera): boolean;
   drawPostProcess(): void;
