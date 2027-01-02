@@ -1,11 +1,16 @@
 """Run with python3 -B tests/scripts/test-node-release.py. Never contacts npm."""
+from hashlib import sha256
+from io import BytesIO
 from pathlib import Path
+from tempfile import TemporaryDirectory
+from zipfile import ZipFile
 import sys
 import unittest
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "native/cli"))
 import publish
+import recover
 
 VERSION = "0.1.0-alpha.2"
 WRAPPER = publish.NAME
@@ -65,6 +70,63 @@ class Release(unittest.TestCase):
             with self.assertRaises(ValueError):
                 publish.release(PACKAGES, version, True)
         self.run_npm.assert_not_called()
+
+
+class Recovery(unittest.TestCase):
+    def setUp(self):
+        self.run_info = dict(event="push", path=".github/workflows/node-release.yml",
+                             head_branch="node-v" + VERSION, head_sha="reviewed",
+                             status="completed", conclusion="failure")
+        self.tag = {"object": {"sha": "reviewed"}}
+        self.approvals = [{"state": "approved", "environments": [{"name": "npm-node"}]}]
+        self.jobs = [dict(name=f"check ({os})", conclusion="success") for os in recover.ARTIFACTS]
+        self.jobs.append(dict(name="publish", conclusion="failure"))
+
+    def authorize(self):
+        recover.authorize(VERSION, self.run_info, self.tag, self.approvals, self.jobs)
+
+    def test_only_original_approved_tag(self):
+        self.authorize()
+        for key, value in [("event", "workflow_dispatch"), ("path", "other.yml"),
+                           ("head_sha", "wrong"), ("head_branch", "dev"), ("status", "waiting")]:
+            with patch.dict(self.run_info, {key: value}), self.assertRaises(ValueError):
+                self.authorize()
+        self.approvals.clear()
+        with self.assertRaises(ValueError):
+            self.authorize()
+
+    def test_no_recovery_if_other_checks_failed(self):
+        for job in self.jobs:
+            with patch.dict(job, conclusion="skipped"), self.assertRaises(ValueError):
+                self.authorize()
+
+    def test_rejects_expired_artifacts_before_download(self):
+        import json
+        artifacts = [{"name": name, "expired": True} for name in recover.ARTIFACTS]
+        answers = [self.run_info, self.tag, self.approvals, {"jobs": self.jobs}, {"artifacts": artifacts}]
+        with patch.object(recover, "api", side_effect=map(json.dumps, answers)):
+            with self.assertRaisesRegex(ValueError, "expired"):
+                recover.recover(VERSION, 1, Path("."))
+
+    def test_only_checked_tarballs(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            for name in ["package.tgz", "../bad.tgz", "script.js"]:
+                buffer = BytesIO()
+                with ZipFile(buffer, "w") as archive:
+                    archive.writestr(name, b"candidate")
+                data = buffer.getvalue()
+                digest = "sha256:" + sha256(data).hexdigest()
+                with self.assertRaises(ValueError):
+                    recover.unpack(root, data, "wrong")
+                if name == "package.tgz":
+                    recover.unpack(root, data, digest)
+                    self.assertEqual((root / name).read_bytes(), b"candidate")
+                    with self.assertRaises(FileExistsError):
+                        recover.unpack(root, data, digest)
+                else:
+                    with self.assertRaises(ValueError):
+                        recover.unpack(root, data, digest)
 
 
 if __name__ == "__main__":

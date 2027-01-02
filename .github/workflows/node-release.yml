@@ -179,6 +179,20 @@ jobs:
         env:
           VERSION: ${{ needs.version.outputs.value }}
         run: python3 -B native/cli/publish.py "$VERSION" candidates --publish
+      - name: Explain how to resume this run
+        if: failure()
+        env:
+          VERSION: ${{ needs.version.outputs.value }}
+        run: |
+          {
+            echo '### Resume the approved release locally'
+            echo 'After checking npm visibility and logging in, use a trusted checkout with GitHub CLI access.'
+            echo 'Authenticated uploads may require browser confirmation.'
+            echo '~~~sh'
+            echo "python3 -B native/cli/recover.py $VERSION $GITHUB_RUN_ID --publish"
+            echo "gh run rerun $GITHUB_RUN_ID --failed --repo pissang/mutracer"
+            echo '~~~'
+          } >> "$GITHUB_STEP_SUMMARY"
 
   public-install:
     needs: [version, publish]

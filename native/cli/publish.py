@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shutil
 import subprocess
 import tarfile
 import time
@@ -15,8 +16,12 @@ from urllib.request import urlopen
 
 from pack import PLATFORMS
 
+NPM = shutil.which("npm.cmd" if os.name == "nt" else "npm") or "npm"
 REGISTRY = "https://registry.npmjs.org/"
 NAME = "@meimu/mutracer-node"
+# First visibility of the tarball and the install index can be minutes apart.
+POLL_SECONDS = 10
+POLL_ATTEMPTS = 1 + 600 // POLL_SECONDS
 NUMBER = r"(?:0|[1-9][0-9]*)"
 
 
@@ -54,7 +59,7 @@ def metadata(name):
 
 def verify(name, version, digest, latest):
     # Wait for the full packument used by npm install, not just the version endpoint.
-    for attempt in range(31):
+    for attempt in range(POLL_ATTEMPTS):
         try:
             info = metadata(name)
             tags = info["dist-tags"]
@@ -74,8 +79,8 @@ def verify(name, version, digest, latest):
                 raise
         except (TimeoutError, URLError):
             pass
-        if attempt < 30:
-            time.sleep(10)
+        if attempt + 1 < POLL_ATTEMPTS:
+            time.sleep(POLL_SECONDS)
     raise TimeoutError(f"{name}@{version} did not become visible")
 
 
@@ -98,7 +103,7 @@ def release(packages, version, upload):
         for name in group:
             path, _ = packages[name]
             if not existing[name]:
-                subprocess.run(["npm", "publish", str(path.resolve()), "--tag", "alpha", "--access", "public",
+                subprocess.run([NPM, "publish", str(path.resolve()), "--tag", "alpha", "--access", "public",
                                 "--registry", REGISTRY, "--ignore-scripts", *([] if upload else ["--dry-run"])],
                                check=True)
         if upload:

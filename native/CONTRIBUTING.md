@@ -417,6 +417,23 @@ The workflow sets the wrapper, optional dependencies and worker to the same
    in place of `--all --gpu`. If a consumer installed before a platform package
    became available, run `npm install --include=optional` to refresh its lockfile.
 
+If npm rejects OIDC after approval, wait for any previous uploads to appear
+on the public registry. Use a trusted checkout with Python 3.11+, authenticated
+GitHub CLI and a local npm login. Replace VERSION and RUN_ID with the tag
+version without `node-v` and the failed Actions run ID from its URL.
+
+```sh
+python3 -B native/cli/recover.py VERSION RUN_ID
+python3 -B native/cli/recover.py VERSION RUN_ID --publish
+gh run rerun RUN_ID --failed --repo pissang/mutracer
+```
+
+The first command checks the original artifacts and simulates missing uploads.
+The second uses local browser authentication and skips matching releases.
+Approve the rerun to verify the published packages on all three platforms.
+Recovery requires the original tag, successful platform checks, environment
+approval and unexpired artifacts. Never rebuild a partially published version.
+
 For a local Node-only build, prepare the pinned compiler, TinyBVH headers and
 `MUTRACER_NATIVE_OUTPUT` as in the workflow. Run
 `node native/scripts/ci.mjs --only compiler-version,windows-msvc-runtime,aot-build`,
