@@ -1,12 +1,12 @@
 import {packSurfaceScalars} from './surfaceParameters.js';
-import {extendedProgram} from './fixed.js';
+import {maxProgramRegisters} from './fixed.js';
 import {MATERIAL_FLOAT_COUNT} from '../materialLayoutSchema.js';
 import {terminalTypes} from './nodes.js';
 import {graphMathShaderIR} from './specialize.js';
 import {graphInterpreterHelpers, graphInterpreterShader, graphProgramFamilies, GraphOp, lowerBrowserGeometryOperands, graphTerminalMask, GRAPH_INSTRUCTION_FLOATS, type GraphProgram} from './interpreter.js';
 import {optimizeEntry, alphaTerminal, shadowTerminal} from './optimize.js';
-import {DEFAULT_REGISTERS, EXTENDED_REGISTERS, graphRegisterBudget, LANES, packInstruction} from './bytecode.js';
-import {packDenseGraphTail, type DenseProgramEntry} from './denseGraph.js';
+import {registerCapacity, graphRegisterBudget, LANES, packInstruction} from './bytecode.js';
+import {denseGraphTail, shouldInterpretDeferredGraphs, type DenseProgramEntry} from './denseGraph.js';
 
 export const ALL_FAMILIES = new Set<GraphOp>();
 for (let op = GraphOp.Unary; op <= GraphOp.Normalmap; op++) ALL_FAMILIES.add(op);
@@ -73,16 +73,20 @@ const emissionSlots = 2;
 
 interface GraphUploadOptions {
     geometryRegisters?: boolean;
-    /** Must match the decoder even if the current program only uses low registers. */
-    extendedRegisters?: boolean;
+    /** Universal editing uses the 32-slot legacy decoder even for small graphs. */
+    editing?: boolean;
+    deferredMode?: 'auto' | 'interpret' | 'specialize';
 }
 
 export function packGraphBuffer(buffer: Float32Array, chunks: (number[] | Float32Array)[],
     programs: ReadonlyMap<string, GraphProgram>, bindings: GraphBinding[], padding: number, options: GraphUploadOptions = {}) {
     const bufferRecords = buffer.length / MATERIAL_FLOAT_COUNT;
-    const denseEntries = new Map<string, DenseProgramEntry>();
-    const headers = appendGraphPrograms(chunks, bufferRecords, programs, bindings, options, denseEntries);
-    const packed = new Float32Array(buffer.length + chunks.length * MATERIAL_FLOAT_COUNT);
+    const {headers, denseEntries} = appendGraphPrograms(chunks, bufferRecords, programs, bindings, options);
+    const tail = denseEntries && denseGraphTail(bufferRecords, chunks, denseEntries, bindings, emissionSlots);
+    const legacyFloats = buffer.length + chunks.length * MATERIAL_FLOAT_COUNT;
+    const extraRecords = tail ? Math.ceil(tail.length / MATERIAL_FLOAT_COUNT) : 0;
+    const packed = new Float32Array(legacyFloats + extraRecords * MATERIAL_FLOAT_COUNT);
+    if (tail) packed.set(tail, legacyFloats);
     packed.set(buffer);
     for (let i = 0; i < chunks.length; i++) packed.set(chunks[i], buffer.length + i * MATERIAL_FLOAT_COUNT);
     for (const [material, key, start] of bindings) {
@@ -93,10 +97,15 @@ export function packGraphBuffer(buffer: Float32Array, chunks: (number[] | Float3
             packSurfaceScalars(packed, base, program.parameterWidths.length);
         }
     }
-    return packDenseGraphTail(packed, bufferRecords, chunks, denseEntries, bindings, emissionSlots);
+    return packed;
 }
 
-export function appendGraphPrograms(chunks: (number[] | Float32Array)[], base: number, programs: ReadonlyMap<string, GraphProgram>, bindings: GraphBinding[], options: GraphUploadOptions = {}, denseEntries?: Map<string, DenseProgramEntry>) {
+export function appendGraphPrograms(chunks: (number[] | Float32Array)[], base: number, programs: ReadonlyMap<string, GraphProgram>, bindings: GraphBinding[], options: GraphUploadOptions = {}) {
+    // Inline, specialized and open editing shaders only read the legacy records.
+    const list = [...programs.values()];
+    const denseEntries = !options.editing && shouldInterpretDeferredGraphs(list, options.deferredMode)
+        ? new Map<string, DenseProgramEntry>() : undefined;
+    const maxRegisters = maxProgramRegisters(list);
     // Programs follow the parameter records; materials address their structure's
     // header record with a negative topology ID.
     const headers = new Map<string, number>(), parameters = new Map<string, number[]>();
@@ -106,10 +115,8 @@ export function appendGraphPrograms(chunks: (number[] | Float32Array)[], base: n
         slots.push(start + emissionSlots);
     }
     // The same dense ordinal drives both sorting and compiled dispatch.
-    const allPrograms = [...programs.values()];
-    const extended = options.extendedRegisters || allPrograms.some(extendedProgram);
-    const maxRegisters = Math.max(0, ...allPrograms.map(p => p.registers));
-    const registerBudget = graphRegisterBudget(maxRegisters, extended);
+    const registerCount = registerCapacity(maxRegisters, options.editing);
+    const registerBudget = graphRegisterBudget(maxRegisters);
     let programIndex = 0;
     for (const [key, program] of programs) {
         const headerRecord = base + chunks.length;
@@ -126,8 +133,8 @@ export function appendGraphPrograms(chunks: (number[] | Float32Array)[], base: n
                 chunks[start + i] = w === 1 ? [v[0], v[0], v[0], v[0]] : [v[0], v[1], w === 3 ? v[2] : 0, 0];
             }
         }
-        denseEntries?.set(key, {headerRecord, program, surface: packed[0], opacity: packed[1]});
         const header = new Float32Array(MATERIAL_FLOAT_COUNT);
+        denseEntries?.set(key, {header, program, surface: packed[0], opacity: packed[1]});
         const [low, high] = graphTerminalMask(program.surface.terminals.concat(program.opacity.terminals));
         header.set([...packed.slice(0, 3).map(e => e.length / GRAPH_INSTRUCTION_FLOATS), low, high, shadowCount, ++programIndex]);
         chunks.push(header);
@@ -139,15 +146,15 @@ export function appendGraphPrograms(chunks: (number[] | Float32Array)[], base: n
                 chunks.push(record);
             }
             const instruction = instructions.slice(at, at + GRAPH_INSTRUCTION_FLOATS);
-            if (options.geometryRegisters) lowerBrowserGeometryOperands(instruction, extended ? EXTENDED_REGISTERS : DEFAULT_REGISTERS);
-            packInstruction(record, lane, instruction, extended);
+            if (options.geometryRegisters) lowerBrowserGeometryOperands(instruction, registerCount);
+            packInstruction(record, lane, instruction, registerCount);
             lane = (lane + 1) % LANES;
         }
         // Keep buffer sizes and subsequent headers stable across edits. Only
         // the compacted entry counts are visible to the interpreter.
         while (chunks.length < end) chunks.push(new Float32Array(MATERIAL_FLOAT_COUNT));
     }
-    return headers;
+    return {headers, denseEntries};
 }
 
 const GRAPH_INTERPRETER_KEY = 'mx-interpreter-1';

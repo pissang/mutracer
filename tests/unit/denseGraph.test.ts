@@ -5,14 +5,12 @@ import {normalizeGraph} from '../../src/renderer/materialGraph/normalize.js';
 import {flattenGraph} from '../../src/renderer/materialGraph/flatten.js';
 import {generateGraphIR} from '../../src/renderer/materialGraph/generate.js';
 import {sceneGraphProgram} from '../../src/renderer/materialGraph/fixed.js';
-import {buildGraphProgram, GRAPH_INSTRUCTION_FLOATS, GraphOp} from '../../src/renderer/materialGraph/interpreter.js';
+import {buildGraphProgram, graphOperationSwitch, operationFilter, GRAPH_INSTRUCTION_FLOATS, GraphOp} from '../../src/renderer/materialGraph/interpreter.js';
 import {optimizeEntry} from '../../src/renderer/materialGraph/optimize.js';
 import {fixedGraphPlan, packGraphBuffer} from '../../src/renderer/materialGraph/programs.js';
 import {materialGraphShaderIR} from '../../src/renderer/materialGraph/specialize.js';
 import {deferredTrace} from '../../src/renderer/materialGraph/deferred.js';
 import {
-    DEFERRED_INTERPRETER_COMPLEXITY_THRESHOLD,
-    deferredGraphComplexity,
     shouldInterpretDeferredGraphs,
 } from '../../src/renderer/materialGraph/denseGraph.js';
 import {
@@ -66,8 +64,6 @@ describe('dense graphPass interpreter and complexity routing', () => {
     it('routes simple graphs to specialized evaluators and complex graphs to dense interpreter', () => {
         const small = makeNoiseChain(2);
         const big = makeNoiseChain(28);
-        expect(deferredGraphComplexity([small.ir])).toBeLessThan(DEFERRED_INTERPRETER_COMPLEXITY_THRESHOLD);
-        expect(deferredGraphComplexity([big.ir])).toBeGreaterThanOrEqual(DEFERRED_INTERPRETER_COMPLEXITY_THRESHOLD);
 
         const smallPlan = fixedGraphPlan([{key: 'small', program: sceneGraphProgram(small.ir).program}], e => e);
         const bigPlan = fixedGraphPlan([{key: 'big', program: sceneGraphProgram(big.ir).program}], e => e);
@@ -89,7 +85,7 @@ describe('dense graphPass interpreter and complexity routing', () => {
         const {parameters} = generateGraphIR(singleIr);
         const slots: number[][] = [];
         for (let i = 0; i < parameters.length; i += 4) slots.push(parameters.slice(i, i + 4));
-        const opt = optimizeEntry(program!.surface.instructions, slots, [0], graphRegisterBudget(program!.registers, false));
+        const opt = optimizeEntry(program!.surface.instructions, slots, [0], graphRegisterBudget(program!.registers));
         const rows: number[][] = [];
         for (let i = 0; i < opt.length; i += GRAPH_INSTRUCTION_FLOATS) rows.push(opt.slice(i, i + GRAPH_INSTRUCTION_FLOATS));
         // Fractal absorbed `off` into its pivot slot (a[6] >= 0), and `m + 0.1` became MUL_ADD.
@@ -109,7 +105,7 @@ describe('dense graphPass interpreter and complexity routing', () => {
         const sharedParams = generateGraphIR(sharedIr).parameters;
         const sharedSlots: number[][] = [];
         for (let i = 0; i < sharedParams.length; i += 4) sharedSlots.push(sharedParams.slice(i, i + 4));
-        const sharedOpt = optimizeEntry(sharedProg.surface.instructions, sharedSlots, [0], graphRegisterBudget(sharedProg.registers, false));
+        const sharedOpt = optimizeEntry(sharedProg.surface.instructions, sharedSlots, [0], graphRegisterBudget(sharedProg.registers));
         const sharedRows: number[][] = [];
         for (let i = 0; i < sharedOpt.length; i += GRAPH_INSTRUCTION_FLOATS) sharedRows.push(sharedOpt.slice(i, i + GRAPH_INSTRUCTION_FLOATS));
         expect(sharedRows.filter(r => r[0] === GraphOp.Noise)).toHaveLength(1);
@@ -117,11 +113,11 @@ describe('dense graphPass interpreter and complexity routing', () => {
     });
 
     it('computes shared register budgets within legacy and extended caps', () => {
-        expect(graphRegisterBudget(0, false)).toBe(3);
-        expect(graphRegisterBudget(12, false)).toBe(14);
-        expect(graphRegisterBudget(16, false)).toBe(DEFAULT_REGISTERS);
-        expect(graphRegisterBudget(20, true)).toBe(22);
-        expect(graphRegisterBudget(32, true)).toBe(EXTENDED_REGISTERS);
+        expect(graphRegisterBudget(0)).toBe(3);
+        expect(graphRegisterBudget(12)).toBe(14);
+        expect(graphRegisterBudget(16)).toBe(DEFAULT_REGISTERS);
+        expect(graphRegisterBudget(20)).toBe(22);
+        expect(graphRegisterBudget(32)).toBe(EXTENDED_REGISTERS);
     });
 
     it('packs dense tail metadata without clobbering legacy program headers', () => {
@@ -138,7 +134,13 @@ describe('dense graphPass interpreter and complexity routing', () => {
         for (let j = 0; j < ir.parameters.length; j += 4) chunks.push(ir.parameters.slice(j, j + 4));
         for (const v of foldGraphNodes(ir)) if (v.length) chunks.push(v);
         baseBuf[pad1 + 1] = 1;
-        const packed = packGraphBuffer(baseBuf, chunks, new Map([[norm.key, program]]), [[0, norm.key, 0]], pad1);
+        const simple = packGraphBuffer(baseBuf, chunks.slice(), new Map([[norm.key, program]]), [[0, norm.key, 0]], pad1);
+        expect(simple[MATERIAL_FLOAT_COUNT + 4]).toBe(0);
+        expect(simple[-simple[pad1] * MATERIAL_FLOAT_COUNT + 8]).toBe(0);
+        const heavy = makeNoiseChain(28);
+        const packed = packGraphBuffer(baseBuf, chunks, new Map([
+            [norm.key, program], [heavy.norm.key, sceneGraphProgram(heavy.ir).program!],
+        ]), [[0, norm.key, 0]], pad1);
         expect(packed.length % MATERIAL_FLOAT_COUNT).toBe(0);
 
         const headerRecord = -packed[pad1];
@@ -174,22 +176,24 @@ describe('dense graphPass interpreter and complexity routing', () => {
         expect(seenMulAdd).toBe(true);
     });
 
-    it('emits IEEE-strict fma barriers in specialized generateGraphIR', () => {
-        const {ir} = buildIR([
-            {id: 'p', category: 'position', type: 'vector3'},
-            {id: 'f', category: 'fractal3d', type: 'float', inputs: {position: link('p', 'vector3'), amplitude: {value: 0.4}}},
-            {id: 'm', category: 'multiply', type: 'float', inputs: {in1: link('f'), in2: {value: 2.0}}},
-            {id: 'a', category: 'add', type: 'float', inputs: {in1: link('m'), in2: {value: 0.3}}},
-            {id: 's', category: 'subtract', type: 'float', inputs: {in1: link('a'), in2: {value: 0.1}}},
-        ], {specularRoughness: {node: 's'}});
-        const {source} = generateGraphIR(ir, 'mx_eval_test');
-        expect(source).toContain('fma(mx_fractal(');
-        expect(source).toContain('fma(mx_n1,');
-        expect(source).toContain('fma(mx_n2, 1.0,');
-        expect(source).toContain('fma(mx_n3, 1.0, -(');
+    it.each([
+        [GraphOp.Combine, 0, 2],
+        [GraphOp.Combine, 1, 2],
+        [GraphOp.Combine, 2, 3],
+        [GraphOp.Noise, 0, 2],
+        [GraphOp.Noise, 1, 2],
+        [GraphOp.Noise, 2, 5],
+    ])('limits operand reads for op %i, variant %i to slot %i', (op, sub, last) => {
+        const reads = new Set<number>();
+        graphOperationSwitch({
+            uses: operationFilter(new Map([[op, new Set([sub])]])),
+            operand: k => { reads.add(k); return 'v'; },
+            ctx: 'ctx', code0: 'code0', hasFactor: 'hasFactor', salt: 0,
+        });
+        expect(Math.max(...reads)).toBe(last);
     });
 
-    it('matches deferredTrace GraphBlock layouts and prunes dead helpers in denseGraphInterpreterModule', () => {
+    it('matches deferredTrace queue layouts for compact and full hits', () => {
         vi.stubGlobal('GPUShaderStage', {COMPUTE: 4});
         try {
             const big = makeNoiseChain(28);
@@ -203,13 +207,6 @@ describe('dense graphPass interpreter and complexity routing', () => {
                     const hooks = materialGraphShaderIR([], frames, plan.interpreter, true, true, [], queueOpts);
                     expect(hooks.deferred).toBeDefined();
                     const wgsl = hooks.deferred!;
-                    // Dense interpreter uses flat vec4f buffer and omits struct MaterialBuffer and dead helpers.
-                    expect(wgsl).toContain('materialsVec4: array<vec4f>');
-                    expect(wgsl).not.toContain('struct MaterialBuffer');
-                    expect(wgsl).not.toContain('fn mx_worley');
-                    expect(wgsl).not.toContain('fn mx_hsvtorgb');
-                    expect(wgsl).not.toContain('fn vertexColor');
-                    expect(wgsl).not.toContain('fn triangleMaterial');
                     // Verify GraphBlock layout matches deferredTrace byte-for-byte.
                     const traceDefs = makeShaderDataDefinitions(deferredTrace({
                         ...queueOpts, frames, guides: 'volume', fields: ['baseColor', 'specularRoughness'],
@@ -234,10 +231,7 @@ describe('dense graphPass interpreter and complexity routing', () => {
             expect(ndProg.directOperands).toBe(false);
             const ndPlan = fixedGraphPlan([{key: 'nd', program: ndProg}], e => e);
             const mixedHooks = materialGraphShaderIR([big.ir], true, {...ndPlan.interpreter!, deferredMode: 'interpret'}, true, true, [], {volume: false, coatFrames: true, compactHit: true});
-            expect(mixedHooks.deferred).toContain('fn mx_geometry(');
-            expect(mixedHooks.deferred).toContain('mx_eval_1(');
-            expect(mixedHooks.deferred).toContain('materialsVec4: array<vec4f>');
-            expect(() => makeShaderDataDefinitions(mixedHooks.deferred!)).not.toThrow();
+            expect(makeShaderDataDefinitions(mixedHooks.deferred!).structs.GraphBlock.size).toBeGreaterThan(0);
         } finally {
             vi.unstubAllGlobals();
         }

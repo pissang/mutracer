@@ -2,27 +2,29 @@
 // integer header and three operands. Two further rows per lane hold 3..10.
 export const LANES = 2, PREFIX = 3, OP_BITS = 5, SUB_BITS = 6, DEST_BITS = 4;
 export const DEST_SHIFT = OP_BITS + SUB_BITS, TYPE_SHIFT = DEST_SHIFT + DEST_BITS;
-// A fixed set can spend one more header bit on the destination. The
-// largest possible header still fits the exact 24-bit integer range of f32.
+// The universal editor keeps 32 slots. Only closed sets that need more
+// use six destination bits. Numeric result types fit in the seven remaining bits.
 export const DEFAULT_REGISTERS = 1 << DEST_BITS, EXTENDED_REGISTERS = DEFAULT_REGISTERS * 2;
-export const typeShift = (extended: boolean) => TYPE_SHIFT + Number(extended);
-export const SWIZZLE = 3, RAMP_LINEAR = 2, RAMP_EASE = 3, RAMP_SHARED = 4, SCALE_CHAIN = 11, SLOPE = 12, MUL_ADD = 13;
-// Dense vec4f instruction header layout (exact 24-bit integer range of f32):
-// bits 0..4 op, 5..10 sub, 11..15 dst (0..31), 16..19 width (0..15),
-// bits 20..21 extra vec4 rows (0..2), 22..23 type tag (0 other, 1 int, 2 bool, 3 color).
-export const DENSE_DEST_BITS = 5, DENSE_WIDTH_SHIFT = DEST_SHIFT + DENSE_DEST_BITS;
-export const DENSE_EXTRA_SHIFT = DENSE_WIDTH_SHIFT + 4, DENSE_TYPE_SHIFT = DENSE_EXTRA_SHIFT + 2;
-export const DENSE_NEEDS_UV = 1, DENSE_NEEDS_NORMAL = 2, DENSE_NEEDS_FRAME = 4, DENSE_NEEDS_OPACITY = 8;
-/** Shared register budget for packed optimization and tight interpreter arrays.
- * Adds two headroom slots over raw liveness so CSE can succeed without blowing up
- * private register pressure to the full 32-slot ceiling. */
-export function graphRegisterBudget(maxRegisters: number, extended: boolean) {
-    const cap = extended ? EXTENDED_REGISTERS : DEFAULT_REGISTERS;
-    return Math.min(cap, Math.max(1, maxRegisters) + 2);
+export const DENSE_DEST_BITS = DEST_BITS + 2, MAX_REGISTERS = 1 << DENSE_DEST_BITS;
+export function registerCapacity(max: number, editing = false) {
+    if (max > EXTENDED_REGISTERS) return MAX_REGISTERS;
+    return editing || max > DEFAULT_REGISTERS ? EXTENDED_REGISTERS : DEFAULT_REGISTERS;
 }
-export function packInstruction(record: Float32Array, lane: number, code: number[], extended = false) {
+export const typeShift = (capacity: number) => capacity === MAX_REGISTERS ? DEST_SHIFT + DENSE_DEST_BITS
+    : TYPE_SHIFT + Number(capacity === EXTENDED_REGISTERS);
+export const SWIZZLE = 3, RAMP_LINEAR = 2, RAMP_EASE = 3, RAMP_SHARED = 4, SCALE_CHAIN = 11, SLOPE = 12, MUL_ADD = 13;
+// Dense headers fit exactly in f32: op, sub, dst, width (1..4), extra rows, type tag.
+export const DENSE_WIDTH_SHIFT = DEST_SHIFT + DENSE_DEST_BITS;
+export const DENSE_EXTRA_SHIFT = DENSE_WIDTH_SHIFT + 3, DENSE_TYPE_SHIFT = DENSE_EXTRA_SHIFT + 2;
+export const DENSE_NEEDS_UV = 1, DENSE_NEEDS_NORMAL = 2, DENSE_NEEDS_FRAME = 4;
+
+// Allow two extra slots for CSE without inflating every private register array.
+export function graphRegisterBudget(maxRegisters: number) {
+    return Math.min(registerCapacity(maxRegisters), Math.max(1, maxRegisters) + 2);
+}
+export function packInstruction(record: Float32Array, lane: number, code: number[], capacity = DEFAULT_REGISTERS) {
     const at = lane * 4;
-    record[at] = code[0] | (code[1] << OP_BITS) | (code[2] << DEST_SHIFT) | (code[3] << typeShift(extended));
+    record[at] = code[0] | (code[1] << OP_BITS) | (code[2] << DEST_SHIFT) | (code[3] << typeShift(capacity));
     for (let j = 0; j < PREFIX; j++) record[at + 1 + j] = code[4 + j];
     record.set(code.slice(4 + PREFIX, 4 + PREFIX + 8), (LANES + lane * 2) * 4);
 }

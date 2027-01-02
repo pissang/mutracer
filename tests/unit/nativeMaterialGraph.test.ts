@@ -126,9 +126,9 @@ describe('native material graph preparation',()=>{
         expect(state.installShader(state.requested.shape!.shaderKey)).toBe(true);
         const base=new Float32Array(MATERIAL_FLOAT_COUNT);
         expect(packNativeGraphs(base.slice(),[native],[],false,plan)).toEqual(state.pack(base.slice(),[]));
-        expect(nativeGraphPlan([raw(normalizeGraph(largeSurfaceGraph(34)),false)]).specialized).toHaveLength(1);
+        expect(nativeGraphPlan([raw(normalizeGraph(largeSurfaceGraph(64)),false)]).specialized).toHaveLength(1);
     });
-    it.each([3,19])('shares a cheap neighbour with a queued surface of width %i',width=>{
+    it.each([3,19,33,63])('shares a cheap neighbour with a queued surface of width %i',width=>{
         const graphs=[author(),largeSurfaceGraph(width)];
         const native=graphs.map(g=>raw(normalizeGraph(g),false)),plan=nativeGraphPlan(native);
         expect(targetHooks(plan).deferred).toBeDefined();

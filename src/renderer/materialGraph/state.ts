@@ -1,3 +1,4 @@
+import {EXTENDED_REGISTERS} from './bytecode.js';
 import {GraphVariants} from './variants.js';
 import {graphEmissionProposal} from '../materialEmission.js';
 import {createMaterialBufferData} from '../materialParams.js';
@@ -137,7 +138,12 @@ export class MaterialGraphState extends GraphStateBase {
     }
     private universal?: GraphShape;
     protected get editingBudget() { return EDITING_COMPILE_BUDGET_MS; }
-    private canInterpret() { return this.requested.structures.length === (this.requested.programs?.size ?? 0); }
+    private canInterpret() {
+        const {structures, programs} = this.requested;
+        if (structures.length !== (programs?.size ?? 0)) return false;
+        if (programs) for (const p of programs.values()) if (p.registers > EXTENDED_REGISTERS) return false;
+        return true;
+    }
     private universalShape() {
         if (!this.universal) {
             const shape = this.variants.shape([], {terminals: Object.keys(terminalTypes), families: ALL_FAMILIES, emission: ALL_FAMILIES, opacity: ALL_FAMILIES});
@@ -284,6 +290,6 @@ export class MaterialGraphState extends GraphStateBase {
             for (const value of foldGraphNodes(flattenGraph(graph))) if (value.length) chunks.push(value);
         }
         return packGraphBuffer(buffer, chunks, this.active.programs ?? new Map(), interpreted, padding,
-            {extendedRegisters: this.editingInstalled, geometryRegisters: this.editingInstalled && graphCompilerBackend() === 'd3d12'});
+            {editing: this.editingInstalled, geometryRegisters: this.editingInstalled && graphCompilerBackend() === 'd3d12'});
     }
 }
