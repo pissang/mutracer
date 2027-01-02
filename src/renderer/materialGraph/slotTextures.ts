@@ -6,8 +6,8 @@ import {createCanvas} from '../../util/canvas.js';
 import {normalizeGraph, type NormalizedGraph} from './normalize.js';
 import {planDirectMaterial, type DirectMap} from './lower.js';
 
+import {textureFloatStorage} from '../textureData.js';
 import {slotSources} from './slotSources.js';
-export {slotTextureSource, slotTextureSources} from './slotSources.js';
 
 /** A batch reads each opaque source once in the atlas's canvas color space. */
 class ChannelCopy {
@@ -129,8 +129,8 @@ export function materialSlotPlan(material: OpenPBRMaterial, compiledSurface = fa
         const input = node.inputs.file;
         const source = input?.slot === undefined ? undefined : normalized.parameters[input.slot];
         if (!(source instanceof Texture) || source.udim || isProceduralSkyImage(source.image) || source.image.width <= 0 || source.image.height <= 0) continue;
-        const data = isTextureDataSource(source.image) ? source.image.data : undefined;
-        images.set(node.id, {bounded: !data || data instanceof Uint8Array || data instanceof Uint8ClampedArray, srgb: source.colorSpace ? source.colorSpace === 'srgb' : !data || data instanceof Uint8Array || data instanceof Uint8ClampedArray});
+        const bounded = !textureFloatStorage(source);
+        images.set(node.id, {bounded, srgb: source.colorSpace ? source.colorSpace === 'srgb' : bounded});
         sources.set(node.id, source);
     }
     const plan = planDirectMaterial(normalized, images, material);

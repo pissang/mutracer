@@ -1601,10 +1601,8 @@ class WGPURayTracePass {
     const atlas = this._materialData instanceof MaterialTable ? this._materialData.textureAtlasStats : undefined;
     const materialGraphs = this.graphs.diagnosticsState;
     if (this._lightTracing || this._photonMapping) {
-      const plan = this.graphs.requested;
-      plan.graphs.forEach((graph, i) => {
-        const material = plan.materials?.[i];
-        if (!graph || !material || material.unlit || material.shadowCatcher) return;
+      this.graphs.requested.byMaterial?.forEach((graph, material) => {
+        if (material.unlit || material.shadowCatcher) return;
         const ports = ['emissionColor', 'emissionLuminance', ...(material.emissionLuminance > 0 ? ['coatColor', 'coatWeight'] : [])];
         for (const port of ports) if (port in graph.terminal) {
           if (materialGraphs.status !== 'compiling') materialGraphs.status = 'failed';

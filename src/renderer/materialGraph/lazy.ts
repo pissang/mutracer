@@ -1,8 +1,7 @@
-import type {MaterialGraphState as CompilerState, MaterialGraphCompilationState} from './state.js';
-import {emptyGraphPlan, GraphSources, type GraphPlan} from './plan.js';
+import type {MaterialGraphState as CompilerState} from './state.js';
+import {GraphStateBase, type GraphPlan} from './plan.js';
 import type * as Runtime from './runtime.js';
 import type OpenPBRMaterial from '../../scene/OpenPBRMaterial.js';
-import {GraphCompileCalibration, graphCompilerBackend} from '../shaderCompilePolicy.js';
 
 export type GraphState = Pick<CompilerState, keyof CompilerState> & {readonly preparing?: Promise<void>};
 let runtime: typeof Runtime | undefined;
@@ -21,38 +20,44 @@ export const materialSlotPlan: typeof Runtime.materialSlotPlan = (...args) => ru
 /** Graph-free behavior while the optional module loads. Existing pipeline code
  * keeps rendering material constants/maps, and its normal graph poll observes
  * compiling/failed until the real state installs the requested graph. */
-class GraphFreeState implements GraphState {
-    capabilities = 'atlas';
-    emissionSampling = true;
-    interpreterAvailable = false;
-    calibration = new GraphCompileCalibration(graphCompilerBackend());
-    active = emptyGraphPlan(); requested = emptyGraphPlan();
-    revision = 0; installedRevision = 0; generation = 0;
-    compilation?: CompilerState['compilation'];
-    status: MaterialGraphCompilationState['status'] = 'idle';
-    diagnostics: CompilerState['diagnostics'] = [];
-    materials: OpenPBRMaterial[] = [];
-    request(materials: OpenPBRMaterial[]) {this.materials = materials;}
-    editingPlan() {return undefined;}
-    observeCompile(_plan: GraphPlan, totalBytes: number, ms: number, overlapMs: number) {
-        return this.calibration.observe({totalBytes, interpreterBytes: 0, ms, overlapMs});
+class GraphFreeState extends GraphStateBase implements GraphState {
+    private loading?: Promise<void>;
+    constructor(private ready: (next: CompilerState) => void) { super(); }
+    get preparing() { return this.status === 'compiling' ? this.loading : undefined; }
+
+    private load() {
+        this.loading ??= loadMaterialGraphRuntime().then(module => {
+            const next = module.createGraphCompiler();
+            next.capabilities = this.capabilities;
+            next.emissionSampling = this.emissionSampling;
+            next.interpreterAvailable = this.interpreterAvailable;
+            next.calibration = this.calibration;
+            // The compiler prepares the latest request without counting it as another edit.
+            next.revision = this.revision - Number(this.hasGraphs);
+            next.request(this.materials);
+            this.ready(next);
+        }).catch(error => this.fail(this.revision, error));
     }
+    request(materials: OpenPBRMaterial[]) {
+        if (this.updateSources(materials)) {
+            this.revision++;
+            if (this.compileFailed) {
+                this.loading = undefined;
+                this.compileFailed = false;
+                this.diagnostics = [];
+            }
+        }
+        if (this.compileFailed) return;
+        this.status = this.hasGraphs ? 'compiling' : 'idle';
+        if (this.hasGraphs) this.load();
+        else this.installedRevision = this.revision;
+    }
+    editingPlan() { this.load(); return undefined; }
     candidate() {return this.active;}
     install() {return false;}
     installShader() {return false;}
-    get editingInstalled() {return false;}
-    fail(revision: number, error: unknown) {
-        if (revision !== this.revision) return;
-        this.status = 'failed';
-        this.diagnostics = [{code: 'shader-compilation', message: error instanceof Error ? error.message : String(error)}];
-    }
-    get diagnosticsState(): MaterialGraphCompilationState {
-        return {revision: this.revision, installedRevision: this.installedRevision, status: this.status,
-            diagnostics: this.diagnostics.map(d => ({...d})), topologyCount: 0};
-    }
     renderMaterials(materials: OpenPBRMaterial[]) {return materials;}
-    slotCapabilities() {return [];}
-    capabilityMaterials(retained: readonly OpenPBRMaterial[] = []) {return [...this.materials, ...retained];}
+    slotCapabilities(): OpenPBRMaterial[] {return [];}
     textures() {return [];}
     emissionProposal() {return undefined;}
     evaluatedTerminals() {return undefined;}
@@ -63,36 +68,12 @@ class GraphFreeState implements GraphState {
  * The proxy forwards only to one live state; it never plans shader/frame work. */
 export function createMaterialGraphState(onReady?: () => void): GraphState {
     if (runtime) return runtime.createGraphCompiler();
-    const fallback = new GraphFreeState();
-    let current: GraphState = fallback;
-    let loading: Promise<void> | undefined;
-    let failedRevision: number | undefined;
-    const sources = new GraphSources();
-    const load = () => loading ??= loadMaterialGraphRuntime().then(module => {
-        const next = module.createGraphCompiler();
-        next.capabilities = current.capabilities; next.emissionSampling = current.emissionSampling;
-        next.interpreterAvailable = current.interpreterAvailable; next.calibration = current.calibration;
-        // Loading is preparation of the same authored request, not a new edit.
-        next.revision = fallback.revision - Number(sources.hasGraphs);
-        next.request(fallback.materials);
+    let current: GraphState = new GraphFreeState(next => {
         current = next;
         onReady?.();
-    }).catch(error => {failedRevision = current.revision; current.fail(current.revision, error);});
-    return new Proxy(fallback, {
+    });
+    return new Proxy(current, {
         get(_target, property) {
-            if (property === 'preparing') return current === fallback && fallback.status === 'compiling' ? loading : undefined;
-            if (property === 'request') return (materials: OpenPBRMaterial[]) => {
-                if (current !== fallback) {current.request(materials); return;}
-                if (sources.update(materials)) fallback.revision++;
-                const hasGraphs = sources.hasGraphs;
-                fallback.request(materials);
-                if (failedRevision !== undefined && failedRevision !== fallback.revision) {failedRevision = undefined; loading = undefined; fallback.diagnostics = [];}
-                fallback.status = failedRevision === fallback.revision ? 'failed' : hasGraphs ? 'compiling' : 'idle';
-                if (!hasGraphs) fallback.installedRevision = fallback.revision;
-                if (hasGraphs) void load();
-            };
-            // Editing prefetch explicitly requests the runtime even without a graph.
-            if (property === 'editingPlan' && current === fallback) void load();
             const value = Reflect.get(current, property, current);
             return typeof value === 'function' ? value.bind(current) : value;
         },

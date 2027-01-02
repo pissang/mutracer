@@ -2,7 +2,8 @@ import {describe,it,expect} from 'vitest';
 import MaterialGraph from '../../src/scene/MaterialGraph.js';
 import OpenPBRMaterial from '../../src/scene/OpenPBRMaterial.js';
 import Texture from '../../src/scene/Texture.js';
-import {SlotTextures,materialSlotPlan,slotTextureSource,slotTextureSources} from '../../src/renderer/materialGraph/slotTextures.js';
+import {slotTextureSources} from '../../src/renderer/materialGraph/slotSources.js';
+import {SlotTextures,materialSlotPlan} from '../../src/renderer/materialGraph/slotTextures.js';
 import {MaterialGraphState} from '../../src/renderer/materialGraph/state.js';
 import {loadMaterialGraphRuntime} from '../../src/renderer/materialGraph/lazy';
 import {MaterialChangeTracker} from '../../src/renderer/materialChanges.js';
@@ -170,7 +171,7 @@ describe('library graph slot lowering',()=>{
         const lower=new SlotTextures().lower(material)!.roughnessMap!;
         expect(lower.image).toBe(texture.image);
         const source=slotTextureSources([texture,lower]);
-        expect(planTextureAtlas([texture,lower],[1,1],{textureSource:t=>source(t as Texture)}).stats.sourcePixels).toBe(1);
+        expect(planTextureAtlas([texture,lower],[1,1],{textureSource:source}).stats.sourcePixels).toBe(1);
         expect(planIndependentTextures([texture,lower],4,16).estimatedBytes).toBe(4);
         expect(planTextureAtlas([texture,lower],[1,1]).stats.sourcePixels).toBe(2);
     });
@@ -178,7 +179,7 @@ describe('library graph slot lowering',()=>{
         const {material,graph}=fixture(),lowering=new SlotTextures(),a=lowering.lower(material)!.roughnessMap!;
         graph.setNode({id:'uv',category:'texcoord',type:'vector2',inputs:{index:{type:'integer',value:1}}});graph.setInput('image','texcoord',{type:'vector2',connection:{node:'uv'}});
         const b=lowering.lower(material)!.roughnessMap!;expect(b).not.toBe(a);expect(b.image).toBe(a.image);
-        const ordinary=planTextureAtlas([a,b],[1,1]);const alias=planTextureAtlas([a,b],[1,1],{textureSource:t=>slotTextureSource(t as Texture)});
+        const ordinary=planTextureAtlas([a,b],[1,1]);const alias=planTextureAtlas([a,b],[1,1],{textureSource:slotTextureSources([a,b])});
         expect(ordinary.stats.sourcePixels).toBe(2);expect(alias.stats.sourcePixels).toBe(1);expect(alias.mapInfo.slice(0,4)).toEqual(alias.mapInfo.slice(4));expect(alias.mapUvChannel).toEqual([0,1]);
         expect(alias.pages.flatMap(p=>p.placements)).toHaveLength(1);
     });

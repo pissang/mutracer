@@ -20,9 +20,13 @@ export function materialGraphConstants(constants:Record<string,boolean|number>,p
     // The universal shader covers edits independently of the current program set.
     const structures=plan.shape?.universal ? [] : plan.structures;
     const terminal=(...names:string[])=>structures.some(g=>names.some(name=>name in g.terminal));
+    const someMaterial = (matches: (material: OpenPBRMaterial, graph: NormalizedGraph) => boolean) => {
+        for (const [material, graph] of plan.byMaterial ?? []) if (matches(material, graph)) return true;
+        return false;
+    };
     const frames=terminal('normal','coatNormal','specularAnisotropy','coatAnisotropy') ||
         structures.some(g=>g.nodes.some(n=>['tangent','bitangent'].includes(n.category)||Object.values(n.inputs).some(i=>i.geometry==='tangent'||i.geometry==='bitangent'))) ||
-        (plan.materials??[]).some((m,i)=>plan.graphs[i]&&(m.specularAnisotropy>0||m.coatAnisotropy>0));
+        someMaterial(m => m.specularAnisotropy > 0 || m.coatAnisotropy > 0);
     if(frames){
         result.USE_ANISOTROPY_DIRECTIONS=true;
         result.USE_TANGENT=Boolean(constants.HAS_VERTEX_TANGENT ?? (geometry?.tangent!=null));
@@ -36,8 +40,7 @@ export function materialGraphConstants(constants:Record<string,boolean|number>,p
     if(plan.shape?.interpreter || structures.some(g=>g.nodes.some(n=>n.category==='texcoord')))result.USE_UV1=true;
     // Installing a coat graph on a luminous material updates the light
     // proposal. Compile for that distribution before the first submission.
-    const coatEmitter = terminal('coatWeight','coatColor') &&
-        plan.materials?.some((m, i) => plan.graphs[i] && graphAffectsEmission(m, plan.graphs[i]!));
+    const coatEmitter = terminal('coatWeight', 'coatColor') && someMaterial(graphAffectsEmission);
     if(terminal('emissionColor','emissionLuminance') || coatEmitter)result.LIGHT_CAPABILITIES=Number(result.LIGHT_CAPABILITIES ?? 0)|LIGHT_SHADER_CAPABILITIES.emissive;
     if(terminal('opacity','shadowOpacity')){result.HAS_ALPHA=true;result.HAS_ALPHA_MASK=true;result.HAS_ALPHA_BLEND=true;}
     if(terminal('coatWeight'))result.HAS_COAT=true;
