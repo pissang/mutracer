@@ -1,4 +1,4 @@
-import {webcrypto} from 'node:crypto';
+import {createHash} from 'node:crypto';
 import {applyLens, createMaterialXBinding} from '../../src/util/shot.ts';
 import * as THREE from 'three';
 import * as mutracer from '../../src/main.ts';
@@ -9,8 +9,6 @@ import {DescriptorReplica,fullPacketParts} from '../../native/src/descriptor-tra
 import {createSketchLibraries} from '../../viewer/src/engine/sketchLibraries.ts';
 import {loaders} from './load.mjs';
 import {strictConversion} from './strict.mjs';
-
-const digestAsync = async data => Buffer.from(await webcrypto.subtle.digest('SHA-256', data)).toString('hex');
 
 function rng(seed) {
   let state = seed >>> 0;
@@ -37,11 +35,11 @@ function approximateLegacy(material) {
 const libraries = createSketchLibraries(bytes =>
   import('data:text/javascript;base64,' + Buffer.from(bytes).toString('base64')));
 
-export async function prepare(module, url, worker, settings, defaults) {
+export async function prepare(module, url, worker, settings, defaults, {observeHash, observeCompare, trackAssets = true} = {}) {
   if (typeof module.setup !== 'function' || typeof module.frame !== 'function') {
     throw new Error('Export setup(context) and frame(context) from the shot module.');
   }
-  const dependencies = new Map();
+  const dependencies = trackAssets ? new Map() : undefined;
   const shared = await libraries(module.requires, dependencies);
   const setup = await module.setup({...shared, THREE, size:[...settings.size], load:loaders(worker,url,dependencies), mutracer, rng:rng(settings.seedValue)});
   const {scene,camera} = setup ?? {};
@@ -69,8 +67,11 @@ export async function prepare(module, url, worker, settings, defaults) {
       if (original.name) materialNames.set(converted, original.name);
     },
   }) : undefined;
-  const encoder = new NativeSceneEncoder(async () => {throw new Error('Use a loaded HDR texture for the environment.');}, undefined, 'ordered');
-  const replica = new DescriptorReplica();
+  const replica = new DescriptorReplica(data => {
+    observeHash?.(data.byteLength);
+    return createHash('sha256').update(data).digest();
+  },observeCompare);
+  const encoder = new NativeSceneEncoder(async () => {throw new Error('Use a loaded HDR texture for the environment.');}, undefined, 'ordered',replica);
   let revision;
   async function encodeFrame(scene, lens, forceFull) {
     if (forceFull) {
@@ -81,14 +82,16 @@ export async function prepare(module, url, worker, settings, defaults) {
     const prepared = await encoder.prepare(scene,lens,settings.size);
     const descriptor = replica.apply(prepared.parts);
     const data = Buffer.from(descriptor.buffer,descriptor.byteOffset,descriptor.byteLength);
-    // Preserve the full-descriptor identity for replay and resuming. WebCrypto
-    // snapshots its input synchronously, so the next pose can reuse the replica.
-    const source = digestAsync(data);
-    source.catch(() => {});
     const previous = revision;
-    revision = {};
+    const current = revision = {};
     prepared.accept();
-    return {...prepared,descriptor:data,source,previous,revision,fullParts:()=>fullPacketParts(descriptor.length,[descriptor])};
+    let source;
+    return {...prepared,descriptor:data,previous,revision,fullParts:()=>fullPacketParts(descriptor.length,[descriptor]),
+      get source() {
+        if (source === undefined && current !== revision) throw Error('Scene fingerprint requested after the next pose.');
+        return source ??= replica.fingerprint();
+      },
+    };
   }
   return {
     geometryCuts: module.experimentalGeometryCuts ?? [],
@@ -105,7 +108,7 @@ export async function prepare(module, url, worker, settings, defaults) {
       return Object.fromEntries(meshes.filter(mesh => mesh.name)
         .map(mesh => [mesh.name, mesh.materials.map(material => materials.indexOf(material) + 1)]));
     },
-    get assets() { return [...dependencies.entries()].sort(([a],[b]) => a.localeCompare(b)); },
+    get assets() { return [...dependencies ?? []].sort(([a],[b]) => a.localeCompare(b)); },
     async frame(t, index, forceFull = false) {
       await module.frame({t,frame:index,scene,camera,state:{...defaults}});
       if (threeCamera) {

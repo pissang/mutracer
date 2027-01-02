@@ -35,15 +35,15 @@ export async function runtimeIdentity() {
 
 export const framePath = (directory, index) => resolve(directory,`frame_${String(index).padStart(6,'0')}.png`);
 
-export async function readFrame(path, source, strictIndex) {
+export async function readFrame(path, identify, strictIndex) {
   try {
     const record = JSON.parse(await readFile(path+'.json','utf8'));
     if (typeof record?.source !== 'string' || typeof record.png !== 'string') return;
-    if (record.source !== await source) {
+    const bytes = await readFile(path);
+    if (record.source !== identify()) {
       if (strictIndex !== undefined) throw Error(`Frame ${strictIndex} changed. Use a new frame directory.`);
       return;
     }
-    const bytes = await readFile(path);
     if (digest(bytes) === record.png) return bytes;
   } catch (error) {
     if (error.code !== 'ENOENT' && !(error instanceof SyntaxError)) throw error;
@@ -52,7 +52,7 @@ export async function readFrame(path, source, strictIndex) {
 
 export async function writeFrame(path, source, bytes) {
   await atomic(path,bytes);
-  await atomic(path+'.json',JSON.stringify({source:await source,png:digest(bytes)}));
+  await atomic(path+'.json',JSON.stringify({source,png:digest(bytes)}));
 }
 
 // Temporal output depends on the complete ordered input, including frames
@@ -66,13 +66,18 @@ export function sequenceCache(directory, key, begin, end, first, last, stride) {
       let expected;
       try { expected = (await readFile(receipt,'utf8')).trim(); }
       catch (error) { if (error.code === 'ENOENT') return; throw error; }
+      if (!/^[a-f0-9]{64} [a-f0-9]{64}$/.test(expected)) return;
+      const [images,sequence] = expected.split(' ');
       try {
         for (let i=first; i<=last; i+=stride) {
           try { outputs.push(digest(await readFile(framePath(directory,i)))); }
           catch (error) { if (error.code === 'ENOENT') return; throw error; }
         }
-        for (let i=begin; i<=end; i+=stride) inputs.push(await (await frame(i)).source);
-        return checksum() === expected;
+        // Reject damaged output before replaying any scene. The combined
+        // checksum still binds the ordered images to the ordered inputs.
+        if (hashJson(outputs) !== images) return;
+        for (let i=begin; i<=end; i+=stride) inputs.push((await frame(i)).source);
+        return checksum() === sequence;
       } finally {
         inputs.length = outputs.length = 0;
       }
@@ -83,7 +88,7 @@ export function sequenceCache(directory, key, begin, end, first, last, stride) {
     async complete() {
       // A GPU retry may have replayed an overlapping context.
       if (inputs.length !== Math.floor((end-begin)/stride)+1 || outputs.length !== Math.floor((last-first)/stride)+1) return;
-      await atomic(receipt,checksum());
+      await atomic(receipt,hashJson(outputs)+' '+checksum());
     },
   };
 }

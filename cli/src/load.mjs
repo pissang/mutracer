@@ -25,7 +25,7 @@ async function read(source, base, dependencies) {
   if (url.protocol !== 'file:') throw new Error(`Only local assets are supported: ${url.href}`);
   const file = fileURLToPath(url);
   const bytes = await readFile(file);
-  dependencies.set(file, createHash('sha256').update(bytes).digest('hex'));
+  dependencies?.set(file, createHash('sha256').update(bytes).digest('hex'));
   return bytes;
 }
 

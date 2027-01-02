@@ -67,7 +67,45 @@ export function joinDescriptorParts(parts: readonly Uint8Array[]): Uint8Array {
  */
 export class DescriptorReplica {
     private current?: Uint32Array;
-    reset() {this.current = undefined;}
+    private tree?: DescriptorFingerprint;
+
+    private readonly sha256?: Sha256;
+    private readonly observeCompare?: (bytes: number) => void;
+    constructor(sha256?: Sha256, observeCompare?: (bytes: number) => void) {
+        this.sha256 = sha256;
+        this.observeCompare = observeCompare;
+    }
+
+    // Authored arrays can change in place. Only the committed replica has the
+    // old bits. Coalesce dense edits so strided vertex changes cannot generate
+    // a packet header and two typed-array views for every vertex.
+    changedPayload(at: number, data: Uint32Array): WordSpan[] {
+        const prior = this.current;
+        if (!prior || at + data.length > prior.length) throw Error('Missing descriptor payload base');
+        this.observeCompare?.(data.byteLength);
+        const spans: WordSpan[] = [];
+        let start = -1, end = 0;
+        for (let i = 0; i < data.length; i++) {
+            if (prior[at + i] === data[i]) continue;
+            if (start >= 0 && i - end >= payloadGapWords) {
+                spans.push({at: at + start, data: data.subarray(start, end)});
+                start = -1;
+            }
+            if (start < 0) start = i;
+            end = i + 1;
+        }
+        if (start >= 0) spans.push({at: at + start, data: data.subarray(start, end)});
+        return spans;
+    }
+
+    reset() {this.current = undefined; this.tree = undefined;}
+
+    /** Hash on first use, then revisit only blocks touched by applied spans. */
+    fingerprint(): string {
+        if (!this.current || !this.sha256) throw Error('Missing descriptor or SHA-256 implementation');
+        this.tree ??= new DescriptorFingerprint(this.sha256);
+        return this.tree.read(bytes(this.current));
+    }
 
     apply(parts: readonly Uint8Array[]): Uint32Array {
         const [version,full,length,count] = words(parts[0]);
@@ -78,6 +116,7 @@ export class DescriptorReplica {
         for (let i=0; i<count; i++) {
             const [offset,size] = words(parts[index++]);
             if (!size || offset < previousEnd || offset + size > length || full && (offset !== 0 || size !== length)) throw Error('Invalid descriptor span');
+            if (!full) this.tree?.invalidate(offset * Uint32Array.BYTES_PER_ELEMENT, size * Uint32Array.BYTES_PER_ELEMENT);
             let at = offset;
             while (at < offset + size) {
                 const data = words(parts[index++]);
@@ -88,7 +127,61 @@ export class DescriptorReplica {
             previousEnd = at;
         }
         if (index !== parts.length || full && previousEnd !== length) throw Error('Incomplete descriptor packet');
+        if (full) this.tree = undefined;
         this.current = next;
         return next;
+    }
+}
+
+// Fixed boundaries give identical roots for full packets, deltas and skipped
+// poses. Include the length so the tree shape is part of the identity.
+const payloadGapWords = 16;
+const blockBytes = 64 * 1024;
+const digestBytes = 32;
+const fanout = 64;
+
+type Sha256 = (bytes: Uint8Array) => Uint8Array;
+
+class DescriptorFingerprint {
+    private readonly levels: Uint8Array[] = [];
+    private readonly dirty = new Set<number>();
+
+    private readonly sha256: Sha256;
+    constructor(sha256: Sha256) {this.sha256 = sha256;}
+
+    invalidate(offset: number, length: number) {
+        const end = offset + length;
+        for (let i = Math.floor(offset / blockBytes); i * blockBytes < end; i++) this.dirty.add(i);
+    }
+
+    // Complete all reads before the next publication mutates the descriptor.
+    read(descriptor: Uint8Array): string {
+        let input = descriptor, width = blockBytes, changed = this.dirty;
+        for (let depth = 0; ; depth++) {
+            const count = Math.ceil(input.length / width);
+            const previous = this.levels[depth];
+            const output = previous ?? new Uint8Array(count * digestBytes);
+            const parents = new Set<number>();
+            const write = (i: number) => {
+                const digest = this.sha256(input.subarray(i * width, (i + 1) * width));
+                if (digest.length !== digestBytes) throw Error('Invalid SHA-256 digest');
+                output.set(digest, i * digestBytes);
+                parents.add(Math.floor(i / fanout));
+            };
+            if (previous) {
+                for (const i of changed) write(i);
+            } else {
+                for (let i = 0; i < count; i++) write(i);
+                this.levels.push(output);
+            }
+            if (count === 1) {
+                this.dirty.clear();
+                const root = Array.from(output, value => value.toString(16).padStart(2, '0')).join('');
+                return `tree1-${descriptor.length}-${root}`;
+            }
+            input = output;
+            width = fanout * digestBytes;
+            changed = parents;
+        }
     }
 }
