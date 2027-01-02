@@ -1,6 +1,7 @@
 import {MAX_PATH_EVENTS_WGPU, PATH_EVENTS_PER_BOUNCE} from '../../src/renderer/pathLimits';
 import {MAX_DENOISING_GUIDE_DEPTH} from '../../src/renderer/denoisingGuidePolicy';
 import {expect, it, vi} from 'vitest';
+import {queryTiles} from '../../src/renderer/traceAovs';
 import {sameTraceInputs, traceQueryStage} from '../../src/renderer/traceCompilation';
 import {makeShaderDataDefinitions} from 'webgpu-utils';
 import {CONTINUATION_BINDING, argsBytes, graphMiB, graphMaxMiB, graphBlock, graphRecordBytes, graphSlotsForStride, graphBytes, graphCapacity, graphHeader, graphReceiptBytes, graphBins, graphStride, framedGraphStride, compactGraphStride, compactHitGraphStride,
@@ -11,6 +12,7 @@ import {editableResults} from '../../src/renderer/materialGraph/queuedResults';
 import {graphTerminals} from '../../src/renderer/materialGraph/ir';
 import {GPUReadbackPool} from '../../src/renderer/GPUReadbackPool.js';
 import {materialTileParts, materialReadbackBytes, MaterialReadbacks, MaterialStatus, completeMaterialQueue, pendingMaterialChecks} from '../../src/renderer/materialReceipt';
+import {materialDispatchState, MATERIAL_SHADER_CAPABILITIES} from '../../src/renderer/shaderCapabilities';
 import {dispatchTrace, graphQueueBytes} from '../../src/renderer/volumeContinuation';
 
 it('matches the hit buffer to both indirect dispatch layouts', () => {
@@ -157,6 +159,16 @@ it('uses the same compact range for each material evaluation and its resume', ()
     const wave = ['prepare', 'evaluate', 'trace', ...(guides ? ['guide'] : [])];
     expect(calls).toEqual(['reset', 'trace', 'direct', ...wave, ...wave]);
   }
+  // Reuse the same editing pipelines across opacity changes on glass.
+  for (const alpha of [false, true, false]) {
+    calls.length = 0;
+    const active = materialDispatchState({HAS_ALPHA: alpha, MATERIAL_CAPABILITIES: MATERIAL_SHADER_CAPABILITIES.transmission});
+    dispatchTrace(pass, trace, groups, 16, 16, WORKGROUP_SIZE, queue, undefined, {
+      stages: material.slice(2), bounces: 4, volume: false, waveBudget: 0,
+      paired: true, guide, guides: true, ...active
+    });
+    expect(calls.filter(c => c === 'prepare')).toHaveLength(materialWaveLimit(4, false, false, true, alpha));
+  }
 });
 
 it('rejects truncated, pending or unsupported material receipts before publication', () => {
@@ -234,6 +246,7 @@ it('waits for submission and rejects unverified samples when the header cannot b
     batch.submitted();
     const [receipt] = batch.receipts;
     expect(receipt.status).toBeUndefined();
+    expect(batch.pendingBatch).toBeUndefined();
     await receipt.ready;
     expect(copy.destroy).toHaveBeenCalledOnce();
     expect(receipt).toMatchObject({completed: 0, status: MaterialStatus.Invalid});
@@ -243,16 +256,28 @@ it('waits for submission and rejects unverified samples when the header cannot b
   }
 });
 
-it('creates a single inline module only when an independent query needs it', () => {
-  const module = {} as GPUShaderModule;
-  const createShaderModule = vi.fn(() => module);
-  const generate = vi.fn(() => 'queries');
-  const stage = traceQueryStage({createShaderModule}, generate);
-  expect(generate).not.toHaveBeenCalled();
-  expect(stage.module).toBe(module);
-  expect(stage.module).toBe(module);
-  expect(generate).toHaveBeenCalledTimes(1);
-  expect(createShaderModule).toHaveBeenCalledTimes(1);
+it('covers each display pixel once within the queue allocated for the smaller trace', () => {
+  for (const groups of [1, 3, 7, 30]) {
+    const width = 37, height = 25, pixels = new Uint8Array(width * height);
+    for (const tile of queryTiles(width, height, groups * graphBlock)) {
+      expect(tile.x * tile.y).toBeLessThanOrEqual(groups);
+      for (let y = tile.offsetY; y < Math.min(height, tile.offsetY + tile.y * WORKGROUP_SIZE); y++)
+        for (let x = tile.offsetX; x < Math.min(width, tile.offsetX + tile.x * WORKGROUP_SIZE); x++)
+          pixels[x + y * width]++;
+    }
+    expect(pixels.every(value => value === 1)).toBe(true);
+  }
+  expect(queryTiles(37, 25)).toHaveLength(1);
+  expect(() => queryTiles(37, 25, graphBlock - 1)).toThrow(RangeError);
+});
+
+it('reuses the query stage across evaluators only for the same trace pipeline', () => {
+  const trace = {} as GPUComputePipeline;
+  const first = {module: {} as GPUShaderModule};
+  const next = {module: {} as GPUShaderModule};
+  expect(traceQueryStage(trace, first)).toBe(first);
+  expect(traceQueryStage(trace, next)).toBe(first);
+  expect(traceQueryStage({} as GPUComputePipeline, next)).toBe(next);
 });
 
 it('waits for every submitted tile even when the last map resolves first', async () => {
@@ -289,7 +314,10 @@ it('maps once per buffer, checks intermediate tiles and isolates targets sharing
     second.capture(encoder, {} as GPUBuffer, true);
     second.submitted();
     first.submitted();
-    await Promise.all([pendingMaterialChecks(first.receipts), pendingMaterialChecks(second.receipts)]);
+    const pending = first.pendingBatch;
+    expect(pending).toBeDefined();
+    await Promise.all([pending, second.pendingBatch]);
+    expect(first.pendingBatch).toBe(pending);
     expect(mapAsync).toHaveBeenCalledTimes(3);
     expect(getMappedRange).toHaveBeenCalledTimes(3);
     expect(getMappedRange).toHaveBeenCalledWith(0, materialReadbackBytes);
@@ -298,6 +326,9 @@ it('maps once per buffer, checks intermediate tiles and isolates targets sharing
     first.reset();
     expect(first.receipts).toHaveLength(0);
     expect(second.receipts).toHaveLength(1);
+    expect(first.pendingBatch).toBeUndefined();
+    expect(second.consume()).toBe(1);
+    expect(second.pendingBatch).toBeUndefined();
   } finally {
     vi.unstubAllGlobals();
   }

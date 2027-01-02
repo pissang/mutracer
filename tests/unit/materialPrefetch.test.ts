@@ -41,24 +41,25 @@ describe('idle material pipelines', () => {
     expect(start).toHaveBeenCalledOnce();
   });
 
-  it.each([false, true])('prepares the opposite displacement traversal after the editing queue (%s)', async enabled => {
-    const {job, start, finish} = preparation();
-    const scheduler = new MaterialPrefetch();
-    const first = {signature: 'editing', graphPlan: {shape: {fixed: new Map()}},
-      runtimeVertexLayout: true, hasDisplacement: enabled} as TraceRequest;
-    const displacement = vi.fn(() => ({signature: 'alternate'} as TraceRequest));
-    scheduler.prepare({...job, first, displacement, candidates: [], parallelism: 1});
-    scheduler.finish(true);
-    await vi.advanceTimersByTimeAsync(200);
-    expect(start).toHaveBeenCalledWith(first);
-    expect(displacement).not.toHaveBeenCalled();
-    finish.shift()!();
-    await vi.advanceTimersByTimeAsync(200);
-    expect(displacement).toHaveBeenCalledWith(!enabled);
-    expect(start.mock.calls.map(([r]) => r.signature)).toEqual(['editing', 'alternate']);
-    finish.shift()!();
-    scheduler.stop();
-  });
+  it.each([[true, true], [true, false], [false, true], [false, false]])(
+    'prepares the opposite displacement traversal (runtime layout %s, displaced %s)', async (runtimeVertexLayout, enabled) => {
+      const {job, start, finish} = preparation();
+      const scheduler = new MaterialPrefetch();
+      const first = {signature: 'editing', graphPlan: {shape: {fixed: new Map()}},
+        runtimeVertexLayout, hasDisplacement: enabled} as TraceRequest;
+      const displacement = vi.fn(() => ({signature: 'alternate'} as TraceRequest));
+      scheduler.prepare({...job, first, displacement, candidates: [], parallelism: 1});
+      scheduler.finish(true);
+      await vi.advanceTimersByTimeAsync(200);
+      expect(start).toHaveBeenCalledWith(first);
+      expect(displacement).not.toHaveBeenCalled();
+      finish.shift()!();
+      await vi.advanceTimersByTimeAsync(200);
+      expect(displacement).toHaveBeenCalledWith(!enabled);
+      expect(start.mock.calls.map(([r]) => r.signature)).toEqual(['editing', 'alternate']);
+      finish.shift()!();
+      scheduler.stop();
+    });
 
   it('discards a pending GPU fence when an on-demand scene changes without another frame', async () => {
     const {engine, scene, targets, pipeline} = renderFixture();
@@ -279,7 +280,7 @@ describe('idle material pipelines', () => {
   it('predicts both installed tangent layouts without changing the active features or packing any vertices', () => {
     const plane = createPlaneGeometry();
     const {constants, stride} = compactVertexLayout([plane]);
-    const scene = {...constants, MATERIALINDEX_OFF: plane.vertexCount * stride, MATERIAL_CAPABILITIES: 0};
+    const scene = {...constants, MATERIAL_CAPABILITIES: 0};
     const edits = [...materialEdits(scene)];
     for (const flag of ['HAS_COAT', 'HAS_FUZZ', 'SPECTRAL', 'HAS_ALPHA_BLEND', 'HAS_THIN_FILM', 'HAS_SUBSURFACE']) {
       expect(edits.some(edit => edit[flag])).toBe(true);
@@ -297,8 +298,7 @@ describe('idle material pipelines', () => {
 
   it('yields only missing bevel, spectral, and non-runtime tangent complements for editor prefetch', () => {
     const plane = createPlaneGeometry();
-    const {constants, stride} = compactVertexLayout([plane]);
-    const base = {...constants, MATERIALINDEX_OFF: plane.vertexCount * stride};
+    const {constants: base} = compactVertexLayout([plane]);
     const runtime = [...editingPrefetchEdits(base, {runtimeVertexLayout: true})];
     expect(runtime).toHaveLength(2);
     expect(runtime[0]).toEqual(expect.objectContaining({HAS_BEVEL: true}));
@@ -326,11 +326,11 @@ describe('idle material pipelines', () => {
   });
 });
 
-it('prewarms the queue first and never schedules an uncached lean after structural edits', () => {
+it('selects fixed editing programs only with a compatible cached trace and prioritizes undo', () => {
   const variants = new Map<string, TraceVariant>();
   const request = (key: string, editing: boolean): TraceRequest => ({
     constants: {}, hasDisplacement: false, hasAlpha: false, hasSceneAlpha: false, defineCode: '', pipelineConstantsKeys: [],
-    structureKey: key, baseSignature: key, fallbackSignature: '', blasLayoutMask: 1,
+    structureKey: key, baseSignature: editing ? 'shared' : key, fallbackSignature: '', blasLayoutMask: 1,
     lightTree: false, captureReflections: false, viewportCapture: editing,
     capabilities: {SCENE_CAPABILITIES: 0, LIGHT_CAPABILITIES: 0, MATERIAL_CAPABILITIES: 0},
     graphPlan: {key, graphs: [], structures: [], shape: {
@@ -339,25 +339,30 @@ it('prewarms the queue first and never schedules an uncached lean after structur
     signature: key + (editing ? '/editing' : '/lean'), inlineGraph: !editing
   });
   const lean = request('original', false), editing = request('original', true);
-  const select = (key: string) => selectEditingTrace(request(key, false), request(key, true),
-    undefined, variants, 'original', false, false);
-  const ready = (r: TraceRequest) => variants.set(r.signature, {status: 'ready'} as TraceVariant);
-  expect(select('original').chosen.inlineGraph).toBe(true);
-  ready(lean);
-  const prefetch = editingPrefetchPlan('editing', lean.graphPlan, editing.graphPlan, {},
-    {chosenIsLean: true, editingRequest: editing});
-  expect(prefetch.first).toBe(editing);
-  ready(editing);
-  for (let i = 0; i < 12; i++) {
-    const key = String(i);
-    const next = select(key);
-    expect(next.chosen.inlineGraph).toBe(false);
-    const plan = next.chosen.graphPlan;
-    const followUp = editingPrefetchPlan('editing', plan, plan, {}, {chosenIsLean: false, editingRequest: next.chosen});
-    expect(followUp.first).toBeUndefined();
-    expect([...followUp.candidates]).toEqual([]);
-    ready(next.chosen);
-    expect(select(key)).toEqual({chosen: next.chosen});
-  }
+  const select = (key: string) => selectEditingTrace(request(key, false), request(key, true), variants);
   expect(select('original')).toEqual({chosen: lean});
+  const universal = {...editing, signature: 'universal', graphPlan: {...editing.graphPlan,
+    shape: {...editing.graphPlan.shape!, fixed: undefined, universal: true}}};
+  for (const status of ['pending', 'ready'] as const) {
+    variants.set(universal.signature, {status} as TraceVariant);
+    expect(selectEditingTrace(lean, universal, variants)).toEqual({chosen: universal});
+  }
+  variants.clear();
+  variants.set(lean.signature, {status: 'ready'} as TraceVariant);
+  const prefetch = editingPrefetchPlan('editing', lean.graphPlan, {},
+    {runtimeVertexLayout: true, chosenIsLean: true, editingRequest: editing});
+  expect(prefetch.first).toBe(editing);
+  // A cold scene must not select the editing kernel just because another graph ran.
+  expect(select('new').chosen.inlineGraph).toBe(true);
+  variants.set(editing.signature, {status: 'ready', editingFamily: editing.baseSignature, material: {}} as TraceVariant);
+  const next = request('new', true);
+  expect(select('new')).toEqual({chosen: next});
+  expect(selectEditingTrace(request('new', false), {...next, baseSignature: 'other layout'}, variants).chosen.inlineGraph).toBe(true);
+  const followUp = editingPrefetchPlan('editing', next.graphPlan, {},
+    {runtimeVertexLayout: true, chosenIsLean: false, editingRequest: next});
+  expect(followUp.first).toBeUndefined();
+  expect([...followUp.candidates]).toEqual([]);
+  expect(select('original')).toEqual({chosen: lean});
+  variants.set(next.signature, {status: 'failed'} as TraceVariant);
+  expect(select('new').chosen.inlineGraph).toBe(true);
 });

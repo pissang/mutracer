@@ -103,6 +103,16 @@ export class MaterialReadbacks {
 
   get waveBudget() { return this.budget; }
 
+  private batch?: Promise<void>;
+
+  // Keep the identity through settlement so the loop can distinguish a
+  // delayed callback from the current batch, even on the same target.
+  get pendingBatch() {
+    if (!this.receipts.some(receipt => receipt.completed > 0)) return undefined;
+    return this.batch ??= this.receipts.length === 1 ? this.receipts[0].ready :
+      Promise.all(this.receipts.map(receipt => receipt.ready)).then(() => {});
+  }
+
   consume() {
     let peak = 0, completed = 0, status = MaterialStatus.Empty, waves = 0;
     for (const receipt of this.receipts) {
@@ -112,6 +122,7 @@ export class MaterialReadbacks {
       peak = Math.max(peak, receipt.peak ?? 0);
       status = Math.max(status, receipt.status);
     }
+    this.batch = undefined;
     this.receipts.length = 0;
     this.observePeak(peak, completed > 0 && status <= MaterialStatus.Repeated);
     // A full first wave says nothing about the repeat budget.
@@ -144,6 +155,7 @@ export class MaterialReadbacks {
   constructor(private pool: GPUReadbackPool) {}
 
   reset() {
+    this.batch = undefined;
     this.partialPeak = 0;
     // A failed encode may leave a partially populated buffer.
     if (this.active) this.pool.discard(this.active);
@@ -190,6 +202,7 @@ export class MaterialReadbacks {
       this.pool.release(copy);
     }).catch(() => { receipt.status = MaterialStatus.Invalid; this.pool.discard(copy); });
     const receipt: MaterialReceipt = {completed, ready};
+    this.batch = undefined;
     this.receipts.push(receipt);
   }
 }

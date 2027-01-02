@@ -1,4 +1,4 @@
-import {graphShaderKey, loadMaterialGraphRuntime} from './materialGraph/lazy.js';
+import {graphShaderKey, loadMaterialGraphRuntime, type GraphState} from './materialGraph/lazy.js';
 import {scheduleFrame} from '../util/frame.js';
 import {generatedTangentLayout} from './compactVertices.js';
 import {LIGHT_SHADER_CAPABILITIES, MATERIAL_SHADER_CAPABILITIES, type ShaderCapabilities} from './shaderCapabilities.js';
@@ -10,7 +10,7 @@ export type ShaderPrefetch = 'off' | 'idle' | 'editing';
 // Each candidate is a possible next scene, never a union of speculative
 // features. The ordinary request builder still chooses the exact shader,
 // queue layout and compatible retained capabilities for that scene.
-export function* materialEdits(scene: Constants, options: {followUp?: boolean; graphs?: readonly unknown[]} = {}): Generator<Constants> {
+export function* materialEdits(scene: Constants, options: {graphs?: readonly unknown[]} = {}): Generator<Constants> {
   const {transmission, thinWalled} = MATERIAL_SHADER_CAPABILITIES;
   const mask = Number(scene.MATERIAL_CAPABILITIES ?? 0);
   const glass = {MATERIAL_CAPABILITIES: mask | transmission};
@@ -22,27 +22,10 @@ export function* materialEdits(scene: Constants, options: {followUp?: boolean; g
   const tangent = !!(layout.HAS_VERTEX_TANGENT || scene.HAS_VERTEX_TANGENT);
   const frames = {...layout, USE_TANGENT: tangent};
   const film = {...coat, HAS_THIN_FILM: true};
-  const layeredGlass = {...glass, ...coat};
   const directions = {...frames, USE_ANISOTROPY_DIRECTIONS: true};
   // Graph anisotropy always selects the direction-aware frame, including
   // zero rotation. Mixed scenes still need the plain OpenPBR tangent path.
   const graphOnly = options.graphs?.length && options.graphs.every(Boolean);
-  // Don't expand another full tree of guesses after a hit. Consider
-  // related layers and optical properties before spending any slots.
-  if (options.followUp) {
-    const layered = scene.HAS_COAT || scene.HAS_FUZZ || scene.HAS_THIN_FILM;
-    if (layered) {
-      yield {...scene, ...film};
-      if (!graphOnly) yield {...scene, ...frames};
-      yield {...scene, ...directions};
-    }
-    if (layered || mask & transmission) yield {...scene, ...layeredGlass};
-    if (mask & transmission) {
-      yield {...scene, HAS_MEDIUM: true};
-      yield {...scene, SPECTRAL: true};
-    }
-    return;
-  }
   const changes: Constants[] = [
     mask & transmission ? solid : glass,
     scene.HAS_COAT || scene.HAS_FUZZ ? {HAS_COAT: false, HAS_FUZZ: false} : coat,
@@ -51,9 +34,8 @@ export function* materialEdits(scene: Constants, options: {followUp?: boolean; g
     {MATERIAL_CAPABILITIES: mask ^ thinWalled},
     scene.HAS_SUBSURFACE ? {HAS_SUBSURFACE: false, HAS_MEDIUM: false} : scatter,
     scene.HAS_ALPHA ? {HAS_ALPHA: false, HAS_ALPHA_BLEND: false, HAS_ALPHA_MASK: false} : alpha,
-    {...glass, HAS_MEDIUM: true},
     {...glass, SPECTRAL: true},
-    layeredGlass, film,
+    film,
     {HAS_BEVEL: !scene.HAS_BEVEL},
     {HAS_SHADOW_CATCHER: !scene.HAS_SHADOW_CATCHER},
     {LIGHT_CAPABILITIES: Number(scene.LIGHT_CAPABILITIES ?? 0) | LIGHT_SHADER_CAPABILITIES.emissive},
@@ -62,16 +44,6 @@ export function* materialEdits(scene: Constants, options: {followUp?: boolean; g
     {...layout, USE_TANGENT: false},
     {HAS_ALPHA: true, HAS_ALPHA_MASK: true, HAS_ALPHA_BLEND: false}
   ];
-  // A medium needs transmission or subsurface scattering. Adding either
-  // from a plain surface is already covered by the paired candidates.
-  if (mask & transmission || scene.HAS_SUBSURFACE) changes.push({HAS_MEDIUM: !scene.HAS_MEDIUM});
-  if (scene.HAS_MEDIUM) {
-    changes.push({...solid, HAS_MEDIUM: false}, {MATERIAL_CAPABILITIES: mask | thinWalled, HAS_MEDIUM: false});
-  }
-  if (scene.USE_NORMAL_MAPS || scene.USE_COAT_NORMAL_MAPS) {
-    const normals = {...coat, USE_COAT_NORMAL_FRAMES: true, USE_ANISOTROPY_DIRECTIONS: true};
-    changes.unshift(normals, {...frames, ...normals});
-  }
   for (const change of changes) yield {...scene, ...change};
 }
 
@@ -88,45 +60,63 @@ export function* editingPrefetchEdits(scene: Constants, options: {runtimeVertexL
   }
 }
 
-// An edited structure may need a new graphPass even when the shader cache
-// already holds its editing main. Request that pair immediately and never
-// schedule a structure-specific lean compile after the settle delay.
-export function selectEditingTrace(lean: TraceRequest, editing: TraceRequest, fallback: TraceRequest | undefined,
-  variants: ReadonlyMap<string, TraceVariant>, initialGraph: string | undefined, universal: boolean, tierChange: boolean) {
+type Variants = ReadonlyMap<string, TraceVariant>;
+type GraphPlan = TraceRequest['graphPlan'];
+
+// Reuse an accepted universal compiler family across bevel changes, even
+// when a subsequent calibration would put a new compile over budget.
+export function editingInterpreter(graphs: GraphState, variants: Variants, request: (plan: GraphPlan) => TraceRequest) {
+  let candidate: TraceRequest | undefined;
+  const accepted = (plan: GraphPlan) => {
+    candidate = request(plan);
+    const {signature, editingFamily} = candidate;
+    if (variants.has(signature)) return variants.get(signature)!.status !== 'failed';
+    if (editingFamily) for (const variant of variants.values()) {
+      if (variant.editingFamily === editingFamily && variant.status !== 'failed') return true;
+    }
+    return false;
+  };
+  const plan = graphs.editingPlan(variants.size ? accepted : undefined, true);
+  return plan && (candidate ?? request(plan));
+}
+
+// A fixed graph only benefits from the larger editing kernel when a
+// compatible trace is resident. A new evaluator can reuse its main.
+export function selectEditingTrace(lean: TraceRequest, editing: TraceRequest, variants: Variants,
+  fallback?: TraceRequest, tierChange = false) {
   const ready = (r: TraceRequest) => variants.get(r.signature)?.status === 'ready';
   if (tierChange || ready(lean) || editing.signature === lean.signature) return {chosen: lean};
-  const plan = lean.graphPlan;
-  if (plan.shape?.fixed && initialGraph !== undefined && plan.key !== initialGraph &&
-      variants.get(editing.signature)?.status !== 'failed') return {chosen: editing};
-  const covers = (r: TraceRequest) => graphShaderKey(r.graphPlan) === graphShaderKey(plan);
+  const universal = editing.graphPlan.shape?.universal;
+  if (lean.graphPlan.shape?.fixed) {
+    const status = variants.get(editing.signature)?.status;
+    if (status === 'failed') return {chosen: lean};
+    if (status) return {chosen: editing};
+    // The first frame can still use the lean shader. Warm the open
+    // evaluator in the background even if the scene arrived with a graph.
+    if (universal) return {chosen: lean};
+    for (const variant of variants.values()) {
+      if (variant.status === 'ready' && variant.material && variant.editingFamily === editing.baseSignature)
+        return {chosen: editing};
+    }
+    return {chosen: lean};
+  }
+  const covers = (r: TraceRequest) => graphShaderKey(r.graphPlan) === graphShaderKey(lean.graphPlan);
   const serving = ready(editing) && (universal || covers(editing)) ? editing :
     fallback && ready(fallback) && covers(fallback) ? fallback : undefined;
   return serving ? {chosen: serving, leanRequest: {...lean, since: performance.now()}} : {chosen: lean};
 }
 
-export function editingPrefetchPlan<P extends {key: string; graphs: readonly unknown[]; shape?: {universal?: unknown; fixed?: unknown}}>(
-  mode: ShaderPrefetch,
-  graphPlan: P,
-  editingPlan: P | undefined,
-  scene: Constants,
-  options: {followUp?: boolean; runtimeVertexLayout?: boolean; chosenIsLean: boolean; editingRequest?: TraceRequest; leanRequest?: TraceRequest}
-) {
-  const canEdit = mode === 'editing' && (!!editingPlan?.shape?.universal || !!editingPlan?.shape?.fixed);
-  // After a structural edit the queue already serves the new program. In
-  // particular, predicting spectral transport here would compile a separate
-  // interpreter main whenever the edited program gains an opcode family.
-  const servingEdit = canEdit && graphPlan.shape?.fixed && !options.chosenIsLean && !options.leanRequest;
-  // Graph-free scenes prewarm bevel/spectral on the lighter graph-free editing kernel.
-  const plan = canEdit && !graphPlan.key ? graphPlan : (canEdit ? editingPlan! : graphPlan);
-  return {
-    editing: canEdit,
-    plan,
-    parallelism: canEdit ? 2 : undefined,
-    first: canEdit ? (options.chosenIsLean ? options.editingRequest : undefined) : (options.leanRequest ?? (options.followUp ? undefined : options.editingRequest)),
-    candidates: servingEdit ? [] : canEdit
-      ? editingPrefetchEdits({...scene}, {runtimeVertexLayout: options.runtimeVertexLayout})
-      : materialEdits({...scene}, {followUp: options.followUp, graphs: graphPlan.graphs})
-  };
+export function editingPrefetchPlan(mode: ShaderPrefetch, graph: GraphPlan, scene: Constants,
+  options: {runtimeVertexLayout: boolean; chosenIsLean: boolean; editingRequest?: TraceRequest}) {
+  const {editingRequest, chosenIsLean, runtimeVertexLayout} = options;
+  const shape = editingRequest?.graphPlan.shape;
+  const editing = mode === 'editing' && !!(shape?.fixed || shape?.universal);
+  const plan = editing && graph.key ? editingRequest!.graphPlan : graph;
+  const first = chosenIsLean ? editingRequest : undefined;
+  // Edits using the shared queue need no speculative kernels of their own.
+  const candidates = editing && !chosenIsLean && graph.shape?.fixed ? [] :
+    editing ? editingPrefetchEdits({...scene}, {runtimeVertexLayout}) : materialEdits({...scene}, {graphs: graph.graphs});
+  return {editing, plan, first, candidates, parallelism: editing ? 2 : undefined};
 }
 
 const variantLimit = 32;
@@ -180,7 +170,7 @@ function* requests(job: Preparation) {
     yield job.first;
     // Displaced hits retain the complete shading frame. Warm the alternate
     // trace and its matching evaluator before a map is added or removed.
-    if (job.displacement && job.first.runtimeVertexLayout && job.first.graphPlan.shape?.fixed)
+    if (job.displacement && job.first.graphPlan.shape?.fixed)
       yield job.displacement(!job.first.hasDisplacement);
   }
   for (const scene of job.candidates) yield job.request(scene);

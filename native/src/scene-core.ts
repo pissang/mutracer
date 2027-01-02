@@ -2,7 +2,6 @@ import {LightHitTree} from '../../src/renderer/lightHitTree.js';
 import {prepareNativeLightSampling, prepareNativeEmitters, nativeEmitters, nativeEmitterCache} from './scene-light-sampling.js';
 import {windowProjection, type RasterProjection} from '../../src/renderer/rasterWindow.js';
 import {syncNativeMaterial,nativeMaterialConstants,decodeNativeGraph, attachGraphFallbacks,seedGraphFallbacks,releaseGraphFallbacks,nativeGraphPlan,refreshNativeGraphTransport,nativeGraphTextures,nativeGraphAffectsCausticCaster,packNativeGraphs,inheritNativeGraph,swapNativeGraphTextures} from './material-graph.js';
-import {materialGraphShaderIR} from '../../src/renderer/materialGraph/specialize.js';
 import {compactKernelEnabled, rememberCompactJobs, releaseCompactKernel} from './compact-kernel.js';
 import {resolveSurfaceHit} from '../../src/renderer/surfaceHit.js';
 import {nativeTangentRequirements} from './scene-tangents.js';
@@ -565,10 +564,9 @@ function packAtlas(table: MaterialData): Uint8Array {
 // plane is addressed by traversal record, independently of vertex regions.
 function nativeAttributeLayout(prepared: PreparedScene, tlas: FlattendBVH, hardware?: HardwareScene) {
   const layout = compactVertexLayout(prepared.geometries, prepared.materials.some(m => !!m.displacementMap));
-  const vertexWords = prepared.geometries.reduce((n, g) => n + g.vertexCount, 0) * layout.stride;
+  const {vertexWords} = layout;
   const records = hardware ? prepared.geometries.reduce((n, g) => n + g.indexArray.length, 0) / 3 :
     (tlas.buffer.byteLength + prepared.blases.reduce((n, b) => n + b.bvh.buffer.byteLength, 0)) / 16;
-  layout.constants.MATERIALINDEX_OFF = vertexWords;
   return {layout, vertexWords, wordCount: vertexWords + (layout.constants.HAS_TRIANGLE_MATERIAL ? records : 0)};
 }
 function packNativeAttributes(prepared: PreparedScene, tlas: FlattendBVH, hardware?: HardwareScene, output?: Uint32Array, nativeGeometries?: Set<Geometry>) {
@@ -723,7 +721,7 @@ function composeScene(input: DecodedScene, prepared: PreparedScene, tlas: Flatte
     materialGraphs: graphPlan.diagnostics.length ? graphPlan.diagnostics : undefined, deferredMaterials: graphPlan.deferred || undefined
   };
   add(RESOURCE.METADATA, KIND.METADATA, nativeLayoutBytes(nativeLayout, nativeLayout.blasOffset, nativeLayout.isEmpty), 0, 0, 0, 0);
-  features.materialHooks = materialGraphShaderIR(graphPlan.specialized, features.hasAnisotropyDirections || features.hasCoatNormals, graphPlan.interpreter, true, true, features.world);
+  features.materialHooks = nativeGraphFeatures(features, graphPlan).materialHooks;
   const opaqueClosest = !!hardware && !features.hasDisplacement && hardware.geometries.some(g => g.opaque);
   const variantFlags = Number(nativeLayout.isEmpty) | Number(!!hardware) * 2 | Number(opaqueClosest) * 4;
   function shader(id: number, source: () => string) {

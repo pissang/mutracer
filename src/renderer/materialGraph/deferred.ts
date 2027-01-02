@@ -5,6 +5,7 @@ import {needsTailOriginRow, stateMembers, type GraphStateLayout} from './guideSt
 import {compactGraphPassDecls, compactGraphPassLoad, graphGeometryNeeds, type CompactVertexConfig} from './compactHit.js';
 import {materialBufferWgsl} from '../materialLayoutSchema.js';
 import {queuedResults, resultSlot, terminalNames} from './queuedResults.js';
+import {LANES} from './bytecode.js';
 import {type GraphIR} from './ir.js';
 
 // Both shaders address the same storage, including optional tangent frames.
@@ -262,7 +263,7 @@ function storeResults(g: GraphIR, tail: boolean) {
     }).join(' ');
 }
 
-export function deferredModule(helpers: string, functions: string, structures: GraphIR[], layout: QueueLayout, direct: boolean, tails = new Set<number>()) {
+export function deferredModule(helpers: string, functions: string, structures: GraphIR[], layout: QueueLayout, direct: boolean, tails = new Set<number>(), open = false) {
     const {frames} = layout;
     const compact = !!layout.compactHit;
     const allNeeds = compact ? graphGeometryNeeds(structures, frames) : undefined;
@@ -294,12 +295,18 @@ ${layout.splitPair ? `  // A new guide already carries all its inputs.
   if ((*h).layer == 0) { atomicAdd(&graphQ.medium, 1u); return; }
 ` : ''}  let id = graphId((*h).material);
   let base = i32(materialsBuffer[(*h).material]._padding2)+2;
-  if (id <= 0 || id > ${structures.length}) { atomicAdd(&graphQ.mismatch, 1u); return; }
   let instance = (*h).instance;
+${open ? `  let program = -i32(materialsBuffer[(*h).material]._padding1);
+  let header = materialsBuffer[program].color;
+  let ctx = MXContext((*h).uv.xy, (*h).uv.zw, (*h).position, instance, (*h).normal, ${tangents});
+  var r: MXResult;
+  mx_run((program + 1) * ${LANES}, i32(header.x + header.y), base, ctx, i32(header.x), &r);
+  ${layout.fields.map(name => resultSlot(name, '(*h)', graphSlot('index', 'outputs')) + ' = r.' + name + ';').join('\n  ')}` :
+`  if (id <= 0 || id > ${structures.length}) { atomicAdd(&graphQ.mismatch, 1u); return; }
 ${structures.map((graph, i) => `  if (id == ${i + 1}) {
 ${compact ? compactGraphPassLoad(graphGeometryNeeds([graph], frames), layout.compactVertex) + '\n' : ''}    let r = mx_eval_${i + 1}(base,${compact ? `mx_uv,mx_uv1,${position},mx_n` : '(*h).uv.xy,(*h).uv.zw,(*h).position,(*h).normal'},${tangents},mx_w2l(instance),mx_l2w(instance),MXResult());
     ${storeResults(graph, tails.has(i))}
-  }`).join('\n')}
+  }`).join('\n')}`}
   atomicAdd(&graphQ.medium, 1u);
 }
 `;

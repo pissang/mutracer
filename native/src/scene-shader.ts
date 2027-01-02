@@ -1,3 +1,4 @@
+import {ALL_FAMILIES} from '../../src/renderer/materialGraph/programs.js';
 import {materialGraphShaderIR} from '../../src/renderer/materialGraph/specialize.js';
 import {wgpuShaderSource} from '../../src/renderer/wgpuShaderSource.js';
 import {CONTINUATION, RESOURCE} from './layout.js';
@@ -28,7 +29,14 @@ export function productionShader(id: number, shader: SceneShader, split = false)
     : wgpuShaderSource(constants, features, true), shader.graphs?.key ?? '');
 }
 export function nativeGraphFeatures(features: Parameters<typeof wgpuShaderSource>[1], plan: NativeGraphPlan | undefined, queue?: Parameters<typeof materialGraphShaderIR>[6]): Parameters<typeof wgpuShaderSource>[1] {
-  const caustics=!!features.lightTracing||!!features.photonMapping;
-  return {...features, materialHooks: {...materialGraphShaderIR(plan?.specialized ?? [],
-    features.hasAnisotropyDirections || features.hasCoatNormals, plan?.interpreter, true, !caustics, features.world, plan?.deferred ? queue : undefined), causticGraphFlags:caustics&&!!plan?.key}};
+  const caustics = !!features.lightTracing || !!features.photonMapping;
+  const deferred = plan?.deferred ? queue : undefined;
+  // Native AOVs, picking and retry share an inline module with independent
+  // bindings. Keep its surface decoder stable across compatible graph edits.
+  const interpreter = plan?.deferred && !deferred && !caustics && plan.interpreter
+    ? {...plan.interpreter, families: ALL_FAMILIES, directOperands: false}
+    : plan?.interpreter;
+  const hooks = materialGraphShaderIR(plan?.specialized ?? [], features.hasAnisotropyDirections || features.hasCoatNormals,
+    interpreter, true, !caustics, features.world, deferred);
+  return {...features, materialHooks: {...hooks, causticGraphFlags: caustics && !!plan?.key}};
 }

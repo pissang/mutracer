@@ -16,6 +16,7 @@ export interface MaterialShaderHooks {
   /** RGBA stores each energy sample and its three clamped neighbors. */
   packedEnergyLut?: boolean;
   deferred?: string;
+  queuedQueries?: boolean;
   graphStride?: number;
   compactHit?: boolean;
   queuedPair?: 'inline' | 'split';

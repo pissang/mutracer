@@ -569,9 +569,9 @@ export class MaterialGraphState {
     private universalShape() {
         if (this.universal?.planner !== planner) {
             const shape = this.shape([], {terminals: Object.keys(terminalTypes), families: ALL_FAMILIES, emission: ALL_FAMILIES, opacity: ALL_FAMILIES}, []);
-            // The same terminal/family union can occur in a natural shape, whose
-            // instructions retain geometry operands and whose result has fields.
-            const shaderKey = graphCompilerBackend() === 'd3d12' ? `${shape.shaderKey}:indexed-values-1` : shape.shaderKey;
+            // The universal decoder always uses extended destinations. A natural
+            // shape with the same terminal and family union can use narrow ones.
+            const shaderKey = `${shape.shaderKey}:universal:${graphCompilerBackend()}`;
             this.universal = {planner, shape: {...shape, shaderKey, universal: true}};
         }
         return this.universal.shape;
@@ -583,16 +583,18 @@ export class MaterialGraphState {
      * the backend prepares the lobe fallback first, then the reusable editing kernel.
      * Other background compiles retain the upgrade ceiling. A ready pipeline costs
      * nothing more to compile, even if later calibration raises the prediction. */
-    editingPlan(ready?: (plan: GraphPlan) => boolean): GraphPlan | undefined {
-        if (this.serving?.fixed || planner.tier !== 'auto' || !this.interpreterAvailable || this.base.structures.some(g => !this.program(g))) return undefined;
+    editingPlan(ready?: (plan: GraphPlan) => boolean, warmFixed = false): GraphPlan | undefined {
+        if (planner.tier !== 'auto' || !this.interpreterAvailable) return undefined;
+        // Only the editing scheduler may request a new open evaluator for a fixed scene.
+        const reuseOnly = this.requested.shape?.fixed && !warmFixed;
+        if (reuseOnly && (!ready || !this.universal)) return undefined;
+        if (this.base.structures.some(g => !this.program(g))) return undefined;
         const shape = this.universalShape();
         const ms = this.compileMs(shape);
         const ceiling = this.policy.maxUpgradeCompileMs * (this.calibration.backend === 'd3d12' ? 3 : 1);
-        // Over-budget devices without a cached variant need no program-map or
-        // pipeline-signature construction on each steady rendering tick.
         if (ms > ceiling && !ready) return undefined;
         const plan = this.plan(this.base, shape);
-        return ms > ceiling && !ready!(plan) ? undefined : plan;
+        return (reuseOnly || ms > ceiling) && !ready?.(plan) ? undefined : plan;
     }
     /** The plan of a registered editing interpreter (see `prefetch`) that covers the current
      * structures, for an editing variant without the universal interpreter. */
@@ -792,6 +794,6 @@ export class MaterialGraphState {
             }
         }
         return packGraphBuffer(buffer, chunks, this.active.programs ?? new Map(), interpreted, padding,
-            !!this.active.shape?.universal && graphCompilerBackend() === 'd3d12');
+            {extendedRegisters: this.editingInstalled, geometryRegisters: this.editingInstalled && graphCompilerBackend() === 'd3d12'});
     }
 }

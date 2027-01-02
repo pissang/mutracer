@@ -49,6 +49,8 @@ export interface TargetPipeline extends RenderPasses {
   getDirectLightCandidates?(): number | undefined;
   getRealtimeSampleTime?(): number | undefined;
   getRealtimeTileTime?(): number | undefined;
+  /** Stable until consumed or reset. Only batches with a whole sample can wake an interactive render. */
+  pendingTraceBatch?(): Promise<void> | undefined;
   /** Offline work that can wake convergence before the next polling turn. */
   pendingTraceChecks?(): Promise<unknown> | undefined;
   whenTraceAvailable?(): Promise<boolean>;

@@ -104,9 +104,15 @@ function packedEntries(program: GraphProgram, chunks: (number[] | Float32Array)[
 // Each graph instance starts with emission color and luminance.
 const emissionSlots = 2;
 
+interface GraphUploadOptions {
+    geometryRegisters?: boolean;
+    /** Must match the decoder even if the current program only uses low registers. */
+    extendedRegisters?: boolean;
+}
+
 export function packGraphBuffer(buffer: Float32Array, chunks: (number[] | Float32Array)[],
-    programs: ReadonlyMap<string, GraphProgram>, bindings: GraphBinding[], padding: number, geometryRegisters = false) {
-    const headers = appendGraphPrograms(chunks, buffer.length / MATERIAL_FLOAT_COUNT, programs, bindings, geometryRegisters);
+    programs: ReadonlyMap<string, GraphProgram>, bindings: GraphBinding[], padding: number, options: GraphUploadOptions = {}) {
+    const headers = appendGraphPrograms(chunks, buffer.length / MATERIAL_FLOAT_COUNT, programs, bindings, options);
     const packed = new Float32Array(buffer.length + chunks.length * MATERIAL_FLOAT_COUNT);
     packed.set(buffer);
     for (let i = 0; i < chunks.length; i++) packed.set(chunks[i], buffer.length + i * MATERIAL_FLOAT_COUNT);
@@ -122,7 +128,7 @@ export function packGraphBuffer(buffer: Float32Array, chunks: (number[] | Float3
     return packed;
 }
 
-export function appendGraphPrograms(chunks: (number[] | Float32Array)[], base: number, programs: ReadonlyMap<string, GraphProgram>, bindings: GraphBinding[], geometryRegisters = false) {
+export function appendGraphPrograms(chunks: (number[] | Float32Array)[], base: number, programs: ReadonlyMap<string, GraphProgram>, bindings: GraphBinding[], options: GraphUploadOptions = {}) {
     // Programs follow the parameter records; materials address their structure's
     // header record with a negative topology ID.
     const headers = new Map<string, number>(), parameters = new Map<string, number[]>();
@@ -132,7 +138,7 @@ export function appendGraphPrograms(chunks: (number[] | Float32Array)[], base: n
         slots.push(start + emissionSlots);
     }
     // The same dense ordinal drives both sorting and compiled dispatch.
-    const extended = [...programs.values()].some(extendedProgram);
+    const extended = options.extendedRegisters || [...programs.values()].some(extendedProgram);
     let programIndex = 0;
     for (const [key, program] of programs) {
         headers.set(key, base + chunks.length);
@@ -160,7 +166,7 @@ export function appendGraphPrograms(chunks: (number[] | Float32Array)[], base: n
                 chunks.push(record);
             }
             const instruction = instructions.slice(at, at + GRAPH_INSTRUCTION_FLOATS);
-            if (geometryRegisters) lowerBrowserGeometryOperands(instruction, extended ? EXTENDED_REGISTERS : DEFAULT_REGISTERS);
+            if (options.geometryRegisters) lowerBrowserGeometryOperands(instruction, extended ? EXTENDED_REGISTERS : DEFAULT_REGISTERS);
             packInstruction(record, lane, instruction, extended);
             lane = (lane + 1) % LANES;
         }

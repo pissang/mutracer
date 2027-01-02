@@ -51,6 +51,16 @@ both sides of the threshold while switching lights on and off.
 
 Use small generated fixtures; do not commit models or images for tests.
 
+Run `node tests/scripts/test-viewer-materialx.mjs` on a Metal or D3D12
+WebGPU device with Sobol sampling and material queue support. The test
+checks that a fixed graph edit compiles only `graphPass` and that depth,
+ID and roughness follow the visible layer. It then warms the Web viewer
+in headless Chrome, switches through every bundled MaterialX sample and
+restores the first. It reports import, first-sample and completion times.
+Each switch must dispatch the same graph pipeline for beauty and AOVs,
+reuse the warmed pipelines and produce a fresh image. Restoring the
+first material must reproduce its HDR pixels exactly.
+
 With the Vite test server running, call
 `await (await import('/tests/gpu/materialQueue.ts')).run()` in a fresh headless
 Chrome page. The suite compares HDR pixels across crops, target switches,

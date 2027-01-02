@@ -28,6 +28,79 @@ fn center(render: &crate::api::Render) -> f32 {
 }
 #[test]
 #[ignore = "requires a real GPU; run separately"]
+fn material_graph_queued_edit_reuses_queries() {
+    use crate::api::{
+        Backend, Camera, ConvergeOptions, Engine, EngineOptions, PixelKind, Render, RenderSettings,
+    };
+    let _lock = crate::abi_test_lock();
+    for backend in [Backend::Software, Backend::Hardware] {
+        let mut scene = Scene::new();
+        let geometry = scene.add_geometry(graph_plane(1, true)).unwrap();
+        let material = scene.add_material(OpenPbrMaterial::default()).unwrap();
+        scene.add_mesh(Mesh::new(geometry, material)).unwrap();
+        let mut graph = large_graph();
+        graph.terminals[1].port = terminal::SPECULAR_ROUGHNESS;
+        let original = graph.clone();
+        // A new opcode family must change roughness without invalidating the query pipelines.
+        graph.nodes.push(GraphNode {
+            category: category::SQRT,
+            implementation: 1,
+            port_type: port_type::FLOAT,
+            first_input: graph.inputs.len() as u32,
+            input_count: 1,
+        });
+        graph.inputs.push(GraphInput {
+            port: port::IN,
+            port_type: port_type::FLOAT,
+            source_kind: source::NODE,
+            source: graph.terminals[1].node,
+            output: output::OUT,
+        });
+        graph.terminals[1].node = graph.nodes.len() as u32 - 1;
+        graph.author_ids.push("root".into());
+        let engine = Engine::new(EngineOptions { backend }).unwrap();
+        let mut camera = Camera::default();
+        camera.world_matrix[14] = 3.;
+        engine.set_camera(Some(camera)).unwrap();
+        let settings = RenderSettings {
+            aovs: PixelKind::Roughness.aov_mask() | PixelKind::CenterDepth.aov_mask(),
+            max_samples: 4,
+            ..RenderSettings::fixed(48, 32)
+        };
+        let render = Render::new(&engine, settings).unwrap();
+        let mut initial = None;
+        for (g, expected) in [
+            (original.clone(), 0.37),
+            (graph, 0.37_f32.sqrt()),
+            (original, 0.37),
+        ] {
+            let start = std::time::Instant::now();
+            scene.material_mut(material).unwrap().graph = Some(g);
+            engine.set_scene_object(&scene).unwrap();
+            engine.update().unwrap();
+            finish(&engine, &render);
+            render.converge(ConvergeOptions::new(4)).unwrap();
+            let cached = engine.diagnostics().cached_pipelines;
+            let pixels = render.read_pixels(PixelKind::Roughness).unwrap().data;
+            eprintln!("{backend:?} {:?} cached={cached}", start.elapsed());
+            assert!(engine.diagnostics().material_graphs.is_empty());
+            assert!(
+                pixels
+                    .chunks_exact(4)
+                    .any(|p| (p[0] - expected).abs() < 0.001)
+            );
+            // Only the new graph evaluator adds a variant. Undo reuses the first one.
+            if let Some(count) = initial {
+                assert_eq!(cached, count + 1);
+            } else {
+                initial = Some(cached);
+            }
+        }
+    }
+}
+
+#[test]
+#[ignore = "requires a real GPU; run separately"]
 fn material_graph_region_matches_full_raster() {
     use crate::api::{
         Backend, ConvergeOptions, Engine, EngineOptions, PixelKind, Render, RenderRegion,

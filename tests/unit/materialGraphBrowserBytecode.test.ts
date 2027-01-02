@@ -3,6 +3,7 @@ import {afterEach, describe, expect, it, vi} from 'vitest';
 import MaterialGraph from '../../src/scene/MaterialGraph.js';
 import OpenPBRMaterial from '../../src/scene/OpenPBRMaterial.js';
 import {MaterialGraphState, graphShaderKey, setMaterialGraphPlanner} from '../../src/renderer/materialGraph/state.js';
+import {EXTENDED_REGISTERS} from '../../src/renderer/materialGraph/bytecode.js';
 import {decodeOperand, GRAPH_INSTRUCTION_FLOATS, GRAPH_INTERPRETER_REGISTERS, OperandKind} from '../../src/renderer/materialGraph/interpreter.js';
 import {MATERIAL_FLOAT_COUNT, materialLayoutFields} from '../../src/renderer/materialLayoutSchema.js';
 
@@ -24,8 +25,7 @@ describe('browser interpreter bytecode installation', () => {
         expect(graphShaderKey(editing)).not.toBe(natural);
         // Even an equal family/terminal union must distinguish the two encodings.
         const sameUnion = (state as any).shape([], editing.shape!.interpreter, []);
-        if (windows) expect(graphShaderKey(editing)).not.toBe(sameUnion.shaderKey);
-        else expect(graphShaderKey(editing)).toBe(sameUnion.shaderKey);
+        expect(graphShaderKey(editing)).not.toBe(sameUnion.shaderKey);
         const programs = [...editing.programs!.values()];
         const logical = programs.flatMap(p => [p.surface, p.opacity, p.emission].flatMap(e => e.instructions));
         const saved = logical.slice(), field = (name: string) => materialLayoutFields().find(f => f.name === name)!.offset / 4;
@@ -41,7 +41,7 @@ describe('browser interpreter bytecode installation', () => {
             const pc = at / GRAPH_INSTRUCTION_FLOATS, lane = pc % 2;
             const record = (header + 1 + Math.floor(pc / 2)) * MATERIAL_FLOAT_COUNT;
             const bits = packed[record + lane * 4];
-            const decoded = [bits & 31, bits >> 5 & 63, bits >> 11 & 15, bits >> 15];
+            const decoded = [bits & 31, bits >> 5 & 63, bits >> 11 & 31, bits >> 16];
             decoded.push(...packed.slice(record + lane * 4 + 1, record + lane * 4 + 4));
             decoded.push(...packed.slice(record + 8 + lane * 8, record + 16 + lane * 8), -1);
             for (let k = 0; k < GRAPH_INSTRUCTION_FLOATS; k++) {
@@ -49,7 +49,7 @@ describe('browser interpreter bytecode installation', () => {
                 if (k >= 4 && code >= 0 && decodeOperand(code).kind === OperandKind.Geometry) {
                     const source = decodeOperand(code), target = decodeOperand(actual); geometry.add(source.index);
                     expect(target).toEqual({...source, kind: windows ? OperandKind.Register : OperandKind.Geometry,
-                        index: source.index + (windows ? GRAPH_INTERPRETER_REGISTERS : 0)});
+                        index: source.index + (windows ? EXTENDED_REGISTERS : 0)});
                 } else expect(actual).toBe(code);
             }
         }
@@ -64,6 +64,25 @@ describe('browser interpreter bytecode installation', () => {
 
 describe('large surface graphs', () => {
     const chain = (count: number, scale = 1) => new OpenPBRMaterial({graph: largeSurfaceGraph(count, scale)});
+
+    it('reuses a warmed empty-scene shader for extended programs and rejects overflow', () => {
+        setMaterialGraphPlanner({compileBackend: 'metal'});
+        const state = new MaterialGraphState();
+        state.interpreterAvailable = true;
+        state.request([]);
+        const key = graphShaderKey(state.editingPlan()!);
+        state.request([chain(19)]);
+        expect(state.editingPlan(() => false)).toBeUndefined();
+        const editing = state.editingPlan(plan => graphShaderKey(plan) === key);
+        expect(editing?.shape?.universal).toBe(true);
+        const base = new Float32Array(MATERIAL_FLOAT_COUNT);
+        expect(state.installShader(graphShaderKey(state.requested))).toBe(true);
+        const reference = state.pack(base, []);
+        expect(state.installShader(key)).toBe(true);
+        expect(state.pack(base, [])).toEqual(reference);
+        state.request([chain(34)]);
+        expect(state.editingPlan(() => true)).toBeUndefined();
+    });
 
     it('retains high register bits, reuses parameter edits and falls back on overflow', () => {
         const state = new MaterialGraphState();

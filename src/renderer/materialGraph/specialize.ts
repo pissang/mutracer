@@ -25,6 +25,10 @@ const fields: Record<string, string> = { baseDiffuseRoughness: 'diffuseRoughness
 export interface GraphInterpreterOptions { terminals: readonly string[]; /** Inert literal that changes the source; measurement only. */ salt?: number; /** Opcode families the programs use. Default all. */ families?: ReadonlySet<GraphOp>;
     /** Compile closed surface programs against their packed parameter records. */
     inlineFixed?: boolean;
+    /** Keep the queue layout and ray queries stable across structural edits. */
+    openQueue?: boolean;
+    /** Reserve the extended register file before programs are known. */
+    extendedRegisters?: boolean;
     /** Closed set of programs. Omit for editable variants that accept new operations. */
     fixedPrograms?: readonly (GraphProgram | undefined)[];
     /** Opcode families of the interpreted emission programs. Absent: light sampling never runs the interpreter. */ emission?: ReadonlySet<GraphOp>;
@@ -46,8 +50,9 @@ export function materialGraphShaderIR(structures: GraphIR[], frames = true, inte
     // The same parameter buffer also serves inline fallbacks, light and
     // shadow queries. Only a closed set can be dispatched by program ID.
     const programs = interpreter?.fixedPrograms;
+    const open = !!interpreter?.openQueue;
     const closed = !!programs?.length && programs.every(p => !!p?.queuedSurface);
-    const useQueue = !!queue && (!interpreter || closed);
+    const useQueue = !!queue && (!interpreter || closed || open);
     const inlineFixed = !queue && closed && !!interpreter?.inlineFixed;
     const programOffset = structures.length;
     const tails = new Set<number>();
@@ -73,7 +78,8 @@ export function materialGraphShaderIR(structures: GraphIR[], frames = true, inte
     const mat = '(*ma)', p = (field: string) => `${mat}.${fields[field] ?? field}`;
     // Include shared queue slots in terminal order. Applying a normal reads
     // the resolved coat weight, including any override from this graph.
-    const slots = useQueue && programs && queue?.editable ? editableResults(structures, frames, !!queue?.compactHit) : commonResults;
+    const slots = open ? Object.keys(terminalTypes) :
+        useQueue && programs && queue?.editable ? editableResults(structures, frames, !!queue.compactHit) : commonResults;
     const used = Object.keys(terminalTypes).filter(field =>
         (useQueue && slots.includes(field)) || structures.some(g => hasTerminal(g, field)) || interpreter?.terminals.includes(field));
     const coatNormal = used.includes('coatNormal');
@@ -84,7 +90,7 @@ export function materialGraphShaderIR(structures: GraphIR[], frames = true, inte
     // Only an interpreter is worth sharing: a fully specialized variant inlines only its
     // emissive structures twice, and evaluating them ahead of NEE costs GPU time.
     const shareInterpreter = shared && litEmission && !inlineFixed && !!interpreter && emission.some(field => used.includes(field));
-    const sharedOpacity = shareInterpreter && !!interpreter?.operandLoop && !!interpreter.opacity && used.includes('opacity');
+    const sharedOpacity = !useQueue && shareInterpreter && !!interpreter?.operandLoop && !!interpreter.opacity && used.includes('opacity');
     const members = used.map(name => {const type=terminalTypes[name];return `  ${name}: ${width(type) === 1 ? 'f32' : v(width(type))},`;}).join('\n');
     let declarations = indexedResults ? `struct MXResult { values:array<vec4f,${graphTerminals.length}>, };\n` : `struct MXResult {\n${members}\n};\n`;
     const record = declarations;
@@ -97,7 +103,7 @@ export function materialGraphShaderIR(structures: GraphIR[], frames = true, inte
 }
 `;
     declarations += image;
-    const extended = !!programs?.some(extendedProgram);
+    const extended = !!interpreter?.extendedRegisters || !!programs?.some(extendedProgram);
     const sharedSite = shareInterpreter && !useQueue;
     const layout = useQueue && queue ? {
         ...queue, frames,
@@ -127,7 +133,7 @@ export function materialGraphShaderIR(structures: GraphIR[], frames = true, inte
     // reused with more graphs, so keep its ordering entry points available.
     // Small sets skip two ticket passes. With more evaluators, group
     // neighboring lanes to limit divergence on interleaved surfaces.
-    const directGraph = useQueue && structures.length <= 3;
+    const directGraph = useQueue && (open || structures.length <= 3);
     if (useQueue) declarations += graphId(programOffset) + graphOrdering(layout?.splitPair);
     const transform = (instance: string) => `mx_w2l(${instance}), mx_l2w(${instance})`;
     const matrix = (inverse: boolean) => {
@@ -204,7 +210,7 @@ export function materialGraphShaderIR(structures: GraphIR[], frames = true, inte
       let mx_hit = &${graphSlot('mx_index')};
       var mx_mask = 0u;
 `;
-            if (programs) body += `      if (mx_id < 0) {
+            if (open || programs) body += `      if (mx_id < 0) {
         ${programHeader('mx_id')}
         mx_mask = ${mask};
       }
@@ -417,19 +423,24 @@ fn mx_nee_random(candidate:u32) -> vec3f {
         // Sharing traversal avoids inlining the frame and material dispatch twice.
         // Keep camera state out of the bounce loop for single-program queues
         // and compact hits, where the extra live state costs more than it saves.
-        if (layout.volume && frames && structures.length > 1) hooks.sharedVolumeQuery = true;
+        if (layout.volume && frames && (open || structures.length > 1)) hooks.sharedVolumeQuery = true;
         hooks.graphStride = graphRecordBytes(frames, layout.fields, layout);
         if (layout.compactHit) hooks.compactHit = true;
         const maps = layout.maps;
-        const images = structures.some(g => hasCategory(g, ['image','tiledimage','gltf_image','gltf_colorimage','gltf_normalmap']));
+        const images = open || structures.some(g => hasCategory(g, ['image','tiledimage','gltf_image','gltf_colorimage','gltf_normalmap']));
         const sample = !images ? '' : !maps
             ? 'fn mx_image(index: i32, uv: vec2f, fallback: vec4f, color: bool) -> vec4f { return fallback; }\n'
             : `const NUM_MAPS = ${maps.count}; const USE_UDIM_MAPS = ${maps.udim};\n` +
               mapBindings(maps.independent) + mapSampling(maps.independent) + image;
         const enable = sample && maps?.independent ? 'enable wgpu_binding_array;\n' : '';
+        const math = open ? graphMath(perlin, [], interpreter?.families) : graphMathShaderIR(structures, false, undefined, false, perlin);
+        if (open && interpreter) {
+            functions = graphInterpreterShader(used, interpreter.salt, interpreter.families, {}, {
+                extended, sharedOpacity: true, operandLoop: interpreter.operandLoop, geometryRegisters: interpreter.geometryRegisters
+            });
+        }
         hooks.deferred = enable + deferredModule(sample + graphId(programOffset) + parameter + (programs ? surfaceScalarShader : '') +
-            matrices + record + graphMathShaderIR(structures, false, undefined, false, perlin),
-            functions, structures, layout, directGraph, tails);
+            matrices + record + math, functions, structures, layout, directGraph, tails, open);
     }
     return hooks;
 }

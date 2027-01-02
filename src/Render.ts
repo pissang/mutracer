@@ -323,9 +323,9 @@ export default class Render {
   get _denoisedSampleCount() { return this._current ? this._denoisedSamples : 0; }
   /** @internal Fixed export crop, applied before display passes. */ get _exportCrop() { return this._regionCrop ?? this._fixed; }
   /** @internal Explicit crop used for on-screen region presentation. */
-  get _regionCrop() {
-    if (!this._raster) return undefined;
-    return this._raster.crop;
+  get _regionCrop() { return this._raster?.crop; }
+  /** @internal */ get _pendingBatch() {
+    return !this._busy && this._current && this._engine._ready && this.status === 'compiling' ? this._target?.pendingTraceBatch?.() : undefined;
   }
   /** @internal */ get _output() { if (this._disposed) throw new Error('Render is disposed.'); return this._target; }
   /** @internal Reads packed pixel-center AOV records for offline geometry prediction. */

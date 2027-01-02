@@ -1,3 +1,4 @@
+import {getTargetShaderCache} from './WGPUShaderCache.js';
 import {researchTransport} from './researchTransport.js';
 import {samplingPatternCode} from './sampling.js';
 
@@ -37,9 +38,10 @@ export function graphQueueBytes(limits: GPUSupportedLimits, stride: number, widt
 }
 
 function createStages(device: GPUDevice, edge: number, buffer: GPUBuffer, args: GPUBuffer, graph: boolean) {
-  const module = device.createShaderModule({label: 'Volume continuation dispatch', code: continuationDispatch(edge, false, graph)});
+  const cache = getTargetShaderCache(device);
+  const module = cache.createShaderModule({label: 'Volume continuation dispatch', code: continuationDispatch(edge, false, graph)});
   function stage(entryPoint: string, buffers: GPUBuffer[]) {
-    const pipeline = device.createComputePipeline({layout: 'auto', compute: {module, entryPoint}});
+    const pipeline = cache.createComputePipeline({layout: 'auto', compute: {module, entryPoint}});
     const group = device.createBindGroup({
       layout: pipeline.getBindGroupLayout(0),
       entries: buffers.map((buffer, binding) => ({binding, resource: {buffer}}))
@@ -102,15 +104,13 @@ export interface MaterialStages {
   stride: number;
   paired: boolean;
   guide?: GPUComputePipeline;
-  alpha: boolean;
 }
 
-export function materialStages(stages: GPUComputePipeline[], constants: Record<string, boolean | number>,
+export function materialStages(stages: GPUComputePipeline[],
   hooks: import('./wgsl/materialShaderHooks.js').MaterialShaderHooks, guide?: GPUComputePipeline): MaterialStages {
   const stride = hooks.graphStride;
   if (!stride) throw new Error('Deferred materials require a queue record size.');
-  const alpha = !!constants.HAS_ALPHA;
-  return {stages, stride, guide, paired: !!hooks.queuedPair, alpha};
+  return {stages, stride, guide, paired: !!hooks.queuedPair};
 }
 
 interface MaterialDispatch {

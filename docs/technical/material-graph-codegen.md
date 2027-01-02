@@ -103,21 +103,53 @@ the one for long surface paths, have independent eligibility rules.
 The native host selects [viewport capture](./metal-denoising-guides.md#webgpu-trace-and-guide-dispatch)
 per target. Ordinary and spatial renders can reuse a pipeline. The first
 temporal preview of a surface scene can compile a second pipeline. Numeric
-edits retain the graph key. Changing the structure set can compile a new
-native trace shader. The editing prefetch behavior below applies to WebGPU.
+edits retain the graph key.
+
+For queued graphs, native AOVs, picking and inline retries share a surface
+decoder. An edit that changes only the surface operations can reuse those
+pipelines and the main trace, compiling only the new graph evaluator.
+The first compilation includes the supported surface operations. Changes
+to outputs, register width, shadow or emission logic, and specialized
+graphs can still require new pipelines. The editing prefetch behavior
+below applies to WebGPU.
 
 ### Structural edits and undo
 
 With [editing prefetch](../updates.md#editing-prefetch), a ready lean pipeline
-takes priority. If a compatible editing pipeline serves the initial scene
+takes priority. If a compatible editing pipeline serves a graph-free scene
 while lean is missing, the renderer can start compiling lean once the scene
 has been stable for two seconds and the compile queue is idle. When lean
 serves a fixed graph first, the next update or idle job starts preparing
 the shared editing pipeline so the first frame can submit promptly.
 
-Fixed graphs with runtime vertex offsets have two editing kernels. Without
-displacement, the Web queue saves the triangle, local hit position and
-all three intersection weights. The evaluator uses the local point for
+The Web editor can warm a universal evaluator before or after the first
+material graph arrives. On eligible Sobol paths, the camera, paired guides,
+AOVs and depth queries share one `graphPass`. Its interpreter reads the
+current program and terminal mask from the material buffer. If a new
+connection or output fits the warmed layout and interpreter limits, the
+renderer only updates buffer data. A fixed evaluator can recompile just
+`graphPass` when the trace module, queue record and bindings stay compatible.
+
+AOVs and picking trace their own rays. They enqueue their own hits and
+resume at the original pixel and layer, so jitter, lens sampling, cutout
+thresholds and the pixel-center rule remain independent of beauty. Display
+AOVs run in tiles when the shared queue cannot hold the display grid.
+Shadow opacity and light-point emission still use their own coordinates
+inside the trace kernel.
+
+The camera warms only the AOV layouts it uses. A first request for a new
+layout or an edit during preparation can still wait for compilation. Queue
+storage, indirect dispatches and completion checks also cost time after
+warmup. Measure the first usable sample and convergence separately from
+GPU trace time. The [viewer test](../../tests/gpu/viewerMaterialX.ts)
+checks the dispatched pipeline identities and the
+[query test](../../tests/gpu/materialQuery.ts) checks layered hits and
+compilation across edits.
+
+When the universal interpreter is unavailable, eligible fixed graphs use
+separate editing kernels for ordinary and displaced hits. For an ordinary
+hit the Web queue saves the triangle, local hit position and all three
+intersection weights. The evaluator uses the local point for
 projected UVs and transforms it to world space for graph evaluation.
 A round trip through world space can shift projected UVs. Recomputing
 the last weight from the first two can also shift interpolated UVs.
@@ -126,10 +158,11 @@ Displaced hits retain the full shading frame because the base triangle
 cannot reproduce a microtriangle hit.
 
 Idle prefetch prepares the other traversal and its matching evaluator.
-Both RGB editing kernels include bevel support, gated by the render
-setting and material radius. This saves a separate bevel pipeline at the
-cost of more code in the shared kernels. Spectral transport still has a
-separate variant. Static vertex layouts may also need a tangent variant.
+Displacement requires full-precision normals, so static layouts use the
+corresponding vertex offsets for each kernel. With runtime offsets, both
+RGB kernels include bevel support gated by the render setting and material
+radius. Static layouts can require separate bevel and tangent variants.
+Spectral transport uses a separate variant in either layout.
 
 Consider a fixed graph A followed by two changes to its connections, B and C.
 
@@ -211,7 +244,7 @@ Metal inlines every call, so each call site of the evaluator compiles another
 copy of the opcode switch and its helpers, and the cost does not follow source
 size. Graph emission is evaluated at sampled light points inside NEE as well as
 at surface hits; a second evaluator there costs about as much compile time as
-the first. Three rules keep one copy on the main path:
+the first. The following rules apply to inline interpreter paths.
 
 - With the interpreter and graph emission, the renderer builds a shared graph
   site. Each integrator step calls `mx_vertex` between the ray query and the
@@ -237,9 +270,12 @@ the first. Three rules keep one copy on the main path:
   in the original x/y/z order, retaining each weighted accumulation. Other
   variants keep the scalar helpers and nested lattice loops.
 
-The register file holds 16 values, enough for every viewer sample; it did not
-change compile time measurably. Specialized code still inlines the noise
-lattice at every noise node, which the compile model counts per node.
+The default decoder has 16 registers. Fixed programs can use 32, and the
+universal editing shader always reserves 32 so it can accept larger programs
+after compilation. The upload and decoder must agree on the destination
+width even for small graphs because it changes the position of the type bits.
+Specialized code inlines the noise lattice at every noise node, which the
+compile model counts per node.
 
 ### D3D12 compile shape
 
@@ -270,13 +306,12 @@ timing does not account for the complete browser wait.
 
 ### Unified editing queries
 
-With `graphCompilerBackend() === 'd3d12'`, eligible universal RGB/BVH2 kernels
-place query points directly in the ray-tracing, material-sampling and catcher
-templates. Each path event runs a bounded query loop: the surface query and
-material evaluation, then the selected NEE visibility query and the scattering
+When the material queue is unavailable on D3D12, eligible universal RGB/BVH2
+kernels place query points directly in the ray-tracing, material-sampling
+and catcher templates. Each path event runs a bounded loop over the surface
+query, material evaluation, selected NEE visibility query and scattering
 continuation. Primary catchers use the same site for their four light
-candidates. Paths finish an event together; a free-running switch over complete
-paths lets lanes drift into different bounces and serializes their shading.
+candidates. Finishing each event together keeps lanes at the same bounce.
 
 `intersect.wgsl.ts` emits one BVH traversal with a runtime closest/any-hit mode,
 sharing triangle tests, PDM stepping and surface completion with the direct
@@ -299,10 +334,10 @@ keeps, and the indexed arrays that simplify the loop-carried control flow, are
 pinned in [megakernel value
 layouts](./megakernel-value-layouts.md#editing-continuation-storage).
 
-Count compiled call chains in the main trace entry, not declarations in the
-module: picking and AOV functions also call the BSDF. The editing trace keeps
-one BSDF prepare, evaluate and sample site, one shared graph interpreter site
-and one surface texture-slot loop. NEE and catchers keep separate light choice,
+Count compiled call chains separately for the trace, picking and AOV entry
+points. The unified editing trace keeps one BSDF prepare, evaluate and
+sample site, one shared graph interpreter site and one surface texture-slot
+loop. NEE and catchers keep separate light choice,
 because a shared service would carry the RIS reservoir and sampled light across
 extra continuations.
 
@@ -428,9 +463,9 @@ outside the interpreter's coverage keep their own fallback paths.
 On D3D12 and Metal, editing prefetch starts loading the graph compiler
 at pipeline creation. It waits one submission interval (80 ms) before
 requesting a speculative universal interpreter. A fixed graph supplied
-during that interval already has an editing plan and skips this request.
-Scene compilation can start immediately. Disposing the pipeline cancels
-the timer.
+during that interval can start lean compilation immediately and warm a
+compatible universal evaluator after the first frame. Disposing the
+pipeline cancels the timer.
 
 The compile queue reserves a slot for a first frame or edit. A pending
 or ready universal request remains eligible if later calibration raises

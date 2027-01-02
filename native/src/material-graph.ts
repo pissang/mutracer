@@ -136,6 +136,7 @@ export function nativeGraphTextures(materials:MaterialState[]):TextureState[] {
 }
 export interface NativeGraphPlan {
     opaque: boolean;
+    alpha: boolean;
     targetCapabilities?: number;
     volumeReplay: boolean;
     key:string;
@@ -171,14 +172,16 @@ export function refreshNativeGraphTransport(plan: NativeGraphPlan | undefined, m
 function nativeGraphTransport(materials: MaterialState[], structures: GraphIR[]) {
     // Native retains transmission support across edits. Re-evaluate the path
     // bound with the materials, independently of the cached pipeline.
-    const opaque = materials.every(m => !materialUsesTransmission(m) && !m.subsurfaceWeight && resolveMaterialAlphaMode(m) === 'opaque') &&
-        !structures.some(g => graphHasTerminal(g, 'transmissionWeight') || graphHasTerminal(g, 'opacity'));
-    const volumeReplay = materials.some(m => m.baseMetalness !== 0 || resolveMaterialAlphaMode(m) !== 'opaque') ||
-        structures.some(g => graphHasTerminal(g, 'baseMetalness') || graphHasTerminal(g, 'opacity'));
+    const alpha = materials.some(m => resolveMaterialAlphaMode(m) !== 'opaque') ||
+        structures.some(g => graphHasTerminal(g, 'opacity'));
+    const opaque = !alpha && materials.every(m => !materialUsesTransmission(m) && !m.subsurfaceWeight) &&
+        !structures.some(g => graphHasTerminal(g, 'transmissionWeight'));
+    const volumeReplay = alpha || materials.some(m => m.baseMetalness !== 0) ||
+        structures.some(g => graphHasTerminal(g, 'baseMetalness'));
     // A solid index-matched boundary still needs delta MIS without any thin panes.
     const caps = MATERIAL_SHADER_CAPABILITIES;
     const targetCapabilities = opaque ? caps.metal : materials.some(m => m.thinWalled) ? undefined : caps.metal | caps.transmission;
-    return {opaque, targetCapabilities, volumeReplay};
+    return {opaque, alpha, targetCapabilities, volumeReplay};
 }
 export function nativeEmissionProposal(material:MaterialState) {
     if(material.unlit || material.shadowCatcher || !(material instanceof NativeMaterial))return;

@@ -24,7 +24,8 @@ function fixture(shaderPrefetch: ShaderPrefetch, runtimeVertexLayout = false, lo
   const constants: Record<string, number | boolean> = {
     NUM_MAPS: 20, TLAS_STACK_SIZE: 8, BLAS_STACK_SIZE: 32, NUM_UNIFORM_LIGHTS: 64, SAMPLING_PATTERN: 0
   };
-  const device = {queue: {onSubmittedWorkDone: async () => {}}, createShaderModule: () => ({getCompilationInfo: async () => ({messages: []})}),
+  // Count trace compiles on a device without enough bindings for a material queue.
+  const device = {limits: {maxStorageBuffersPerShaderStage: 8}, queue: {onSubmittedWorkDone: async () => {}}, createShaderModule: () => ({getCompilationInfo: async () => ({messages: []})}),
     createBindGroupLayout: () => ({}), createPipelineLayout: () => ({}),
     createComputePipelineAsync: compile, pushErrorScope() {}, popErrorScope: async () => null} as unknown as GPUDevice;
   const pass = Object.create(WGPURayTracePass.prototype) as any;

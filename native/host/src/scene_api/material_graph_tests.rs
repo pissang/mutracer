@@ -311,11 +311,7 @@ fn validate_entry(source: &str, entry: &str) {
     assert!(module.entry_points.iter().any(|point| point.name == entry));
 }
 
-#[test]
-fn software_and_hwrt_material_graph_sources_validate_through_aot() {
-    use crate::layout::continuation::MATERIAL;
-
-    let (mut scene, material) = scene();
+fn large_graph() -> MaterialGraph {
     // Keep the UV dependency live beyond the small-graph limit.
     let mut large = coverage_graph();
     for i in 3..17 {
@@ -345,7 +341,19 @@ fn software_and_hwrt_material_graph_sources_validate_through_aot() {
         large.terminals[1].node = i;
         large.author_ids.push(format!("scale{i}"));
     }
-    for (graph, deferred) in [(graph(), false), (coverage_graph(), false), (large, true)] {
+    large
+}
+
+#[test]
+fn software_and_hwrt_material_graph_sources_validate_through_aot() {
+    use crate::layout::continuation::MATERIAL;
+
+    let (mut scene, material) = scene();
+    for (graph, deferred) in [
+        (graph(), false),
+        (coverage_graph(), false),
+        (large_graph(), true),
+    ] {
         scene.material_mut(material).unwrap().graph = Some(graph);
         let descriptor = scene.descriptor().unwrap();
         for hardware in [false, true] {

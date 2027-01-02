@@ -1,4 +1,4 @@
-import {scheduleEditingPrefetch, editingPrefetchPlan, selectEditingTrace, MaterialPrefetch, trimTraceVariants, type ShaderPrefetch} from './materialPrefetch.js';
+import {scheduleEditingPrefetch, editingInterpreter, editingPrefetchPlan, selectEditingTrace, MaterialPrefetch, trimTraceVariants, type ShaderPrefetch} from './materialPrefetch.js';
 import type {TileRow} from './traceTiles.js';
 import {boundTraceJobs, prioritizeTraceJob, type TraceJob, getWebGPUErrorMessage, joinWebGPUErrors, isWebGPUPipelineSpecializationFailure,
   editingStructure, editingShaderCapabilities, type TraceInputs, sameTraceInputs, type TraceRequest, type TraceVariant, deviceCompileProfile, shaderCompilationNow, traceDiagnostics, requestTracePipelines, requestMaterialPipelines, traceQueryStage} from './traceCompilation.js';
@@ -36,6 +36,7 @@ import {
 import {AovPrimitiveCache} from './AovPrimitiveCache.js';
 import {WGPUAov} from './WGPUAov.js';
 import {packAovScene} from './aovScene.js';
+import {compileTraceAovs, dispatchQuery, queryBinding, queryLayout, runAov} from './traceAovs.js';
 import {aovMask, AOV_PRIMARY_MASK, AOV_ACCUMULATED_MASK, AOV_REFLECTANCE_MASK, AOV_VIEWPORT_GUIDES_BIT, VIEWPORT_AOVS, COMPACT_AOV_KINDS, type AovKind, type ViewportGuideMode} from './aov.js';
 import {proceduralEnvironmentPower} from './proceduralEnvironmentPower.js';
 import type {WGPUSkyBaker} from './WGPUSkyBaker.js';
@@ -180,7 +181,6 @@ export function packAnalyticsLightsToBuffer(lights: AnalyticLight[], texturesInd
 }
 
 class WGPURayTracePass {
-  private _acceptedEditingFamily?: string;
   private _aovPrimitiveCache = new AovPrimitiveCache();
   private _device!: GPUDevice;
   private _rayTracePipeline?: GPUComputePipeline;
@@ -214,10 +214,8 @@ class WGPURayTracePass {
     if (target !== this._activeTarget || !this._materialPrefetch) return;
     if (finished) this._materialPrefetch.finish(finished === 'offline'); else this._materialPrefetch.frame();
   }
-  private _initialFixedGraph?: string;
   private _editingRequest?: TraceRequest;
   private _editingFallbackRequest?: TraceRequest;
-  private _hasUniversalVariant = false;
   private _leanRequest?: TraceRequest & {since: number};
   /** Signatures whose background compile failed. Maintenance never retries them, since
    * nothing waits for them; a render that requests one compiles it again. */
@@ -676,27 +674,12 @@ class WGPURayTracePass {
       // Offline samples cannot use the preview's temporary constant materials.
       if (offline && this.graphs.preparing) return this.graphs.preparing;
       const request = (editing: boolean, plan: GraphPlan) => this._traceRequest(editing, plan, fallbackSignature);
-      // With editing prefetch the editing variant carries the universal graph interpreter, so
-      // once compiled it renders any lobe and graph edit; graph edits then skip the debounce.
-      let universal: {plan?: GraphPlan; request?: TraceRequest} | undefined;
+      // Only resolve the interpreter during debounce or after a cache miss.
+      let universal: TraceRequest | undefined | null;
       const editingRequest = () => {
-        if (!universal) {
-          const plan = this.shaderPrefetch === 'editing' ? this.graphs.editingPlan(this._hasUniversalVariant ? plan => {
-            const next = request(true, plan);
-            const accepted = (r: TraceRequest) => {
-              const status = this._traceVariants.get(r.signature)?.status;
-              return status === 'pending' || status === 'ready';
-            };
-            const previous = this._editingRequest;
-            // Scene bevel adds its own kernel to an already eligible family.
-            // A later calibration must not strand that family's graph edits.
-            if (accepted(next)) { this._acceptedEditingFamily = next.editingFamily; return true; }
-            if (previous?.editingFamily && accepted(previous)) this._acceptedEditingFamily = previous.editingFamily;
-            return !!next.editingFamily && next.editingFamily === this._acceptedEditingFamily;
-          } : undefined) : undefined;
-          universal = {plan, request: plan && request(true, plan)};
-        }
-        return universal.request;
+        if (universal === undefined) universal = this.shaderPrefetch === 'editing'
+          ? editingInterpreter(this.graphs, this._traceVariants, plan => request(true, plan)) ?? null : null;
+        return universal;
       };
       const editingReady = () => this._traceVariants.get(editingRequest()?.signature ?? '')?.status === 'ready';
       const graphPlan = this.graphs.candidate(!!this._rayTracePipeline, editingReady, offline);
@@ -730,23 +713,21 @@ class WGPURayTracePass {
       const lean = request(false, graphPlan);
       let chosen = lean;
       if (this.shaderPrefetch === 'editing') {
-        // Without the universal interpreter (a structure it cannot run, a slow compiler), the
-        // editing variant carries a prefetched editing interpreter or the requested graph
-        // shader, and serves edits only when the graph state installs that shader.
+        // Prefer the universal interpreter, then an eligible prefetched plan.
         const editing = editingRequest() ?? request(true, this.graphs.prefetchedEditingPlan() ?? graphPlan);
         this._editingRequest = editing.signature === lean.signature ? undefined : editing;
         // D3D12 prepares the lobe variant first; any backend can also use a ready graph-free editing fallback.
-        const fallback = universal?.plan && !graphPlan.key ? request(true, graphPlan) : undefined;
+        const fallback = editing.graphPlan.shape?.universal && !graphPlan.key ? request(true, graphPlan) : undefined;
         this._editingFallbackRequest = this._lobeVariantFirst && fallback?.signature !== editing.signature ? fallback : undefined;
         // A gated upgrade (or its verification) of the installed structures keeps tracing the
         // installed variant while the upgrade compiles.
         const tierChange = this.graphs.upgrading && !!this._activeVariant && this._activeVariant !== this._traceVariants.get(editing.signature) &&
           this._activeVariant.fallbackSignature === fallbackSignature;
-        const selection = selectEditingTrace(lean, editing, fallback, this._traceVariants, this._initialFixedGraph, !!universal?.plan, tierChange);
+        const selection = selectEditingTrace(lean, editing, this._traceVariants, fallback, tierChange);
         chosen = selection.chosen;
         this._leanRequest = selection.leanRequest;
       }
-      const {constants, structureKey, baseSignature, signature} = chosen;
+      const {constants, signature} = chosen;
       const previousVariant = this._traceVariants.get(signature);
       if(previousVariant?.status === 'failed' && previousVariant.graphKey && previousVariant.graphRevision < this.graphs.revision) this._traceVariants.delete(signature);
       const variant = this._traceVariants.get(signature) ??
@@ -772,34 +753,7 @@ class WGPURayTracePass {
       this._dispatchState = materialDispatchState(graphConstants);
       this._rtUniform.views.sceneFeatureFlags[0] = this._dispatchState.flags;
       this._installTraceVariant(variant, pipelineInputs);
-      if (graphPlan.shape?.fixed) this._initialFixedGraph ??= graphPlan.key;
-      // Background compile of the editing interpreter (see MaterialGraphState.prefetch); an
-      // editing variant with the universal interpreter covers it.
-      const prefetch = this.shaderPrefetch === 'off' || editingRequest() ? undefined : this.graphs.prefetch(this._activeCompiles + this._queuedCompiles.length);
-      if (prefetch && JSON.stringify(materialGraphConstants(this._constants, prefetch, geometry)) === JSON.stringify(graphConstants)) {
-        if (this.shaderPrefetch === 'editing') {
-          // The editing variant compiles it, with every lobe (see _maintainShaderPrefetch).
-          this._editingRequest = request(true, prefetch);
-        } else {
-          const prefetchSignature = baseSignature + '\n' + graphShaderKey(prefetch);
-          if (!this._traceVariants.has(prefetchSignature))
-            this._startTraceVariant(prefetchSignature, constants, {...chosen, graphPlan: prefetch,
-              structureKey: JSON.stringify({...JSON.parse(structureKey), graph: graphShaderKey(prefetch)})}, 'prefetch');
-        }
-      }
-      if (this.shaderPrefetch !== 'off' && !this._transport && !this._causticKey) {
-        const plan = editingPrefetchPlan(this.shaderPrefetch, graphPlan, universal?.plan ?? this.graphs.prefetchedEditingPlan() ?? graphPlan, this._constants,
-          {followUp: !!variant.idlePrefetch, runtimeVertexLayout: !!this._rtUniform.vertexLayout, chosenIsLean: chosen === lean, editingRequest: this._editingRequest, leanRequest: this._leanRequest});
-        (this._materialPrefetch ??= new MaterialPrefetch()).prepare({
-          queue: this._device.queue, variants: this._traceVariants, failed: this._failedPrefetch,
-          ready: running => this._activeCompiles === running && !this._queuedCompiles.length && !this._pendingMaterialUpdate,
-          source: chosen === lean ? variant : undefined, first: plan.first, parallelism: plan.parallelism, candidates: plan.candidates,
-          displacement: enabled => this._traceRequest(true, plan.plan, fallbackSignature, this._constants, enabled),
-          request: scene => this._traceRequest(plan.editing, plan.plan, fallbackSignature, scene), start: r => this._startTraceVariant(r.signature, r.constants, r, 'prefetch')
-        });
-      }
-      // Let the first fixed lean frame submit before the next update or idle job starts the queue.
-      if (!graphPlan.shape?.fixed || chosen !== lean) this._maintainShaderPrefetch();
+      if (this.shaderPrefetch !== 'off') this._prepareMaterialEdits(lean, chosen, variant);
     } catch (error) {
       this._resourceError = error;
       this._needsUpdateBindGroups = true;
@@ -807,8 +761,41 @@ class WGPURayTracePass {
     }
   }
 
+  private _prepareMaterialEdits(lean: TraceRequest, chosen: TraceRequest, variant: TraceVariant) {
+    const {graphPlan, fallbackSignature} = lean;
+    const chosenIsLean = chosen === lean;
+    const editing = this.shaderPrefetch === 'editing';
+    const prefetch = !this._editingRequest?.graphPlan.shape?.universal &&
+      this.graphs.prefetch(this._activeCompiles + this._queuedCompiles.length);
+    const target = prefetch ? this._traceRequest(editing, prefetch, fallbackSignature) : undefined;
+    if (editing && target) this._editingRequest = target;
+    if (!this._transport && !this._causticKey) {
+      const plan = editingPrefetchPlan(this.shaderPrefetch, graphPlan, this._constants, {
+        runtimeVertexLayout: !!this._rtUniform.vertexLayout, chosenIsLean, editingRequest: this._editingRequest
+      });
+      (this._materialPrefetch ??= new MaterialPrefetch()).prepare({
+        queue: this._device.queue, variants: this._traceVariants, failed: this._failedPrefetch,
+        ready: running => this._activeCompiles === running && !this._queuedCompiles.length && !this._pendingMaterialUpdate,
+        source: chosenIsLean ? variant : undefined, first: target ?? plan.first, parallelism: plan.parallelism, candidates: plan.candidates,
+        displacement: enabled => this._traceRequest(true, plan.plan, fallbackSignature, this._constants, enabled),
+        request: scene => this._traceRequest(plan.editing, plan.plan, fallbackSignature, scene),
+        start: request => this._startPrefetch(request)
+      });
+    }
+    // Let the first fixed lean frame submit before starting the editing queue.
+    if (!graphPlan.shape?.fixed || !chosenIsLean) this._maintainShaderPrefetch();
+  }
+
+  private _startPrefetch(request: TraceRequest) {
+    return this._startTraceVariant(request.signature, request.constants, request, 'prefetch');
+  }
+
   private _traceRequest(editing: boolean, plan: GraphPlan, fallbackSignature: string, scene = this._constants, displacement = this._hasDisplacement): TraceRequest {
     const geometry = this._preparedMeshData?.geometry;
+    if (displacement !== this._hasDisplacement && !this._rtUniform.vertexLayout && this._preparedMeshData) {
+      const layout = compactVertexLayout(this._preparedMeshData.geometries, displacement, !!scene.COLOR_FLOAT);
+      scene = {...scene, ...layout.constants};
+    }
     const planConstants = materialGraphConstants(scene, plan, geometry);
     const inlineGraph = !editing && canInlineGraphPlan(plan);
     const universalGraph = !!plan.shape?.universal;
@@ -819,7 +806,7 @@ class WGPURayTracePass {
     if (runtimeVertexLayout && plan.shape?.fixed && !source.SPECTRAL) source.HAS_BEVEL = true;
     const hasAlpha = Boolean(source.HAS_ALPHA_BLEND) && this._alphaBlendStrategy === 'deterministic-source-over';
     const viewportCapture = !source.HAS_VOLUMES && (editing || this._viewportGuides);
-    if (plan.key && viewportCapture) requireViewportGuides(source, hasAlpha);
+    if ((plan.key || universalGraph) && viewportCapture) requireViewportGuides(source, hasAlpha);
     const requiredCapabilities = retainedShaderCapabilities(source);
     const constants: Record<string, boolean | number> = {...source, ...requiredCapabilities};
     const hasSceneAlpha = Boolean(constants.HAS_ALPHA);
@@ -863,9 +850,8 @@ class WGPURayTracePass {
     const constantEntries = pipelineConstantsKeys.map((key) => [key, constants[key]]);
     const baseSignature = JSON.stringify({...structure, defineCode, constants: constantEntries});
     const editingFamily = canonical ? JSON.stringify({...structure, defineCode,
-      constants: constantEntries.filter(([key]) => key !== 'HAS_BEVEL'), graph: graphShaderKey(plan)}) : undefined;
-    // Interpreted structures share one shader key, so a structure-set change
-    // reuses the installed variant and only uploads programs.
+      constants: constantEntries.filter(([key]) => key !== 'HAS_BEVEL'), graph: graphShaderKey(plan)}) : editing && plan.shape?.fixed ? baseSignature : undefined;
+    // The open graphPass reads the installed programs from the material buffer.
     const signature = graphShaderKey(plan) ? baseSignature + '\n' + graphShaderKey(plan) : baseSignature;
     return {inlineGraph, viewportCapture, hasDisplacement: structure.hasDisplacement, constants, hasAlpha, hasSceneAlpha, defineCode, pipelineConstantsKeys, structureKey, capabilities, baseSignature, signature, editingFamily,
       world: this._sceneEnvironment?.world, worldKey: structure.worldKey, graphPlan: plan, fallbackSignature, continuation: structure.continuation, lightTree: structure.lightTree, blasLayoutMask: structure.blasLayoutMask, captureReflections: this._captureReflections, runtimeVertexLayout};
@@ -878,7 +864,7 @@ class WGPURayTracePass {
     if (!plan) return;
     const r = this._traceRequest(true, plan, '');
     this._editingRequest = r;
-    if (!this._traceVariants.has(r.signature)) this._startTraceVariant(r.signature, r.constants, r, 'prefetch');
+    if (!this._traceVariants.has(r.signature) && !this._failedPrefetch.has(r.signature)) this._startPrefetch(r);
   }
 
   /** Editing prefetch upkeep, one background compile at a time: the lean variant once the
@@ -887,20 +873,23 @@ class WGPURayTracePass {
   private _maintainShaderPrefetch() {
     if (this.shaderPrefetch !== 'editing' || !this._activeVariant || (this._activeVariant.idlePrefetch && !this._leanRequest)) return;
     const idle = this._activeCompiles + this._queuedCompiles.length === 0;
-    const start = (r: TraceRequest) => this._startTraceVariant(r.signature, r.constants, r, 'prefetch');
     const lean = this._leanRequest;
     if (lean) {
       const variant = this._traceVariants.get(lean.signature);
       if (variant?.status === 'ready') { this._leanRequest = undefined; this._activeInputs = undefined; }
       else if (variant?.status === 'failed' || this._failedPrefetch.has(lean.signature)) this._leanRequest = undefined;
-      else if (!variant && idle && performance.now() - lean.since >= EDITING_SETTLE_MS) start(lean);
+      else if (!variant && idle && performance.now() - lean.since >= EDITING_SETTLE_MS) this._startPrefetch(lean);
       return;
     }
+    if (!idle) return;
     const editing = this._editingRequest;
-    const fallback = this._editingFallbackRequest;
-    if (fallback && idle && !this._traceVariants.has(fallback.signature) && !this._failedPrefetch.has(fallback.signature) &&
-        this._traceVariants.get(editing?.signature ?? '')?.status !== 'ready') { start(fallback); return; }
-    if (editing && idle && !this._traceVariants.has(editing.signature) && !this._failedPrefetch.has(editing.signature)) start(editing);
+    if (!editing || this._traceVariants.get(editing.signature)?.status === 'ready') return;
+    for (const request of [this._editingFallbackRequest, editing]) {
+      if (request && !this._traceVariants.has(request.signature) && !this._failedPrefetch.has(request.signature)) {
+        this._startPrefetch(request);
+        return;
+      }
+    }
   }
 
   /** Runs only for a ready variant, without yielding, so tracing can start in this call. */
@@ -946,14 +935,12 @@ class WGPURayTracePass {
   /** Snapshots everything compilation needs. The task must not read mutable pass state afterwards. */
   private _startTraceVariant(signature: string, constants: Record<string, boolean | number>, shader: TraceRequest,
     role: CompileRole = 'edit') {
-    this._hasUniversalVariant ||= !!shader.graphPlan.shape?.universal;
-    if (shader.editingFamily) this._acceptedEditingFamily = shader.editingFamily;
     const shareSpectralPrefix = Boolean(constants.SPECTRAL) && this._shareSpectralPrefix;
     const bake = this._bakePipelineConstants, bindless = this._bindless;
     const runtimeVertexLayout = (!!shader.graphPlan.shape?.universal || !!shader.runtimeVertexLayout) && !!this._rtUniform.vertexLayout;
     const hasDisplacement = shader.hasDisplacement, blasLayoutMask = shader.blasLayoutMask ?? this._blasLayoutMask;
     const lightTracing = this._lightTracing, photonMapping = this._photonMapping;
-    const unifiedEditingQueries = runtimeVertexLayout && bake && graphCompilerBackend() === 'd3d12' &&
+    const preferUnifiedQueries = !!shader.graphPlan.shape?.universal && runtimeVertexLayout && bake && graphCompilerBackend() === 'd3d12' &&
       !constants.SPECTRAL && !shader.hasAlpha && blasLayoutMask === 1 && !this._transport && !this._causticKey && !lightTracing && !photonMapping;
     const causticKey = this._causticKey, transport = this._transport;
     const {hasAlpha, hasSceneAlpha, defineCode, pipelineConstantsKeys, captureReflections} = shader;
@@ -961,9 +948,9 @@ class WGPURayTracePass {
     const lightEmitter = lightTracing ? this._causticLight ??= new (getCausticsRuntime()!.WGPUCausticLightPass)(this._device) : undefined;
     const photonEmitter = photonMapping ? this._photonMap?.emission : undefined;
     const continuation = shader.continuation && continuationMode(shader.continuation, this._device.limits, constants, WORKGROUP_SIZE,
-      !!(!bake || hasAlpha || unifiedEditingQueries || bindless || captureReflections || transport || causticKey || lightTracing || photonMapping || causticDiagnostics.debugGroup >= 0));
+      !!(!bake || hasAlpha || preferUnifiedQueries || bindless || captureReflections || transport || causticKey || lightTracing || photonMapping || causticDiagnostics.debugGroup >= 0));
     const variant: TraceVariant = {
-      continuation,
+      continuation, editingFamily: shader.editingFamily,
       graphKey: graphShaderKey(shader.graphPlan), graphRevision: this.graphs.revision, fallbackSignature: shader.fallbackSignature,
       status: 'pending', capabilities: shader.capabilities, structureKey: shader.structureKey,
       settled: undefined!, diagnostics: traceDiagnostics(false)
@@ -976,17 +963,17 @@ class WGPURayTracePass {
       // group 0. Disable lit graph emission at every hit until emitter points can
       // evaluate it too; surface and unlit graph outputs remain enabled.
       if (shader.world) await loadMaterialGraphRuntime();
-      const hooks = (split: boolean) => ({
+      const materialHooks = {
         ...materialGraphShader(shader.graphPlan, !!constants.USE_ANISOTROPY_DIRECTIONS || !!constants.USE_COAT_NORMAL_FRAMES, !lightTracing && !photonMapping, shader.world,
-          split && !shader.inlineGraph && shader.graphPlan.key && !continuation && !bindless && !transport && !causticKey &&
-          !captureReflections && bake && !unifiedEditingQueries &&
+          !this._materialRejected && !shader.inlineGraph && (shader.graphPlan.key || shader.graphPlan.shape?.universal) && !continuation && !bindless && !transport && !causticKey &&
+          !captureReflections && bake &&
           !lightTracing && !photonMapping && causticDiagnostics.debugGroup < 0 &&
           fitsMaterialQueue(device.limits, WORKGROUP_SIZE) ? materialQueueOptions(constants, constants.SAMPLING_PATTERN, hasAlpha, {runtimeVertexLayout, lightTree: shader.lightTree, compactHit: !hasDisplacement}) : undefined, shader.inlineGraph),
         packedEnergyLut: true,
         materialXNormals: !!constants.USE_MATERIALX_NORMAL_MAPS,
         causticGraphFlags
-      });
-      const materialHooks = hooks(!this._materialRejected);
+      };
+      const unifiedEditingQueries = preferUnifiedQueries && !materialHooks.deferred;
       const splitGuide = !materialHooks.deferred && !!(Number(constants.MATERIAL_CAPABILITIES) & MATERIAL_SHADER_CAPABILITIES.transmission) &&
         !continuation && !bindless && !photonMapping && !lightTracing && !hasAlpha && !transport &&
         supportsSplitGuides(this._device.limits, constants);
@@ -1001,7 +988,7 @@ class WGPURayTracePass {
       const moduleKey = JSON.stringify([splitGuide, shader.viewportCapture, shader.inlineGraph, shader.worldKey, shader.lightTree, graphShaderKey(shader.graphPlan), causticKey, !!bindless, shareSpectralPrefix, Boolean(constants.SPECTRAL), hasAlpha, hasSceneAlpha, hasDisplacement, unifiedEditingQueries,
         constants.USE_ANISOTROPY_DIRECTIONS, constants.USE_COAT_NORMAL_FRAMES, blasLayoutMask, defineCode, pipelineConstantsKeys,
         bake && pipelineConstantsKeys.map((key) => constants[key]), ...(captureReflections ? ['reflections'] : [])]) + (continuation ?? '') + (materialHooks.deferred ? '/material' : '');
-      const generate = (materialHooks: ReturnType<typeof hooks>) =>
+      const generate = () =>
         wgpuShaderSource(
           constants,
           {
@@ -1039,7 +1026,7 @@ class WGPURayTracePass {
         );
       let source = this._traceModules.get(moduleKey);
       if (!source) {
-        let code = generate(materialHooks);
+        let code = generate();
         if (bindless) code = bindlessShaderSource(code, this._textureSelection.support!.enable);
         variant.diagnostics.sourceGenerationTimeMs = shaderCompilationNow() - startedAt;
         const moduleStartedAt = shaderCompilationNow();
@@ -1084,7 +1071,7 @@ class WGPURayTracePass {
       try {
         const [[main, guide], stages] = await Promise.all([request, graphRequest]);
         pipeline = main;
-        if (stages) variant.material = materialStages(stages, constants, materialHooks, guide);
+        if (stages) variant.material = materialStages(stages, materialHooks, guide);
         else variant.guidePipeline = guide;
         // Calibrates this device's compile speed (cache hits and queueing are detected there).
         const {ms, overlapMs} = clock.end(timing, shaderCompilationNow());
@@ -1114,7 +1101,7 @@ class WGPURayTracePass {
         lightEmitter?.prepare(lightSource!, groups, !!bindless),
         photonEmitter?.prepare(photonSource!, groups, !!bindless)
       ]);
-      const depthCompute = deferred ? traceQueryStage(this._shaderCache, () => generate(hooks(false))) : {module, constants: pipelineConstants};
+      const depthCompute = traceQueryStage(pipeline, {module, constants: pipelineConstants});
       Object.assign(variant, {pipeline, lightEmitter: light, photonEmitter: photon, depthCompute});
     };
     const finishDiagnostics = (status: 'ready' | 'failed', error?: string) => {
@@ -1180,14 +1167,20 @@ class WGPURayTracePass {
     }
   }
 
-  private _prepareAovPipelines(kinds: readonly AovKind[], compact = false) {
-    const trace = this._rayTracePipeline;
-    if (!trace || !this._depthCompute) return;
+  private _queryQueue() {
+    const material = this._activeVariant?.material, queue = this._queues?.current;
+    if (material && queue) return {material, queue, layered: this._dispatchState.layered};
+  }
+
+  private _prepareAovPipelines(kinds: readonly AovKind[], compact: boolean, variant?: TraceVariant) {
+    const trace = variant ? variant.pipeline : this._rayTracePipeline;
+    const stage = variant ? variant.depthCompute : this._depthCompute;
+    if (!trace || !stage) return;
     const reflectance = (aovMask(kinds) & AOV_REFLECTANCE_MASK) !== 0;
     let stages = this._aovPipelines.get(trace);
     if (!stages) this._aovPipelines.set(trace, stages = new WeakMap());
-    let variants = stages.get(this._depthCompute);
-    if (!variants) { variants = new Map(); stages.set(this._depthCompute, variants); }
+    let variants = stages.get(stage);
+    if (!variants) { variants = new Map(); stages.set(stage, variants); }
     const primary = (aovMask(kinds) & AOV_PRIMARY_MASK) !== 0;
     const key = Number(reflectance) + Number(compact)*2 + Number(primary)*4;
     let pipelines = variants.get(key);
@@ -1195,26 +1188,21 @@ class WGPURayTracePass {
       pipelines = {};
       variants.set(key, pipelines);
       const pending = pipelines;
-      const textures = this._bindless, groupIndex = textures ? 2 : 3;
-      const output = this._device.createBindGroupLayout({entries: [
-        {binding: 5, visibility: GPUShaderStage.COMPUTE, buffer: {type: 'storage'}},
-        {binding: 6, visibility: GPUShaderStage.COMPUTE, buffer: {type: 'storage'}},
-        {binding: 7, visibility: GPUShaderStage.COMPUTE, buffer: {type: 'read-only-storage'}},
-        {binding: 8, visibility: GPUShaderStage.COMPUTE, buffer: {type: 'uniform'}},
-        {binding: 9, visibility: GPUShaderStage.COMPUTE, buffer: {type: 'read-only-storage'}}
-      ]});
-      const descriptor = {bindGroupLayouts: Array.from({length: groupIndex}, (_, i) => trace.getBindGroupLayout(i)).concat(output)};
-      const layout = this._device.createPipelineLayout(textures ? resourceTableLayout(descriptor) : descriptor);
-      const compute = {...this._depthCompute, constants: {...this._depthCompute.constants, DEPTH_QUERY_MODE: 1, AOV_REFLECTANCE: reflectance ? 1 : 0, AOV_COMPACT: compact ? 1 : 0, AOV_PRIMARY: primary ? 1 : 0}};
-      // Keep the UI responsive during first use, and reuse both variants across
-      // preview/final target changes rather than recreating synchronous pipelines.
-      void Promise.all([
-        this._shaderCache.createComputePipelineAsync({label: 'AOV accumulation', layout, compute: {...compute, entryPoint: 'aovTrace'}}),
-        this._shaderCache.createComputePipelineAsync({label: 'AOV center', layout, compute: {...compute, entryPoint: 'aovTraceCenter'}})
-      ]).then(([accumulation, center]) => { pending.accumulation = accumulation; pending.center = center; },
-        error => { pending.error = error; this._aovPipelinesFailed = true; });
+      void compileTraceAovs(this._device, this._shaderCache, trace, stage, {queued: !!(variant ?? this._activeVariant)?.material, bindless: !!this._bindless, reflectance, compact, primary})
+        .then(([accumulation, center]) => { pending.accumulation = accumulation; pending.center = center; },
+          error => { pending.error = error; this._aovPipelinesFailed = true; });
+      // Prepare only the AOV layouts the camera actually uses. The editing trace
+      // can finish after the last sample, when there are no more update ticks.
+      const request = this._editingRequest;
+      const editing = request?.graphPlan.shape?.universal && this._traceVariants.get(request.signature);
+      if (!variant && editing && editing.pipeline !== trace) {
+        void editing.settled.then(() => {
+          if (!this._disposed && editing.status === 'ready' && this._editingRequest?.signature === request.signature)
+            this._prepareAovPipelines(kinds, compact, editing);
+        });
+      }
     }
-    if (pipelines.error) throw pipelines.error;
+    if (!variant && pipelines.error) throw pipelines.error;
     return pipelines;
   }
 
@@ -1234,7 +1222,7 @@ class WGPURayTracePass {
     state.resize(resolution?.width ?? this._width, resolution?.height ?? this._height, compact,
       (aovMask(kinds) & AOV_PRIMARY_MASK) !== 0, this._captureReflections,
       viewportGuides ? guideRecordBinding(this._outAlbedoBuffer, this._width * this._height) : undefined);
-    const textures = this._bindless, groupIndex = textures ? 2 : 3;
+    const textures = this._bindless;
     const target = Math.min(samples, cap);
     if (state.centerReady && state.samples >= target) return true;
     if (!state.frame) {
@@ -1249,22 +1237,10 @@ class WGPURayTracePass {
     }
     this._device.queue.writeBuffer(this._uniforms.rtUniform, 0, this._rtUniform.buffer);
     this._device.queue.writeBuffer(this._uniforms.cameraUniform, 0, this._cameraUniformData());
-    const device = this._device;
-    const run = (pipeline: GPUComputePipeline, sample: number) => {
-      // A fresh uniform for each queued dispatch keeps batch samples independent.
-      const parameters = device.createBuffer({size: 16, usage: GPUBufferUsage.UNIFORM, mappedAtCreation: true});
-      new Uint32Array(parameters.getMappedRange()).set([state.width, state.height, sample, aovMask(kinds) | (viewportGuides ? AOV_VIEWPORT_GUIDES_BIT : 0)]); parameters.unmap();
-      const history = viewportGuides ? guideRecordBinding(this._outNormalBuffer, state.width * state.height) : {buffer: state.previousCenter!};
-      const output = device.createBindGroup({layout: pipeline.getBindGroupLayout(groupIndex), entries: [
-        {binding: 5, resource: state.accumulationBinding}, {binding: 6, resource: {buffer: state.center!}},
-        {binding: 7, resource: {buffer: state.scene!}}, {binding: 8, resource: {buffer: parameters}}, {binding: 9, resource: history}
-      ]});
-      const encoder = device.createCommandEncoder({label: 'AOV'}), pass = encoder.beginComputePass();
-      if (textures?.table) setResourceTable(pass, textures.table);
-      pass.setPipeline(pipeline); for (let i = 0; i < groupIndex; i++) pass.setBindGroup(i, groups[i]);
-      pass.setBindGroup(groupIndex, output); pass.dispatchWorkgroups(Math.ceil(state.width/8), Math.ceil(state.height/8)); pass.end();
-      device.queue.submit([encoder.finish()]); parameters.destroy();
-    };
+    const history = viewportGuides ? guideRecordBinding(this._outNormalBuffer, state.width * state.height) : {buffer: state.previousCenter!};
+    const mask = aovMask(kinds) | (viewportGuides ? AOV_VIEWPORT_GUIDES_BIT : 0);
+    const run = (pipeline: GPUComputePipeline, sample: number) =>
+      runAov(this._device, pipeline, groups, state, sample, mask, history, textures, this._queryQueue());
     if (!state.centerReady) { if (!compact) run(pipelines.center, 0); state.centerReady = true; state.history.accept(state.frame); }
     if ((aovMask(kinds) & AOV_ACCUMULATED_MASK) === 0) state.samples = target;
     while (state.samples < target) { run(pipelines.accumulation, state.samples); state.samples++; }
@@ -1294,6 +1270,7 @@ class WGPURayTracePass {
       const outputLayout = this._shaderCache.createBindGroupLayout({
         label: 'Depth query output',
         entries: [
+          ...queryLayout(!!this._activeVariant?.material),
           { binding: 0, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } },
           { binding: 4, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'uniform' } }
         ]
@@ -1323,17 +1300,16 @@ class WGPURayTracePass {
       usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
     try {
       device.queue.writeBuffer(params, 0, packed);
+      const queued = this._queryQueue();
       const outputGroup = device.createBindGroup({ layout: pipeline.getBindGroupLayout(textures ? 2 : 3), entries: [
+        ...queryBinding(queued),
         { binding: 0, resource: { buffer: output } },
         { binding: 4, resource: { buffer: params } }
       ] });
       const encoder = device.createCommandEncoder({ label: 'Depth query' });
       const pass = encoder.beginComputePass();
       if (textures?.table) setResourceTable(pass, textures.table);
-      pass.setPipeline(pipeline);
-      for (let i = 0; i < (textures ? 2 : 3); i++) pass.setBindGroup(i, groups[i]);
-      pass.setBindGroup(textures ? 2 : 3, outputGroup);
-      pass.dispatchWorkgroups(1);
+      dispatchQuery(pass, pipeline, groups, textures ? 2 : 3, outputGroup, 1, 1, queued);
       pass.end();
       encoder.copyBufferToBuffer(output, 0, readback, 0, bytes);
       device.queue.submit([encoder.finish()]);
@@ -2435,8 +2411,7 @@ class WGPURayTracePass {
     // Displacement geometry and its CPU BVH bounds must use the same normal.
     // Preserve f32 normals in these scenes, avoiding quantization outside bounds.
     const attributeLayout = compactVertexLayout(res.geometries, materials.some(m => !!m.displacementMap));
-    const {stride, offsets} = attributeLayout;
-    const vertexWords = res.geometries.reduce((sum, g) => sum + g.vertexCount, 0) * stride;
+    const {stride, offsets, vertexWords} = attributeLayout;
     const materialWords = attributeLayout.constants.HAS_TRIANGLE_MATERIAL ? this._bvhDataBytes / 16 : 0;
     const appendVertexStart = previousPrepared && previousAttributes && !attributeLayout.constants.HAS_TRIANGLE_MATERIAL &&
       previousPrepared.geometries.length < res.geometries.length &&
@@ -2445,7 +2420,6 @@ class WGPURayTracePass {
       ? previousPrepared.geometries.reduce((sum, geometry) => sum + geometry.vertexCount, 0) : 0;
     const attrBufferData = new Uint32Array(vertexWords + materialWords);
     if (appendVertexStart) attrBufferData.set(previousAttributes!.subarray(0, appendVertexStart * stride));
-    attributeLayout.constants.MATERIALINDEX_OFF = vertexWords;
     for (let geometryIndex = 0; geometryIndex < res.geometries.length; geometryIndex++) {
       const geometry = res.geometries[geometryIndex];
       if (appendVertexStart && geometryIndex < previousPrepared!.geometries.length) continue;

@@ -32,9 +32,12 @@ export function materialDispatchState(constants: Record<string, boolean | number
   const mask = Number(constants.MATERIAL_CAPABILITIES);
   const transmission = !!(mask & MATERIAL_SHADER_CAPABILITIES.transmission);
   const flags = wgpuSceneFeatureFlags(constants) | (transmission ? ACTIVE_TRANSMISSION_BIT : 0);
-  const opaque = !constants.HAS_ALPHA && !constants.HAS_SUBSURFACE && !transmission;
+  // Cached editing shaders support cutouts even when the current scene
+  // has none. Only active coverage requires multiple layers per guide hit.
+  const alpha = !!constants.HAS_ALPHA;
+  const opaque = !alpha && !constants.HAS_SUBSURFACE && !transmission;
   const replay = !!constants.HAS_VOLUMES && (!!constants.HAS_ALPHA || !!(mask & MATERIAL_SHADER_CAPABILITIES.metal));
-  return {flags, opaque, replay, transmission};
+  return {flags, opaque, replay, transmission, alpha, layered: alpha || !!constants.HAS_SHADOW_CATCHER};
 }
 
 export function updateSceneShaderCapabilities(constants: Record<string, boolean | number>) {

@@ -93,13 +93,13 @@ export function requestTracePipelines(cache: WGPUShaderCache, layout: GPUPipelin
   }));
 }
 
-// AOV and depth queries have no saved beauty hit. Only build their inline
-// module on first use. Deferred beauty variants always bake their constants.
-export function traceQueryStage(cache: Pick<WGPUShaderCache, 'createShaderModule'>, source: () => string): GPUProgrammableStage {
-  let module: GPUShaderModule | undefined;
-  return {get module() {
-    return module ??= cache.createShaderModule({label: 'Trace queries', code: source()});
-  }};
+// A new graph evaluator leaves all entry points in the trace module intact.
+const queryStages = new WeakMap<GPUComputePipeline, GPUProgrammableStage>();
+export function traceQueryStage(trace: GPUComputePipeline, stage: GPUProgrammableStage) {
+  const cached = queryStages.get(trace);
+  if (cached) return cached;
+  queryStages.set(trace, stage);
+  return stage;
 }
 
 // A graph key can contain the complete graph. Keep the original strings
@@ -116,6 +116,7 @@ export function sameTraceInputs(previous: TraceInputs | undefined, next: TraceIn
 /** One compiled shader configuration. Its compilation task owns all of these fields. */
 export interface TraceVariant {
   idlePrefetch?: 'unused' | 'adopted';
+  editingFamily?: string;
   material?: MaterialStages;
   guidePipeline?: GPUComputePipeline;
   continuation?: TraceContinuation;

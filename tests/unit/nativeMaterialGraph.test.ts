@@ -1,3 +1,5 @@
+import {materialLimits} from '../../native/src/volume-target.js';
+import {CONTINUATION} from '../../native/src/layout.js';
 import {materialDispatchState} from '../../src/renderer/shaderCapabilities.js';
 import {ACTIVE_TRANSMISSION_BIT} from '../../src/renderer/WGPUSceneFeatures.js';
 import {createPlaneGeometry} from '../../src/util/commonGeometry.js';
@@ -66,6 +68,21 @@ describe('native material graph preparation',()=>{
         const edited=nativeGraphPlan([painted,glass]);
         expect(edited.key).toBe(initial.key);
         expect(edited.opaque).toBe(false);
+    });
+    it('uses live alpha coverage for guide waves even when the scene retains alpha support', () => {
+        const glass = new NativeMaterial({transmissionWeight: 1});
+        const paint = raw(normalizeGraph(author()), false);
+        const limits = () => materialLimits({
+            graphs: nativeGraphPlan([paint, glass]), constants: {HAS_ALPHA: true},
+            variantFlags: 0, isEmpty: false, hardware: false, opaqueClosest: false,
+            features: {hasDisplacement: false, hasAlpha: false, hasSceneAlpha: true,
+                hasAnisotropyDirections: false, hasCoatNormals: false, blasLayoutMask: 1}
+        }, 4, CONTINUATION.SPATIAL_GUIDES, 128)!.waves;
+        const solid = limits();
+        glass.alphaMode = 'blend';
+        expect(limits()).toBeGreaterThan(solid);
+        glass.alphaMode = 'opaque';
+        expect(limits()).toBe(solid);
     });
     it('packs the browser parameter and topology contract for every supported node/type',()=>{
         for(const {label,graph,authored} of materialGraphFixtures()) {

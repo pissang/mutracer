@@ -41,7 +41,7 @@ export function materialLimits(scene: SceneShader, bounces: number, variants: nu
   // reserve the extra lobe walks for targets that actually request them.
   const guides = !!(variants & (V.SPATIAL_GUIDES | VIEWPORT.CAPTURE_VARIANT));
   return {stride, waves: materialWaveLimit(bounces, !!scene.constants.HAS_VOLUMES, !!scene.graphs?.opaque,
-    scene.constants.HAS_VOLUMES ? scene.graphs?.volumeReplay : guides && !scene.graphs?.opaque, !!scene.constants.HAS_ALPHA, MAX_PATH_EVENTS_NATIVE)};
+    scene.constants.HAS_VOLUMES ? scene.graphs?.volumeReplay : guides && !scene.graphs?.opaque, scene.graphs?.alpha, MAX_PATH_EVENTS_NATIVE)};
 }
 
 // Specialized packets identify the selected mode and material dispatch limits.

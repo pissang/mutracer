@@ -900,7 +900,6 @@ label: 'Render complete image', size: { width, height }, format: displayTexture.
       sampleCount < batchTarget &&
       sampleCount < renderSampleTarget
     );
-
     readbacks.submitted();
     // Preserve the tile schedule. Publish the batch only after every header is verified.
     if (receipts.length) { sampleCount = frameSampleCount; return true; }
@@ -1627,6 +1626,7 @@ label: 'Render complete image', size: { width, height }, format: displayTexture.
     setRealtimeDeferPostProcess(defer) { realtimeDeferPostProcess = defer; },
     getRealtimeSampleTime() { return lastGpuTraceTiming?.estimatedFullFrameTimeMs; },
     getRealtimeTileTime() { return lastGpuTraceTiming?.tileTimePerSampleMs; },
+    pendingTraceBatch() { return isFirstFrame || offlineSamplesPerBatch ? undefined : readbacks.pendingBatch; },
     pendingTraceChecks() { return isFirstFrame ? undefined : pendingMaterialChecks(receipts); },
     whenTraceAvailable() { return traceQueue.whenAvailable(); },
     get presentationComplete() { return !!presentationTexture || (!!execution?.viewportGuides && resolvedSamples > 0); },
