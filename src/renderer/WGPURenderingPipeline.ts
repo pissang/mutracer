@@ -668,7 +668,7 @@ out_color[globalId.x + globalId.y * u32(imageSize.x)] = rgba;
       catcherBackgroundTex: catcherBackgroundTexture,
       flatBackgroundMaskTex: reconstructed ?? getFrameInput('albedo'),
       shadowCatcherTex: shadowCatcherTexture,
-      // Use color texture as placeholder
+      guideBackgroundTex: getFrameInput('catcherBackground'),
       bloomTex: bloomEnabled && bloomPass ? bloomPass.getOutput() : colorTexture
     });
     if (denoiseValid && !denoisedHDR && denoisedDisplayLinear && denoisedTexture) {

@@ -103,7 +103,9 @@ the one for long surface paths, have independent eligibility rules.
 The native host selects [viewport capture](./metal-denoising-guides.md#webgpu-trace-and-guide-dispatch)
 per target. Ordinary and spatial renders can reuse a pipeline. The first
 temporal preview of a surface scene can compile a second pipeline. Numeric
-edits retain the graph key.
+edits reuse the installed programs and update the parameter buffer. Within
+a scene, targets with the same queue layout and traversal reuse generated
+material code.
 
 For queued graphs, native AOVs, picking and inline retries share a surface
 decoder. An edit that changes only the surface operations can reuse those
@@ -129,6 +131,13 @@ current program and terminal mask from the material buffer. If a new
 connection or output fits the warmed layout and interpreter limits, the
 renderer only updates buffer data. A fixed evaluator can recompile just
 `graphPass` when the trace module, queue record and bindings stay compatible.
+
+With runtime vertex offsets, the universal queue warms two camera kernels.
+The full kernel handles displacement, bevel and graph-driven opacity,
+including shadow opacity. The smaller kernel can take over when none of
+these features is active. It shares the evaluator, guides and AOV pipelines
+with the full kernel. The first frame can use the full kernel while the
+smaller one compiles. Pausing a graph edit does not switch evaluators.
 
 AOVs and picking trace their own rays. They enqueue their own hits and
 resume at the original pixel and layer, so jitter, lens sampling, cutout
@@ -487,7 +496,7 @@ is metadata and is not part of the universal pipeline's cache identity.
 | TLAS/BLAS stacks | Fix both to the supported maximum of 64 entries: 512 bytes of private integer arrays in BVH2, rather than the scene's smaller arrays. This is storage size, not a register-pressure measurement. |
 | Vertex offsets, formats, UV/color/tangent presence, triangle-material offset | Read the existing two uniform vec4s; CPU vertex packing is unchanged. `POSITION_OFF` is always zero in compact packing. Lean kernels retain static offsets. |
 | Displacement and frames | Include displacement traversal, UV1, tangent/anisotropy and coat-normal frames. Material data gates their use. |
-| Material bevel | `HAS_BEVEL` follows the scene. First use compiles a compatible editing variant; removing bevel can reuse the earlier variant. `BEVEL_SAMPLES` remains an independent quality key. |
+| Material bevel | A warmed universal queue with runtime offsets selects the full trace. Static layouts can compile on first use. `BEVEL_SAMPLES` remains an independent quality key. |
 | Scene/material capabilities | Include every lobe, texture slot, shadow catcher and environment support; material data and the existing scene-feature uniform gate execution. |
 | Lights | Include every analytic type and emissive triangles. Counts and light records already use runtime storage; the unused uniform-light capacity stays 64. |
 | UDIM and MaterialX normal maps | Enable their readers permanently; tile/color flags and tagged normal indices select the actual behavior. Unused `NUM_UDIM_MAPS` and per-slot counts do not enter the source/key. |

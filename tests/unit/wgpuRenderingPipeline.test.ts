@@ -831,6 +831,21 @@ it('keeps a canvas configured for a new pipeline while the disposed one waits fo
   expect(configured).toBe(false);
 });
 
+it('keeps the raw catcher guide while presenting an earlier progressive HDR denoise', async () => {
+  const pipeline = createPipeline(false);
+  vi.spyOn(mocks.TracePass.latest, 'hasShadowCatcher').mockReturnValue(true);
+  pipeline.activate(); pipeline.trace(new Camera({projection: 'perspective'}), 1); pipeline.drawPostProcess();
+  const compose = mocks.Pass.instances.get('compose')!;
+  const raw = compose.createPass.mock.lastCall![1].catcherBackgroundTex;
+  const denoiser = completedDenoiser();
+  await pipeline.performDenoise!({kind: 'oidn', sceneLinear: true, denoiser}, undefined, 'progressive');
+  const shown = compose.createPass.mock.lastCall![1];
+  expect(shown.catcherBackgroundTex).not.toBe(raw);
+  expect(shown.guideBackgroundTex).toBe(raw);
+  expect(mocks.Pass.instances.get('OIDN raw albedo copy')!.createPass.mock.lastCall![1].guide.texture)
+    .toBe(compose.getOutput('denoiseAlbedo'));
+});
+
 it('keeps flat background and catcher composition on the ordinary display path for custom HDR', async () => {
   const pipeline = createPipeline(false);
   vi.spyOn(mocks.TracePass.latest, 'hasShadowCatcher').mockReturnValue(true);

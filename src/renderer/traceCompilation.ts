@@ -118,6 +118,7 @@ export interface TraceVariant {
   idlePrefetch?: 'unused' | 'adopted';
   editingFamily?: string;
   material?: MaterialStages;
+  surfacePipeline?: GPUComputePipeline;
   guidePipeline?: GPUComputePipeline;
   continuation?: TraceContinuation;
   graphKey: string;

@@ -11,7 +11,7 @@ import {jitteredProjection, previewFlags, type PreviewJitter} from './previewJit
 import {windowProjection, type RasterWindow} from './rasterWindow.js';
 import {materialEmission} from './materialEmission.js';
 import {packPaneFlags} from './straightPane.js';
-import {EDITING_MAP_CAPACITY, universalEditingConstants} from './wgpuEditingVariant.js';
+import {EDITING_MAP_CAPACITY, supportsSurfaceTrace, universalEditingConstants, warmSurfaceTrace} from './wgpuEditingVariant.js';
 import type {GraphPlan} from './materialGraph/state.js';
 import {canInlineGraphPlan, loadMaterialGraphRuntime, createMaterialGraphState, graphShaderKey, materialGraphConstants, materialGraphShader, materialSurfaceAreas, type GraphState} from './materialGraph/lazy.js';
 import {graphCompilerBackend, nextGraphCompile, type GraphCompileRole as CompileRole} from './shaderCompilePolicy.js';
@@ -805,6 +805,8 @@ class WGPURayTracePass {
     const source = canonical ? universalEditingConstants(planConstants) : editing ? {...planConstants, ...editingStructure(universalGraph, geometry, queuedEditing)} : planConstants;
     if (runtimeVertexLayout && plan.shape?.fixed && !source.SPECTRAL) source.HAS_BEVEL = true;
     const hasAlpha = Boolean(source.HAS_ALPHA_BLEND) && this._alphaBlendStrategy === 'deterministic-source-over';
+    if (canonical && !this._materialRejected && !this._bindless && !this._captureReflections &&
+        fitsMaterialQueue(this._device.limits, WORKGROUP_SIZE) && materialQueueOptions(source, source.SAMPLING_PATTERN, hasAlpha)) source.HAS_BEVEL = true;
     const viewportCapture = !source.HAS_VOLUMES && (editing || this._viewportGuides);
     if ((plan.key || universalGraph) && viewportCapture) requireViewportGuides(source, hasAlpha);
     const requiredCapabilities = retainedShaderCapabilities(source);
@@ -959,20 +961,19 @@ class WGPURayTracePass {
     let startedAt = 0;
     const compile = async () => {
       startedAt = shaderCompilationNow();
-      // Both transports read the camera's packed graph parameters/programs from
-      // group 0. Disable lit graph emission at every hit until emitter points can
-      // evaluate it too; surface and unlit graph outputs remain enabled.
       if (shader.world) await loadMaterialGraphRuntime();
-      const materialHooks = {
-        ...materialGraphShader(shader.graphPlan, !!constants.USE_ANISOTROPY_DIRECTIONS || !!constants.USE_COAT_NORMAL_FRAMES, !lightTracing && !photonMapping, shader.world,
-          !this._materialRejected && !shader.inlineGraph && (shader.graphPlan.key || shader.graphPlan.shape?.universal) && !continuation && !bindless && !transport && !causticKey &&
-          !captureReflections && bake &&
-          !lightTracing && !photonMapping && causticDiagnostics.debugGroup < 0 &&
-          fitsMaterialQueue(device.limits, WORKGROUP_SIZE) ? materialQueueOptions(constants, constants.SAMPLING_PATTERN, hasAlpha, {runtimeVertexLayout, lightTree: shader.lightTree, compactHit: !hasDisplacement}) : undefined, shader.inlineGraph),
+      const queue = !this._materialRejected && !shader.inlineGraph && (shader.graphPlan.key || shader.graphPlan.shape?.universal) &&
+        !continuation && !bindless && !transport && !causticKey && !captureReflections && bake && !lightTracing && !photonMapping &&
+        causticDiagnostics.debugGroup < 0 && fitsMaterialQueue(device.limits, WORKGROUP_SIZE)
+        ? materialQueueOptions(constants, constants.SAMPLING_PATTERN, hasAlpha, {runtimeVertexLayout, lightTree: shader.lightTree, compactHit: !hasDisplacement}) : undefined;
+      const hooks = (plan: GraphPlan) => ({
+        ...materialGraphShader(plan, !!constants.USE_ANISOTROPY_DIRECTIONS || !!constants.USE_COAT_NORMAL_FRAMES,
+          !lightTracing && !photonMapping, shader.world, queue, shader.inlineGraph),
         packedEnergyLut: true,
         materialXNormals: !!constants.USE_MATERIALX_NORMAL_MAPS,
         causticGraphFlags
-      };
+      });
+      const materialHooks = hooks(shader.graphPlan);
       const unifiedEditingQueries = preferUnifiedQueries && !materialHooks.deferred;
       const splitGuide = !materialHooks.deferred && !!(Number(constants.MATERIAL_CAPABILITIES) & MATERIAL_SHADER_CAPABILITIES.transmission) &&
         !continuation && !bindless && !photonMapping && !lightTracing && !hasAlpha && !transport &&
@@ -988,21 +989,17 @@ class WGPURayTracePass {
       const moduleKey = JSON.stringify([splitGuide, shader.viewportCapture, shader.inlineGraph, shader.worldKey, shader.lightTree, graphShaderKey(shader.graphPlan), causticKey, !!bindless, shareSpectralPrefix, Boolean(constants.SPECTRAL), hasAlpha, hasSceneAlpha, hasDisplacement, unifiedEditingQueries,
         constants.USE_ANISOTROPY_DIRECTIONS, constants.USE_COAT_NORMAL_FRAMES, blasLayoutMask, defineCode, pipelineConstantsKeys,
         bake && pipelineConstantsKeys.map((key) => constants[key]), ...(captureReflections ? ['reflections'] : [])]) + (continuation ?? '') + (materialHooks.deferred ? '/material' : '');
-      const generate = () =>
-        wgpuShaderSource(
-          constants,
+      const generate = (surface = false) => wgpuShaderSource(
+          surface ? {...constants, HAS_BEVEL: false} : constants,
           {
-            materialHooks, continuation, splitGuide, viewportCapture: shader.viewportCapture,
+            materialHooks: surface ? hooks({...shader.graphPlan, interpreterOpacity: undefined}) : materialHooks, continuation, splitGuide, viewportCapture: shader.viewportCapture,
             maxPathEvents: MAX_PATH_EVENTS_WGPU,
             emissiveInstanceIndices: true, lightTree: shader.lightTree,
-            hasDisplacement,
+            hasDisplacement: !surface && hasDisplacement,
             channelIndependentRis: Boolean(constants.SPECTRAL),
-            shareSpectralPrefix,
-            hasAlpha,
-            hasSceneAlpha,
+            shareSpectralPrefix, hasAlpha, hasSceneAlpha,
             ...transport?.features,
-            lightTracing,
-            photonMapping,
+            lightTracing, photonMapping,
             photonMaxDepth: causticDiagnostics.photonMaxDepth ?? 20,
             photonDirectSubset: causticDiagnostics.photonDirectSubset,
             debugGroup: causticDiagnostics.debugGroup,
@@ -1010,10 +1007,7 @@ class WGPURayTracePass {
             hasAnisotropyDirections: Boolean(constants.USE_ANISOTROPY_DIRECTIONS),
             hasCoatNormals: Boolean(constants.USE_COAT_NORMAL_FRAMES),
             blasLayoutMask,
-            cameraProjectionInverse: true,
-            previewJitter: true,
-            perInstanceBounds: true,
-            compactVertices: true,
+            cameraProjectionInverse: true, previewJitter: true, perInstanceBounds: true, compactVertices: true,
             runtimeVertexLayout,
             unifiedEditingQueries,
             dynamicEnvironment: true,
@@ -1067,6 +1061,8 @@ class WGPURayTracePass {
         variant.diagnostics, startedAt);
       const graphRequest = deferred ? requestMaterialPipelines(this._shaderCache, layout, module, deferred, materialHooks.directGraph) : undefined;
       const scope = device.popErrorScope().catch(() => null);
+      if (deferred && shader.graphPlan.shape?.universal && runtimeVertexLayout)
+        void warmSurfaceTrace(variant, device, this._shaderCache, layout, () => generate(true));
       let pipeline: GPUComputePipeline;
       try {
         const [[main, guide], stages] = await Promise.all([request, graphRequest]);
@@ -1586,7 +1582,10 @@ class WGPURayTracePass {
         this._activeVariant.guidePipeline, this._rayTraceBindGroups, dispatchWidth, dispatchHeight);
     } else {
       const material = this._activeVariant?.material;
-      dispatchTrace(pass, this._rayTracePipeline, this._rayTraceBindGroups, dispatchWidth, dispatchHeight,
+      const surface = this._activeVariant?.surfacePipeline;
+      const trace = surface && supportsSurfaceTrace(this.graphs.active, !!this._constants.HAS_BEVEL, this._hasDisplacement)
+        ? surface : this._rayTracePipeline;
+      dispatchTrace(pass, trace, this._rayTraceBindGroups, dispatchWidth, dispatchHeight,
         this._transport?.workgroupSize ?? WORKGROUP_SIZE, this._queues?.current, this,
         material && {...material, bounces: this._rtUniform.views.bounces[0], volume: !!this._constants.HAS_VOLUMES,
           waveBudget, ...this._dispatchState, guides: !!this._rtUniform.views.reflectedMetalGuides[0]});

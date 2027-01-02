@@ -198,7 +198,9 @@ let rawAlbedo = load_flatBackgroundMaskTex(uv, 0);
 var compositeAlbedo = rawAlbedo.rgb;
 if (shadowCatcherEnabled > 0.5 && flatBackgroundColor.a < 0.5) {
   let coverage = clamp(load_shadowCatcherTex(uv, 0).r, 0.0, 1.0);
-  let background = load_catcherBackgroundTex(uv, 0);
+  // A previous progressive denoise can correct the displayed background.
+  // Keep its radiance out of the next filter's reflectance guide.
+  let background = load_guideBackgroundTex(uv, 0);
   if (coverage > 0.0 && background.a > 0.0) {
     var backgroundAlbedo = gradeColor(background.rgb / background.a * exposure);
     backgroundAlbedo *= 1.0 - toneMappingParams.y * vignetteEdge;

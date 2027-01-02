@@ -1,7 +1,7 @@
 import {LightHitTree} from '../../src/renderer/lightHitTree.js';
 import {prepareNativeLightSampling, prepareNativeEmitters, nativeEmitters, nativeEmitterCache} from './scene-light-sampling.js';
 import {windowProjection, type RasterProjection} from '../../src/renderer/rasterWindow.js';
-import {syncNativeMaterial,nativeMaterialConstants,decodeNativeGraph, attachGraphFallbacks,seedGraphFallbacks,releaseGraphFallbacks,nativeGraphPlan,refreshNativeGraphTransport,nativeGraphTextures,nativeGraphAffectsCausticCaster,packNativeGraphs,inheritNativeGraph,swapNativeGraphTextures} from './material-graph.js';
+import {syncNativeMaterial,nativeMaterialConstants,decodeNativeGraph, attachGraphFallbacks,seedGraphFallbacks,releaseGraphFallbacks,type NativeGraphPlan,nativeGraphPlan,refreshNativeGraphTransport,nativeGraphTextures,nativeGraphAffectsCausticCaster,packNativeGraphs,inheritNativeGraph,swapNativeGraphTextures} from './material-graph.js';
 import {compactKernelEnabled, rememberCompactJobs, releaseCompactKernel} from './compact-kernel.js';
 import {resolveSurfaceHit} from '../../src/renderer/surfaceHit.js';
 import {nativeTangentRequirements} from './scene-tangents.js';
@@ -67,7 +67,7 @@ import { writeRawAtlasPlacement } from '../../src/renderer/textureAtlasPixels.js
 import { materialDispatchState, ALL_MATERIAL_SHADER_CAPABILITIES, ALL_LIGHT_SHADER_CAPABILITIES, QUEUED_VIEWPORT_GUIDES, lightShaderCapabilities, LIGHT_SHADER_CAPABILITIES, updateSceneShaderCapabilities, retainedShaderCapabilities } from '../../src/renderer/shaderCapabilities.js';
 import { VOLUME_SAMPLES_MASK, wgpuSceneFeatureFlags } from '../../src/renderer/WGPUSceneFeatures.js';
 import { nativeIntersections, nativeHitDiagnostics } from './intersections.wgsl.js';
-import {nativeGraphFeatures, productionShader, type SceneShader} from './scene-shader.js';
+import {nativeGraphFeatures, productionShader, targetGraphHooks, type SceneShader} from './scene-shader.js';
 import {materialQueueOptions, wgpuShaderSource} from '../../src/renderer/wgpuShaderSource.js';
 import {materialLimits, volumeTarget, targetPacket} from './volume-target.js';
 import {readVolumes, sceneTraceUniform} from './volumes.js';
@@ -157,7 +157,7 @@ export function acceptSceneTransform(token: number): Uint8Array {
 // validates resource shapes and completes GPU writes. Rejected edits never alter
 // the inputs of a subsequent partial update.
 const pendingLighting = new Map<number, {lights: AnalyticLightState[]; rt: ArrayBuffer; autoCandidates: number; environmentPower: number; lightTextures?: number[];
-  materials?: {changes: Map<MaterialState, MaterialState>; emissive: EmissiveTriangle[]; bindings: PreparedScene['emissiveBindings']};
+  materials?: {changes: Map<MaterialState, MaterialState>; graphPlan: NativeGraphPlan; emissive: EmissiveTriangle[]; bindings: PreparedScene['emissiveBindings']};
   maps?: {environmentWidth: number; environmentHeight: number; backgroundWidth: number; backgroundHeight: number};
   atlas?: {table: MaterialData; textureIds: Map<TextureState, number>}}>();
 export function acceptSceneLighting(token: number): Uint8Array {
@@ -169,7 +169,7 @@ export function acceptSceneLighting(token: number): Uint8Array {
     for (const [target, source] of materials.changes) syncNativeMaterial(target, source);
     state.emissive = materials.emissive; state.prepared.emissiveBindings = materials.bindings;
     state.table.repackTextureReferences(state.ordered); state.table.repackParams(state.ordered);
-    state.shader.graphs=nativeGraphPlan(state.ordered);
+    state.shader.graphs = materials.graphPlan;
     state.nativeLayout.materialGraphs=state.shader.graphs.diagnostics.length?state.shader.graphs.diagnostics:undefined;
   }
   if (pending.lightTextures) state.table.lightTexturesIndices = pending.lightTextures;
@@ -219,8 +219,8 @@ export function sceneTargetParameters(bytes: Uint8Array, token: number): Uint8Ar
     const split = state.shader.graphs?.deferred && !!(configuration.variants & CONTINUATION.MATERIAL) && (!frameInputs || viewport) &&
       !configuration.causticFlags && !radianceOutputs && !centerMaterialAov ?
       materialQueueOptions(constants, configuration.sampling.code, hasAlpha, {independent: state.shader.features.independentTextures, opaque: state.shader.graphs?.opaque, viewport, lightTree: !!state.shader.features.lightTree, compactHit: !state.shader.features.hasDisplacement && !!state.shader.features.compactVertices, hwrtIndexed: shaderId === RESOURCE.HWRT_SHADER}) : undefined;
-    let frameFeatures = nativeGraphFeatures({...state.shader.features, hasAlpha, viewportCapture: viewport && !constants.HAS_VOLUMES,
-      shareSpectralPrefix: Boolean(constants.SPECTRAL) && !!(qualityFlags & 2)}, state.shader.graphs, split);
+    let frameFeatures: SceneShader['features'] = {...state.shader.features, hasAlpha, viewportCapture: viewport && !constants.HAS_VOLUMES,
+      shareSpectralPrefix: Boolean(constants.SPECTRAL) && !!(qualityFlags & 2), materialHooks: targetGraphHooks(state.shader, split)};
     if (raster) frameFeatures.rasterWindow = true;
     if (radianceOutputs) frameFeatures.radianceOutputs = true;
     if (centerMaterialAov) frameFeatures.centerMaterialAov = true;
@@ -254,7 +254,7 @@ export function sceneTargetParameters(bytes: Uint8Array, token: number): Uint8Ar
         shaderId===RESOURCE.HWRT_SHADER ? transparentShadows => nativeIntersections({...frameFeatures, transparentShadows},state.shader.isEmpty,false,false,true,state.shader.opaqueClosest) : undefined,false,nativeFrameInputHooks()),state.shader.graphs?.key??'');
     const shader = frameInputs && !viewport ? frameShader() : variant || frameInputs ? productionShader(shaderId, {...state.shader,
       features: frameFeatures,
-      constants: targetConstants}, volume === CONTINUATION.MATERIAL) : new Uint8Array(0);
+      constants: targetConstants}) : new Uint8Array(0);
     if(caustics){
       const meta=new TextEncoder().encode(JSON.stringify(caustics.metadata));
       const parts=[camera,new Uint8Array(rt.buffer),shader,meta,caustics.distribution,caustics.lighting,caustics.uniform];
@@ -333,7 +333,7 @@ function sceneMaterialRecords(bytes: Uint8Array, token: number): Uint8Array {
         previous.unlit !== next.unlit || previous.shadowCatcher !== next.shadowCatcher;
     }
     const ordered = state.ordered.map(material => changes.get(material) ?? material);
-    const graphPlan=nativeGraphPlan(ordered); if(graphPlan.key!==(state.shader.graphs?.key??''))return new Uint8Array(new Uint32Array([2,2,0,0]).buffer);
+    const graphPlan=nativeGraphPlan(ordered, state.shader.graphs); if(graphPlan.key!==(state.shader.graphs?.key??''))return new Uint8Array(new Uint32Array([2,2,0,0]).buffer);
     if(nativeGraphTextures(ordered).some(texture=>!state.table.textures.includes(texture)))return new Uint8Array(new Uint32Array([2,2,0,0]).buffer);
     // Parameter repacking can only reference textures already in this atlas.
     // Otherwise indexOf would encode -1 and silently render an untextured material.
@@ -385,7 +385,7 @@ function sceneMaterialRecords(bytes: Uint8Array, token: number): Uint8Array {
     records.push(resourceRecord(RESOURCE.TRACE_UNIFORM, KIND.BUFFER, rt.buffer.byteLength, 0, 0, 0, 0));
     parts.push(new Uint8Array(rt.buffer));
     pendingLighting.set(token, {lights: state.lights, rt: rt.buffer, autoCandidates, environmentPower: state.environmentPower,
-      materials: {changes, emissive, bindings}});
+      materials: {changes, graphPlan, emissive, bindings}});
     return updatePacket(records, parts);
   } catch (error) { return sceneErrorPacket(ERROR_CODE.RETAINED_SCENE, error); }
   finally { if (repacked) { state.table.repackTextureReferences(state.ordered); state.table.repackParams(state.ordered); } }

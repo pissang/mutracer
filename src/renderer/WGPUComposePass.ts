@@ -21,7 +21,7 @@ export function createWebGPUComposePass(device: GPUDevice, regional: boolean) {
       {label: 'bloomIntensity', type: 'f32', data: 0}
     ],
     outputs: ['color', 'denoiseColor', 'denoiseAlbedo'],
-    inputs: ['colorTex', 'foregroundTex', 'catcherBackgroundTex', 'flatBackgroundMaskTex', 'shadowCatcherTex', 'bloomTex']
+    inputs: ['colorTex', 'foregroundTex', 'catcherBackgroundTex', 'guideBackgroundTex', 'flatBackgroundMaskTex', 'shadowCatcherTex', 'bloomTex']
   });
 }
 

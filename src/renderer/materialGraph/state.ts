@@ -4,7 +4,7 @@ import {createMaterialBufferData} from '../materialParams.js';
 import {packMaterialBuffer} from '../materialLayout.js';
 import {MATERIAL_TEXTURE_SLOTS} from '../materialTextureSlots.js';
 import {SlotTextures} from './slotTextures.js';
-import {flattenGraphUnchecked} from './flatten.js';
+import {flattenGraph, flattenGraphUnchecked} from './flatten.js';
 import {graphContextDiagnostics} from './context.js';
 import {graphTerminals} from './ir.js';
 import {terminalTypes} from './nodes.js';
@@ -17,7 +17,7 @@ import type OpenPBRMaterial from '../../scene/OpenPBRMaterial.js';
 import Texture from '../../scene/Texture.js';
 import type { MaterialGraphDiagnostic } from '../../scene/MaterialGraph.js';
 import { normalizeGraph, type NormalizedGraph } from './normalize.js';
-import { generateGraph } from './codegen.js';
+import {foldGraphNodes} from './fold.js';
 import { MATERIAL_FLOAT_COUNT, materialLayoutFields } from '../materialLayoutSchema.js';
 const alphaModeOffset = materialLayoutFields().find(field => field.name === 'alphaMode')!.offset / 4;
 const emissionOffset = materialLayoutFields().find(field => field.name === 'emission')!.offset / 4;
@@ -783,8 +783,7 @@ export class MaterialGraphState {
             const proposal=this.emissionProposal(this.materials[i]);
             if(proposal)buffer.set(proposal,i*MATERIAL_FLOAT_COUNT+emissionOffset);
             if (('opacity' in graph.terminal || 'shadowOpacity' in graph.terminal) && this.materials[i].alphaMode === 'auto' && this.materials[i].alphaCutoff <= 0) buffer[i * MATERIAL_FLOAT_COUNT + alphaModeOffset] = 2;
-            const generated = generateGraph(graph);
-            const params: unknown[] = [this.materials[i].emissionColor, this.materials[i].emissionLuminance, ...generated.parameters];
+            const params: unknown[] = [this.materials[i].emissionColor, this.materials[i].emissionLuminance, ...graph.parameters];
             if (this.active.programs?.has(graph.key)) interpreted.push([i, graph.key, chunks.length]);
             else buffer[i * MATERIAL_FLOAT_COUNT + padding] = (this.active.specialized ?? this.active.structures).findIndex(g => g.key === graph.key) + 1;
             buffer[i * MATERIAL_FLOAT_COUNT + padding + 1] = buffer.length / MATERIAL_FLOAT_COUNT + chunks.length;
@@ -792,6 +791,7 @@ export class MaterialGraphState {
                 const values = param instanceof Texture ? [textures.indexOf(param)] : Array.isArray(param) ? param : [param === undefined ? -1 : param === 'world' ? 1 : param === '' ? -1 : typeof param === 'string' ? 0 : Number(param)];
                 chunks.push(values as number[]);
             }
+            for (const value of foldGraphNodes(flattenGraph(graph))) if (value.length) chunks.push(value);
         }
         return packGraphBuffer(buffer, chunks, this.active.programs ?? new Map(), interpreted, padding,
             {extendedRegisters: this.editingInstalled, geometryRegisters: this.editingInstalled && graphCompilerBackend() === 'd3d12'});

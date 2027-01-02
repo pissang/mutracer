@@ -12,7 +12,7 @@ import {materialUsesTransmission, wgpuMaterialConstants} from '../../src/rendere
 import type TextureState from '../../src/scene/TextureState.js';
 import {GRAPH as G} from './layout.js';
 import {graphCategories,graphGeometry,graphTypes,graphPorts,graphTerminals,GraphSource,type GraphIR} from '../../src/renderer/materialGraph/ir.js';
-import {generateGraphIR} from '../../src/renderer/materialGraph/generate.js';
+import {foldGraphNodes} from '../../src/renderer/materialGraph/fold.js';
 import {validateGraphIR} from '../../src/renderer/materialGraph/validate.js';
 import {graphContextDiagnostics} from '../../src/renderer/materialGraph/context.js';
 import {MATERIAL_FLOAT_COUNT,materialLayoutFields} from '../../src/renderer/materialLayoutSchema.js';
@@ -148,7 +148,7 @@ export interface NativeGraphPlan {
     diagnostics:NativeGraphDiagnostic[];
 }
 /** Stable program IDs also address the inline fallback and auxiliary queries. */
-export function nativeGraphPlan(materials:MaterialState[]):NativeGraphPlan {
+export function nativeGraphPlan(materials:MaterialState[], installed?:NativeGraphPlan):NativeGraphPlan {
     const graphs=new Map<string,GraphIR>(),diagnostics:NativeGraphDiagnostic[]=[];
     for(const material of materials)if(material instanceof NativeMaterial) {
         diagnostics.push(...material.graphDiagnostics);
@@ -158,10 +158,14 @@ export function nativeGraphPlan(materials:MaterialState[]):NativeGraphPlan {
         graphs.set(key,graph);
     }
     const keys=Array.from(graphs.keys()).sort(),structures=keys.map(key=>graphs.get(key)!);
+    const key = keys.join('\n');
+    if (installed && installed.key === key) {
+        return {...installed, diagnostics, ...nativeGraphTransport(materials, installed.structures)};
+    }
     const plan = fixedGraphPlan(structures, (graph, i) => ({key: keys[i], program: sceneGraphProgram(graph).program}));
     const inlineFixed = shouldInlineMaterialGraphs(structures);
     const interpreter = plan.interpreter && {...plan.interpreter, inlineFixed};
-    return {key: keys.join('\n'), structures, diagnostics, ...nativeGraphTransport(materials, structures),
+    return {key, structures, diagnostics, ...nativeGraphTransport(materials, structures),
         ...plan, interpreter, deferred: structures.length > 0 && !inlineFixed};
 }
 
@@ -211,7 +215,6 @@ function packPrograms(buffer: Float32Array, materials: MaterialState[], textures
             if(texture&&!textures.includes(texture))throw new Error('Graph texture is outside the retained material atlas');
             ir.parameters[slot]=texture?textures.indexOf(texture):-1;
         }
-        const generated=generateGraphIR(ir);
         const proposal=!caustics && nativeEmissionProposal(material);
         if(proposal)buffer.set(proposal,i*MATERIAL_FLOAT_COUNT+emissionOffset);
         if(nativeGraphOpacity(material)&&material.alphaMode==='auto'&&material.alphaCutoff<=0)buffer[i*MATERIAL_FLOAT_COUNT+alpha]=2;
@@ -221,7 +224,8 @@ function packPrograms(buffer: Float32Array, materials: MaterialState[], textures
         buffer[i*MATERIAL_FLOAT_COUNT+padding+1]=buffer.length/MATERIAL_FLOAT_COUNT+chunks.length;
         if(caustics&&nativeGraphAffectsCausticCaster(material))buffer[i*MATERIAL_FLOAT_COUNT+padding+1]+=0.5;
         chunks.push(material.emissionColor.slice(),[material.emissionLuminance]);
-        for(let j=0;j<generated.parameters.length;j+=4)chunks.push(generated.parameters.slice(j,j+4));
+        for(let j=0;j<ir.parameters.length;j+=4)chunks.push(ir.parameters.slice(j,j+4));
+        for (const value of foldGraphNodes(ir)) if (value.length) chunks.push(value);
     }
     return packGraphBuffer(buffer,chunks,plan.programs,interpreted,padding);
 }

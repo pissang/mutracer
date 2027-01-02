@@ -13,7 +13,7 @@ import {normalizeGraph} from '../../src/renderer/materialGraph/normalize.js';
 import {flattenGraph} from '../../src/renderer/materialGraph/flatten.js';
 import {MaterialGraphState} from '../../src/renderer/materialGraph/state.js';
 import {materialGraphFixtures} from '../../native/validation/material-graph-fixtures.js';
-import {nativeGraphFeatures} from '../../native/src/scene-shader.js';
+import {nativeGraphFeatures, targetGraphHooks, type SceneShader} from '../../native/src/scene-shader.js';
 import {NativeMaterial,nativeMaterialConstants,refreshNativeGraph,packNativeGraphs,nativeGraphPlan,nativeGraphAffectsCausticCaster,inheritNativeGraph,seedGraphFallbacks,releaseGraphFallbacks,attachGraphFallbacks} from '../../native/src/material-graph.js';
 import {MATERIAL_FLOAT_COUNT,materialLayoutFields} from '../../src/renderer/materialLayoutSchema.js';
 
@@ -30,6 +30,23 @@ function targetHooks(plan: ReturnType<typeof nativeGraphPlan>, volume = false) {
     },plan,{volume,coatFrames:true}).materialHooks!;
 }
 describe('native material graph preparation',()=>{
+    it('reuses prepared graph code only within a scene and compatible queue layout', () => {
+        const graphs = nativeGraphPlan([raw(normalizeGraph(largeSurfaceGraph(19)), false)]);
+        const features = nativeGraphFeatures({
+            hasAnisotropyDirections: true, hasCoatNormals: true, hasDisplacement: false,
+            hasAlpha: false, hasSceneAlpha: false, blasLayoutMask: 1
+        }, graphs);
+        const scene: SceneShader = {graphs, features, constants: {}, variantFlags: 0,
+            isEmpty: false, hardware: false, opaqueClosest: false};
+        const queue = {volume: false, coatFrames: true};
+        const other = {...scene};
+        const hooks = targetGraphHooks(scene, queue);
+        expect(hooks?.deferred).toBeDefined();
+        expect(targetGraphHooks(scene)).toBe(features.materialHooks);
+        expect(targetGraphHooks(scene, {...queue})).toBe(hooks);
+        expect(targetGraphHooks(other, queue)).not.toBe(hooks);
+        expect(targetGraphHooks(scene, {...queue, volume: true})).not.toBe(hooks);
+    });
     it('retains graph frame and layer support only when the material can use it',()=>{
         const flags=(m:NativeMaterial)=>nativeMaterialConstants([m],new MaterialData([m],[],()=>1),createPlaneGeometry(),1);
         const painted=raw(normalizeGraph(author()),false);
@@ -182,7 +199,8 @@ describe('native material graph preparation',()=>{
         expect(initial.interpreter).toBeDefined();
         const buffers=new Set<string>();
         for(const material of [first,changed,rewired,rebuilt]) {
-            const plan=nativeGraphPlan([material]);
+            const plan=nativeGraphPlan([material],initial);
+            expect(plan.programs===initial.programs).toBe(material!==rewired);
             expect(plan.specialized).toHaveLength(0);
             expect(plan.key===initial.key).toBe(material!==rewired);
             expect(targetHooks(plan).deferred).toBeUndefined();

@@ -27,12 +27,14 @@ export async function run() {
     }
   };
   // Record indirect dispatches, not just the existence of a compiled shader.
+  const tracePipelines = new WeakSet<GPUComputePipeline>(), traces = new Set<GPUComputePipeline>();
   const graphPipelines = new WeakSet<GPUComputePipeline>();
   const current = new WeakMap<GPUComputePassEncoder, GPUComputePipeline>();
   const beauty = new Set<GPUComputePipeline>(), queries = new Set<GPUComputePipeline>();
   const pass = GPUComputePassEncoder.prototype;
   const set = pass.setPipeline, indirect = pass.dispatchWorkgroupsIndirect;
   pass.setPipeline = function(pipeline) {
+    if (this.label === 'Path trace' && tracePipelines.has(pipeline)) traces.add(pipeline);
     current.set(this, pipeline);
     set.call(this, pipeline);
   };
@@ -45,6 +47,7 @@ export async function run() {
     indirect.call(this, buffer, offset);
   };
   const track = (d: GPUComputePipelineDescriptor, pipeline: GPUComputePipeline) => {
+    if (d.label === 'Ray Trace' && d.compute.entryPoint === 'main') tracePipelines.add(pipeline);
     if (d.compute.entryPoint === 'graphPass') graphPipelines.add(pipeline);
     return pipeline;
   };
@@ -85,6 +88,7 @@ export async function run() {
     await until(() => firstSample > 0 && finished() && !pending && performance.now() - lastCompile > 2500, 'editing prefetch');
     if (!pipelines.includes('aovTrace')) throw Error('Missing display AOVs');
     const warmup = pipelines.splice(0);
+    traces.clear();
     const timings = [];
     let previous: Float32Array | undefined, original: Float32Array | undefined;
     let revision = (await viewer.waitForMaterialGraphs()).state.revision;
@@ -116,6 +120,8 @@ export async function run() {
       timings.push({id: sample.id, importMs: imported - start, firstSampleMs: firstSample - start, finishedMs, sharedEvaluators: queries.size});
       if (pipelines.length) throw Error(sample.id + ' recompiled ' + pipelines.join(', '));
     }
+    // The panel exercises both ordinary surfaces and displaced geometry.
+    if (traces.size !== 2) throw Error('Expected both warmed trace pipelines, got ' + traces.size);
     // A delayed lean upgrade would cause the same hitch after pausing an edit.
     await new Promise(resolve => setTimeout(resolve, 2500));
     if (pipelines.length || errors.length) throw Error([...pipelines, ...errors].join(', '));

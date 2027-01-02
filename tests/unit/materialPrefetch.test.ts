@@ -1,3 +1,8 @@
+import MaterialGraph from '../../src/scene/MaterialGraph';
+import {normalizeGraph} from '../../src/renderer/materialGraph/normalize';
+import {flattenGraph} from '../../src/renderer/materialGraph/flatten';
+import {buildGraphProgram} from '../../src/renderer/materialGraph/interpreter';
+import {supportsSurfaceTrace} from '../../src/renderer/wgpuEditingVariant';
 import Render from '../../src/Render';
 import {renderFixture} from '../helpers/renderPipeline';
 import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest';
@@ -6,6 +11,24 @@ import type {TraceRequest, TraceVariant} from '../../src/renderer/traceCompilati
 import {compactVertexLayout, generatedTangentLayout} from '../../src/renderer/compactVertices';
 import {createPlaneGeometry} from '../../src/util/commonGeometry';
 import {MATERIAL_SHADER_CAPABILITIES} from '../../src/renderer/shaderCapabilities';
+
+it('keeps geometry and both opacity projections on the full editing trace', () => {
+  const plan = (terminal: 'opacity' | 'shadowOpacity' | 'specularRoughness') => {
+    const graph = normalizeGraph(new MaterialGraph({nodes: [
+      {id: 'uv', category: 'texcoord', type: 'vector2'},
+      {id: 'value', category: 'separate2', type: 'vector2', inputs: {in: {connection: {node: 'uv'}}}}
+    ], terminal: {[terminal]: {node: 'value', output: 'outx'}}}));
+    const {program} = buildGraphProgram(flattenGraph(graph));
+    if (!program) throw Error('Expected an interpreted graph');
+    return {key: graph.key, graphs: [graph], structures: [graph], programs: new Map([[graph.key, program]])};
+  };
+  const surface = plan('specularRoughness');
+  expect(supportsSurfaceTrace(surface, false, false)).toBe(true);
+  expect(supportsSurfaceTrace(surface, true, false)).toBe(false);
+  expect(supportsSurfaceTrace(surface, false, true)).toBe(false);
+  expect(supportsSurfaceTrace(plan('opacity'), false, false)).toBe(false);
+  expect(supportsSurfaceTrace(plan('shadowOpacity'), false, false)).toBe(false);
+});
 
 function preparation() {
   const variants = new Map<string, TraceVariant>();

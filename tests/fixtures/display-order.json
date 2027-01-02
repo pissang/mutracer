@@ -10,6 +10,7 @@
     {"seconds": 2, "gray": 0.36, "cut": true, "ev": -1}
   ],
   "hdrOidn": {
+    "progressiveCatcher": {"background": [0.2, 0.4, 0.6], "filtered": [0.1, 0.2, 0.3]},
     "webgpuTrace": ["Denoise:SceneLinear", "Compose:DisplayLinear+DisplayEncoded"],
     "nativeTrace": ["Denoise:SceneLinear", "Compose:DisplayLinear"]
   },

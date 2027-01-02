@@ -1,3 +1,6 @@
+import type {GraphPlan} from './materialGraph/state.js';
+import type {WGPUShaderCache} from './WGPUShaderCache.js';
+import type {TraceVariant} from './traceCompilation.js';
 import {WGPU_SCENE_FEATURE_BITS} from './WGPUSceneFeatures.js';
 import {ALL_LIGHT_SHADER_CAPABILITIES, ALL_MATERIAL_SHADER_CAPABILITIES} from './shaderCapabilities.js';
 import {MAX_TRAVERSAL_STACK_SIZE} from './bvhAccel.js';
@@ -30,4 +33,32 @@ export function universalEditingConstants(scene: Record<string, boolean | number
     MATERIAL_CAPABILITIES: ALL_MATERIAL_SHADER_CAPABILITIES,
     LIGHT_CAPABILITIES: ALL_LIGHT_SHADER_CAPABILITIES
   };
+}
+
+// Both kernels share bindings, hit records and the complete graph evaluator.
+// Shadow rays still need the full kernel for opacity and shadowOpacity.
+export function supportsSurfaceTrace(plan: GraphPlan, bevel: boolean, displacement: boolean) {
+  if (bevel || displacement) return false;
+  for (const program of plan.programs?.values() ?? []) if (program.opacity.instructions.length) return false;
+  return true;
+}
+
+export async function warmSurfaceTrace(variant: TraceVariant, device: GPUDevice, cache: WGPUShaderCache,
+  layout: GPUPipelineLayout, generate: () => string) {
+  try {
+    const code = generate();
+    device.pushErrorScope('validation');
+    let request: Promise<GPUComputePipeline>, validation: Promise<GPUError | null>;
+    try {
+      const module = cache.createShaderModule({label: 'Editing surface', code});
+      request = cache.createComputePipelineAsync({label: 'Ray Trace', layout, compute: {entryPoint: 'main', module}});
+    } finally {
+      validation = device.popErrorScope();
+    }
+    const [pipeline, error] = await Promise.all([request, validation]);
+    if (error) throw error;
+    variant.surfacePipeline = pipeline;
+  } catch (error) {
+    console.warn('Keeping the full editing trace after surface compilation failed.', error);
+  }
 }

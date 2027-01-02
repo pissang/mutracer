@@ -115,8 +115,11 @@ fn load_foregroundTex(uv: vec2i, level: i32) -> vec4f {
   return correctLayer(vec4f((original[i].rgb - shadow.background.rgb) / select(params.originalSamples, hit, hit > 0.0),
     clamp((original[i].a - shadow.mask.g) / params.originalSamples, 0.0, 1.0)), uv, false);
 }
+fn load_guideBackgroundTex(uv: vec2i, level: i32) -> vec4f {
+  return shadows[indexOf(uv)].background / params.originalSamples;
+}
 fn load_catcherBackgroundTex(uv: vec2i, level: i32) -> vec4f {
-  return correctLayer(shadows[indexOf(uv)].background / params.originalSamples, uv, true);
+  return correctLayer(load_guideBackgroundTex(uv, level), uv, true);
 }
 fn load_bloomTex(uv: vec2i, level: i32) -> vec4f { return textureLoad(bloom, uv, 0); }
 struct FSOutput { color: vec4f }

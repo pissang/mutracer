@@ -207,6 +207,51 @@ fn display_parity_scene_denoise_corrects_catcher_layers() {
 }
 
 #[test]
+#[ignore = "real GPU progressive catcher guide"]
+fn display_parity_progressive_catcher_guide_is_independent_of_presentation() {
+    let table: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../../tests/fixtures/display-order.json"
+    ))
+    .unwrap();
+    let row = &table["hdrOidn"]["progressiveCatcher"];
+    let [r, g, b]: [f32; 3] = serde_json::from_value(row["background"].clone()).unwrap();
+    let [x, y, z]: [f32; 3] = serde_json::from_value(row["filtered"].clone()).unwrap();
+    let gpu = GpuDevice::with_backend(0).unwrap();
+    let mut display = snapshot(&gpu, [8, 8], 4, &[[r as f64, g as f64, b as f64, 1.]; 64]);
+    let shadow = gpu.device.create_buffer(&wgpu::BufferDescriptor {
+        label: None,
+        size: 64 * 48,
+        usage: wgpu::BufferUsages::STORAGE
+            | wgpu::BufferUsages::COPY_DST
+            | wgpu::BufferUsages::COPY_SRC,
+        mapped_at_creation: false,
+    });
+    put(&gpu, &display.albedo, &[4.; 256]);
+    put(
+        &gpu,
+        &shadow,
+        &[4., 4., 4., 0., 4. * r, 4. * g, 4. * b, 4., 0., 0., 0., 0.].repeat(64),
+    );
+    display.shadow = Some(shadow);
+    display.metadata.has_catcher = true;
+    let settings = Settings {
+        tone_mapping: 4,
+        ..Default::default()
+    };
+    let guide = |display: &mut Display| {
+        let inputs = display.oidn_display_inputs(&settings).unwrap();
+        crate::test_support::read_texture(&gpu, &inputs[1])
+    };
+    let original = guide(&mut display);
+    let raw = display.read_rgba(&settings).unwrap();
+    display.upload(&[x, y, z, 1.].repeat(64)).unwrap();
+    let filtered = display.read_rgba(&settings).unwrap();
+    assert_ne!(raw, filtered);
+    assert_eq!(original, guide(&mut display));
+    assert_eq!(filtered, display.read_rgba(&settings).unwrap());
+}
+
+#[test]
 #[ignore = "real GPU HDR retained display-linear result"]
 fn display_parity_hdr_retains_completed_display_linear_result() {
     let gpu = GpuDevice::with_backend(0).unwrap();

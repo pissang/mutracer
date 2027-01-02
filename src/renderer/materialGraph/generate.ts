@@ -1,9 +1,8 @@
 // MaterialX 1.39.4 stdlib semantics; see THIRD_PARTY_NOTICES.md and LICENSES/MaterialX-*.txt.
-import {varyingCategory} from './fold.js';
+import {foldGraphNodes} from './fold.js';
 import {validateGraphIR} from './validate.js';
 import {width} from './types.js';
 import type {GraphType as Type} from './types.js';
-import {evaluateNumericNode, type Numeric} from './numeric.js';
 import {graphCategories, graphPorts, graphTerminals, graphTypes, graphOutputs, graphGeometry, GraphSource, type GraphIR} from './ir.js';
 export interface GeneratedGraphIR {
     source: string;
@@ -12,10 +11,6 @@ export interface GeneratedGraphIR {
     commonExpressions: number;
     foldedWidths: number[];
 }
-function outputValue(value: Numeric, output: string): Numeric {
-    if (output === 'outcolor') return value.slice(0,3);
-    return output === 'out' ? value : [value['xyzwrgba'.indexOf(output.slice(3)) % 4]];
-}
 /** Shared deterministic emitter. Surface parameters are dynamic. Directional environment graphs specialize their constants. */
 export function generateGraphIR(graph: GraphIR, name = 'mx_eval', directional = false, packedScalars = false): GeneratedGraphIR {
     const diagnostics=validateGraphIR(graph);
@@ -23,7 +18,7 @@ export function generateGraphIR(graph: GraphIR, name = 'mx_eval', directional = 
     const parameters = graph.parameters.slice();
     const vec = (n: number, x: string) => `vec${n}f(${x})`;
     const cast = (x: string, from: Type, to: Type) => width(from) === width(to) ? x : width(from) === 1 ? vec(width(to), x) : width(to) < width(from) ? `(${x}).${'xyzw'.slice(0, width(to))}` : vec(width(to), [x, ...Array.from({ length: width(to) - width(from) }, (_, i) => i + width(from) === 3 ? '1.0' : '0.0')].join(', '));
-    const refs: string[] = [], uniform: Numeric[] = [], lines: string[] = [], keys: string[] = [], expressions: string[] = [];
+    const refs: string[] = [], uniform = foldGraphNodes(graph), lines: string[] = [], keys: string[] = [], expressions: string[] = [];
     let foldedNodes = 0, commonExpressions = 0;
     const foldedWidths: number[] = [];
     const param = (slot: number, type: Type) => packedScalars && width(type) === 1
@@ -33,34 +28,28 @@ export function generateGraphIR(graph: GraphIR, name = 'mx_eval', directional = 
     for (let i=0; i<graph.nodes.length/5; i++) {
         const at=i*5;
         const node = {category: graphCategories[graph.nodes[at]], type: graphTypes[graph.nodes[at+2]], inputs: {} as Record<string, {type: Type}>};
-        const a: Record<string, string> = {}, u: Record<string, Numeric> = {};
-        let isUniform = !varyingCategory(node.category);
+        const value = uniform[i];
+        if (value.length) {
+            refs[i] = param(parameters.length/4, node.type);
+            for (let k = 0; k < 4; k++) parameters.push(value[k] ?? 0);
+            foldedWidths.push(width(node.type));
+            foldedNodes++;
+            continue;
+        }
+        const a: Record<string, string> = {};
         for (let j=graph.nodes[at+3]; j<graph.nodes[at+3]+graph.nodes[at+4]; j++) {
             const input=j*5, port=graphPorts[graph.inputs[input]], type=graphTypes[graph.inputs[input+1]], kind=graph.inputs[input+2], source=graph.inputs[input+3], output=graphOutputs[graph.inputs[input+4]];
             node.inputs[port]={type};
             if (kind === GraphSource.Node) {
                 a[port] = ref(source, output);
-                if (uniform[source].length) u[port] = outputValue(uniform[source], output);
-                else isUniform = false;
             } else if (kind === GraphSource.Geometry) {
                 const geometry=graphGeometry[source];
                 a[port] = geometry === 'texcoord' ? 'uv' : geometry === 'objectPosition' ? `(mx_w2l * ${vec(4,'mx_position, 1.0')}).xyz` : `mx_${geometry}`;
-                isUniform = false;
             } else {
                 a[port] = param(source, type);
-                u[port] = parameters.slice(source*4,source*4+width(type));
             }
         }
-        uniform.push([]);
         let expr = '', c = node.category;
-        if (isUniform) {
-            uniform[i] = evaluateNumericNode(c, node.type, u).map(Math.fround);
-            refs[i] = param(parameters.length/4, node.type);
-            for(let k=0;k<4;k++) parameters.push(uniform[i][k] ?? 0);
-            foldedWidths.push(width(node.type));
-            foldedNodes++;
-            continue;
-        }
         const fit = (port: string) => cast(a[port], node.inputs[port].type, node.type);
         const select = (condition: string, yes: string, no: string) => `select(${no}, ${yes}, ${condition})`;
         switch (c) {
