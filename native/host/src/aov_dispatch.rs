@@ -110,13 +110,42 @@ fn encode_pass(
     gpu: &GpuDevice,
     query: &Query,
     pipeline: &crate::RayPipeline,
-    outputs: &wgpu::BindGroup,
+    outputs: &super::queue::Groups,
     strips: &[(u32, Grid)],
     tile_frames: Option<&TileFrames>,
     single_encoder: &mut Option<wgpu::CommandEncoder>,
     commands: &mut Vec<wgpu::CommandBuffer>,
 ) {
     for (index, &(_, grid)) in strips.iter().enumerate() {
+        let frame_group = if index == 0 {
+            &query.groups[2]
+        } else {
+            &tile_frames.expect("AOV tile frames").groups[index - 1]
+        };
+        // A display-resolution strip may need many more graph tiles than
+        // beauty. Retire Metal draws as we go instead of retaining every
+        // indirect draw and its resource transitions until the last sample.
+        if let (crate::RayPipeline::Fragment(p), Some(q)) = (pipeline, query.material.as_ref()) {
+            outputs.each(grid, |tile, out| {
+                if native_completion::pace_current_recording(1, |_| {}) {
+                    return;
+                }
+                let mut encoder = gpu.device.create_command_encoder(&Default::default());
+                super::queue::Groups::fragment_tile(
+                    &mut encoder,
+                    p,
+                    [&query.groups[0], &query.groups[1], frame_group],
+                    tile,
+                    out,
+                    q,
+                    crate::profiling::viewer::Stage::Auxiliary,
+                    "MuTracer AOV trace",
+                );
+                gpu.queue.submit([encoder.finish()]);
+                counters::record_aov_submit();
+            });
+            continue;
+        }
         let mut local_encoder = single_encoder.is_none().then(|| {
             gpu.device
                 .create_command_encoder(&wgpu::CommandEncoderDescriptor {
@@ -124,15 +153,12 @@ fn encode_pass(
                 })
         });
         let encoder = single_encoder.as_mut().or(local_encoder.as_mut()).unwrap();
-        let frame_group = if index == 0 {
-            &query.groups[2]
-        } else {
-            &tile_frames.expect("AOV tile frames").groups[index - 1]
-        };
-        pipeline.encode(
+        outputs.encode(
             encoder,
-            [&query.groups[0], &query.groups[1], frame_group, outputs],
+            pipeline,
+            [&query.groups[0], &query.groups[1], frame_group],
             grid,
+            query.material.as_ref(),
             crate::profiling::viewer::Stage::Auxiliary,
             "MuTracer AOV trace",
         );
@@ -225,7 +251,7 @@ impl Output {
         let strips: Vec<(u32, Grid)> = raster.strips(sweep).collect();
         let strip_rays = raster.max_strip_rays(sweep);
         let tiled = strips.len() > 1;
-        let mut work: Vec<(bool, wgpu::BindGroup)> = Vec::new();
+        let mut work: Vec<(bool, super::queue::Groups)> = Vec::new();
 
         if single_sample {
             let outputs = self.prepare_single(query, mask);
@@ -241,7 +267,12 @@ impl Output {
         } else {
             let make_outputs = |this: &Self, sample: u32| {
                 let words = [this.size[0], this.size[1], sample, mask];
-                let parameters: &[u8] = bytemuck::cast_slice(&words);
+                let padded = [words[0], words[1], sample, mask, 0, 0, 0, 0];
+                let parameters: &[u8] = if query.material.is_some() {
+                    bytemuck::cast_slice(&padded)
+                } else {
+                    bytemuck::cast_slice(&words)
+                };
                 counters::record_aov_buffer_create();
                 counters::record_aov_upload_bytes(parameters.len() as u64);
                 let parameters =
@@ -252,7 +283,7 @@ impl Output {
                             contents: parameters,
                             usage: wgpu::BufferUsages::UNIFORM,
                         });
-                this.outputs(query, &parameters)
+                this.outputs(query, words, &parameters)
             };
             if self.samples == 0 && !self.layout.compact {
                 work.push((true, make_outputs(self, 0)));
@@ -273,7 +304,7 @@ impl Output {
             None
         };
 
-        let split_cb = tiled || !single_sample;
+        let split_cb = tiled || !single_sample || (query.fragment && query.material.is_some());
         let mut single_encoder = (!split_cb && !work.is_empty()).then(|| {
             gpu.device
                 .create_command_encoder(&wgpu::CommandEncoderDescriptor {

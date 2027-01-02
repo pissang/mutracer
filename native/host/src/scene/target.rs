@@ -12,6 +12,7 @@ pub(crate) struct TargetPacket {
     pub volume: usize,
     pub graph_stride: usize,
     pub graph_waves: usize,
+    pub query_waves: usize,
     pub(crate) scratch: Option<continuation::Queue>,
 }
 
@@ -153,7 +154,11 @@ impl PreparedState {
         let header = if extended {
             32
         } else if specialized {
-            28
+            if volume_request == layout::continuation::MATERIAL {
+                32
+            } else {
+                28
+            }
         } else if w.u(0) == 1 {
             16
         } else {
@@ -176,7 +181,15 @@ impl PreparedState {
         };
         let graph_stride = if specialized { w.u(5) } else { 0 };
         let graph_waves = if specialized { w.u(6) } else { 0 };
+        let query_waves = if volume == layout::continuation::MATERIAL {
+            w.u(7)
+        } else {
+            0
+        };
         if volume == layout::continuation::MATERIAL {
+            if !matches!(query_waves, 1 | layout::continuation::QUERY_LAYERS) {
+                return Err("Invalid AOV query wave limit".into());
+            }
             use layout::continuation::{GRAPH_MIN_STRIDE, GRAPH_STRIDE};
             if !(1..=layout::continuation::GRAPH_WAVES).contains(&graph_waves) {
                 return Err("Invalid material wave limit".into());
@@ -248,6 +261,7 @@ impl PreparedState {
                 volume,
                 graph_stride,
                 graph_waves,
+                query_waves,
                 caustics,
                 capture_reflections,
                 camera: camera_bytes,

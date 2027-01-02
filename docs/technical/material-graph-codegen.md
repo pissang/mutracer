@@ -109,13 +109,17 @@ edits reuse the installed programs and update the parameter buffer. Within
 a scene, targets with the same queue layout and traversal reuse generated
 material code.
 
-For queued graphs, native AOVs, picking and inline retries share a surface
-decoder. An edit that changes only the surface operations can reuse those
-pipelines and the main trace, compiling only the new graph evaluator.
-The first compilation includes the supported surface operations. Changes
-to outputs, register width, shadow or emission logic, and specialized
-graphs can still require new pipelines. The editing prefetch behavior
-below applies to WebGPU.
+On native targets with a material queue, ordinary, display and temporal
+AOVs reuse the camera's `graphPass` pipelines and scratch buffer. Each
+query traces its own rays, queues its hits and resumes at the original
+pixel and layer. Display AOVs can exceed the camera resolution, so their
+tiles must fit the physical queue even when few camera rays hit a graph.
+Native picking and retries still use the inline surface decoder.
+
+Edits to surface operations alone can reuse the trace and AOV pipelines
+and compile only a new graph evaluator. Changes to outputs, register width,
+shadow or emission logic, and specialized graphs can still require new
+pipelines. The editing prefetch behavior below applies to WebGPU.
 
 ### Structural edits and undo
 

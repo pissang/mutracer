@@ -3,7 +3,9 @@
 #[derive(Clone)]
 pub(crate) struct ScheduledPass {
     pub(crate) pipeline: crate::RayPipeline,
-    pub(crate) groups: [wgpu::BindGroup; 4],
+    pub(crate) groups: [wgpu::BindGroup; 3],
+    pub(crate) outputs: crate::aov::queue::Groups,
+    pub(crate) material: Option<crate::aov::queue::MaterialQuery>,
     pub(crate) grid: crate::sampling_batch::dispatch::Grid,
 }
 
@@ -18,25 +20,28 @@ impl ScheduledPass {
         frame: &wgpu::BindGroup,
         grid: crate::sampling_batch::dispatch::Grid,
     ) {
-        self.pipeline.encode(
+        self.outputs.encode(
             encoder,
-            [&self.groups[0], &self.groups[1], frame, &self.groups[3]],
+            &self.pipeline,
+            [&self.groups[0], &self.groups[1], frame],
             grid,
+            self.material.as_ref(),
             crate::profiling::viewer::Stage::Auxiliary,
             "MuTracer merged AOV",
         );
     }
 
     pub(crate) fn encode_in_pass(&self, pass: &mut wgpu::ComputePass<'_>) {
-        // Group 0 already holds the scene and TLAS bound by the path-trace pass.
         let crate::RayPipeline::Compute(pipeline, _) = &self.pipeline else {
             unreachable!()
         };
-        pass.set_pipeline(pipeline);
-        for (i, group) in self.groups[1..].iter().enumerate() {
-            pass.set_bind_group((i + 1) as u32, group, &[]);
-        }
-        self.grid.dispatch(pass);
+        self.outputs.compute(
+            pass,
+            pipeline,
+            self.groups.each_ref(),
+            self.grid,
+            self.material.as_ref(),
+        );
     }
 }
 

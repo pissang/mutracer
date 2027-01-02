@@ -419,7 +419,8 @@ pub(crate) mod light_sampling {
     pub const TREE: usize = 8192;
 }
 pub(crate) mod continuation {
-    pub const TARGET_PACKET: usize = 6;
+    pub const TARGET_PACKET: usize = 7;
+    pub const QUERY_LAYERS: usize = 32;
     pub const BOX: usize = 64;
     pub const COMPACT: usize = 128;
     pub const COUNT: usize = 256;

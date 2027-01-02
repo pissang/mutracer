@@ -16,7 +16,8 @@ export function createAovTraceWgsl(materialHooks: MaterialShaderHooks = {}, refl
   const pixel = display ? 'pixel' : 'aovAccum[index]';
   const coord = tileOffset ? 'coord' : 'id.xy';
   const coordIndex = tileOffset ? 'coord.x + coord.y * size.x' : 'id.x + id.y * size.x';
-  const coordDecl = queued ? '\n  aovParameters = aovTile.params;' + queryCoordinates('aovParameters.x', ' + aovTile.offset') : tileOffset
+  const coordDecl = queued ? '\n  aovParameters = aovTile.params;' + queryCoordinates('aovParameters.x',
+    aovTileOffset ? ' + aovTile.offset + vec2u(0u, select(0u, u32(rtUniform.scaleOffset.w), AOV_TILE_OFFSET))' : ' + aovTile.offset', aovTileOffset) : tileOffset
     ? '\n  let coord = vec2u(id.x, id.y + select(0u, u32(rtUniform.scaleOffset.w), AOV_TILE_OFFSET));'
     : '';
   return /* wgsl */ `

@@ -7,6 +7,8 @@ mod dispatch;
 pub(crate) mod metadata;
 #[path = "aov_pipelines.rs"]
 mod pipelines;
+#[path = "aov_queue.rs"]
+pub(crate) mod queue;
 #[path = "aov_resolve.rs"]
 mod resolve;
 use crate::*;
@@ -18,8 +20,7 @@ pub(crate) use resolve::read_denoise_aov;
 pub(crate) type PipelineCache = Arc<Mutex<PipelineState>>;
 pub(crate) struct PipelineState {
     source: Arc<str>,
-    // Queue variants can share main but use different inline query programs.
-    viewport: Option<(Option<String>, Arc<Pipelines>)>,
+    viewport: Option<Arc<Pipelines>>,
     default: [Option<Arc<Pipelines>>; 2],
     /// Display-resolution variants, indexed by compact storage.
     display: [DisplayPipelines; 4],
@@ -72,6 +73,7 @@ pub(crate) struct Query {
     pub(crate) probe: Option<Arc<probe::Canary>>,
     pipelines: PipelineCache,
     pub(crate) gpu: GpuDevice,
+    material: Option<queue::MaterialQuery>,
     shader: wgpu::ShaderModule,
     fragment: bool,
     pub(super) layouts: Vec<wgpu::BindGroupLayout>,
@@ -87,6 +89,11 @@ impl Query {
             probe: target.probe.as_ref().map(|p| p.canary.clone()),
             pipelines: target.aov_pipelines.clone(),
             gpu: scene.gpu.clone(),
+            material: queue::MaterialQuery::new(
+                target.continuation.as_ref(),
+                target.pipeline.as_ref().unwrap_or(&scene.pipeline),
+                &target.groups[1],
+            ),
             shader: target.aov_shader.clone(),
             fragment: target
                 .pipeline
@@ -154,6 +161,7 @@ impl Query {
         let mut cached = self.pipelines.lock().unwrap_or_else(|e| e.into_inner());
         let checked = self.probe.is_some();
         let fragment = self.fragment;
+        let queued = self.material.is_some();
         if !layout.display {
             let index = usize::from(layout.primary);
             if let Some(pipelines) = &cached.default[index] {
@@ -165,6 +173,7 @@ impl Query {
                 &self.shader,
                 checked,
                 fragment,
+                queued,
                 &[
                     ("DEPTH_QUERY_MODE", 1.),
                     ("AOV_PRIMARY", f64::from(u8::from(layout.primary))),
@@ -241,6 +250,7 @@ impl Query {
                             &module,
                             checked,
                             fragment,
+                            queued,
                             &[
                                 ("DEPTH_QUERY_MODE", 1.),
                                 ("AOV_DISPLAY", 1.),
@@ -280,7 +290,8 @@ pub(crate) struct Output {
     body: metadata::Resident,
     params_buffer: wgpu::Buffer,
     params_value: [u32; 4],
-    bind_groups: [Option<wgpu::BindGroup>; 2],
+    bind_groups: [Option<queue::Groups>; 2],
+    queue_buffer: Option<(wgpu::Buffer, u32)>,
     tile_frames: Option<dispatch::TileFrames>,
     probe_flag: Option<wgpu::Buffer>,
     parity: usize,
@@ -407,7 +418,7 @@ impl Output {
         counters::record_aov_buffer_create();
         let params_buffer = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("AOV parameters"),
-            size: 16,
+            size: 32,
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
@@ -427,6 +438,7 @@ impl Output {
             params_buffer,
             params_value: [u32::MAX; 4],
             bind_groups: [None, None],
+            queue_buffer: None,
             tile_frames: None,
             probe_flag: None,
             parity: 0,
@@ -500,23 +512,32 @@ impl Output {
             .read_buffer(&self.gpu.device, self.center.slice(..))
     }
 
-    pub(super) fn prepare_single(&mut self, query: &Query, mask: u32) -> wgpu::BindGroup {
+    pub(super) fn prepare_single(&mut self, query: &Query, mask: u32) -> queue::Groups {
         let params = [self.size[0], self.size[1], self.samples, mask];
         if self.params_value != params {
             let bytes: &[u8] = bytemuck::cast_slice(&params);
             self.gpu.queue.write_buffer(&self.params_buffer, 0, bytes);
             counters::record_aov_upload_bytes(bytes.len() as u64);
             self.params_value = params;
+            // Extra tiles have immutable per-sample offsets and parameters.
+            if self.bind_groups.iter().flatten().any(queue::Groups::tiled) {
+                self.bind_groups = [None, None];
+            }
         }
         let flag = query.probe.as_ref().map(|p| &p.flag);
-        if self.probe_flag.as_ref() != flag {
+        let paths = query
+            .material
+            .as_ref()
+            .map(queue::MaterialQuery::binding_key);
+        if self.probe_flag.as_ref() != flag || self.queue_buffer != paths {
+            self.queue_buffer = paths;
             self.bind_groups = [None, None];
             self.probe_flag = flag.cloned();
         }
         if let Some(group) = &self.bind_groups[self.parity] {
             return group.clone();
         }
-        let group = self.outputs(query, &self.params_buffer);
+        let group = self.outputs(query, params, &self.params_buffer);
         self.bind_groups[self.parity] = Some(group.clone());
         group
     }
@@ -544,8 +565,9 @@ impl Output {
                 query.groups[0].clone(),
                 query.groups[1].clone(),
                 query.groups[2].clone(),
-                outputs.clone(),
             ],
+            outputs: outputs.clone(),
+            material: query.material.clone(),
             grid,
         };
         Some(crate::aov_scheduled::ScheduledAov {

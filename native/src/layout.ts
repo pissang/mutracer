@@ -419,7 +419,8 @@ export const LIGHT_SAMPLING = {
   "TREE": 8192
 } as const;
 export const CONTINUATION = {
-  "TARGET_PACKET": 6,
+  "TARGET_PACKET": 7,
+  "QUERY_LAYERS": 32,
   "BOX": 64,
   "COMPACT": 128,
   "COUNT": 256,

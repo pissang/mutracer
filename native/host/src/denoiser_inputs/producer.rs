@@ -724,6 +724,11 @@ impl FrameProducer {
         resolve: &mut wgpu::CommandEncoder,
     ) -> bool {
         let gpu = &scene.gpu;
+        strips.material_query = crate::aov::queue::MaterialQuery::new(
+            scene.continuation.as_ref(),
+            &self.trace.pipeline,
+            output_group,
+        );
         let trace = Trace {
             pipeline: &self.trace.pipeline,
             scene: &scene.groups[0],

@@ -179,6 +179,7 @@ impl Request {
                 dispatch.slots =
                     material::capacity(queue.paths.size() as usize, packet.graph_stride);
                 dispatch.wave_limit = packet.graph_waves;
+                dispatch.query_waves = packet.query_waves;
             }
             queue.start_material(build(0)?);
         }
@@ -549,7 +550,7 @@ impl Stage {
 
 #[derive(Clone)]
 pub(super) struct Queue {
-    paths: wgpu::Buffer,
+    pub(crate) paths: wgpu::Buffer,
     mode: usize,
     dispatch: Option<Dispatch>,
     probe: Option<Arc<adaptive::Probe>>,
@@ -561,6 +562,7 @@ pub(super) struct Dispatch {
     pub(super) args: wgpu::Buffer,
     pub(super) height: u32,
     pub(super) slots: u32,
+    pub(crate) query_waves: usize,
     wave_limit: usize,
     wave_budget: usize,
     sparse_limit: u32,
@@ -675,6 +677,7 @@ impl Queue {
                 args,
                 height: slots.div_ceil(wire::RESUME_WIDTH) as u32,
                 slots: capacity as u32,
+                query_waves: 1,
                 wave_limit: 1,
                 wave_budget: 0,
                 sparse_limit: 0,

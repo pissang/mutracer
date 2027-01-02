@@ -81,6 +81,10 @@ const budget = defaultMiB * 1024 * 1024;
 export const continuationCapacity = Math.floor((budget - CONTINUATION_HEADER_BYTES - argsBytes) / CONTINUATION_BYTES);
 export const bufferBytes = CONTINUATION_HEADER_BYTES + CONTINUATION_BYTES * continuationCapacity;
 
+// Alpha cutouts and shadow catchers can expose another queried surface.
+export const QUERY_LAYERS = 32;
+export function queryWaves(layered: boolean) { return layered ? QUERY_LAYERS : 1; }
+
 // Native render passes share the path header and reset kernel with compute.
 // Resume uses a packed raster independent of the original frame dimensions.
 // The resume word starts at 1 for compute or the raster width for a draw.

@@ -72,6 +72,7 @@ pub(super) struct FrameStrips<'a> {
     group: &'a mut dyn FnMut(u32) -> wgpu::BindGroup,
     pressure: StripPressure,
     pub dispatch: Dispatch,
+    pub material_query: Option<crate::aov::queue::MaterialQuery>,
     kind: WorkloadKind,
 }
 
@@ -89,6 +90,7 @@ impl<'a> FrameStrips<'a> {
             group,
             pressure: StripPressure::default(),
             dispatch: Dispatch::default(),
+            material_query: None,
             kind: WorkloadKind::Beauty,
         }
     }
