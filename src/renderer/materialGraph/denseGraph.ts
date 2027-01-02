@@ -1,12 +1,10 @@
 import {graphBins, graphSlot, WORKGROUP_SIZE} from '../continuationLayout.js';
 import {MATERIAL_ROW_COUNT, materialLayoutFields} from '../materialLayoutSchema.js';
 import {
-    DENSE_DEST_BITS, DENSE_EXTRA_SHIFT, DENSE_NEEDS_FRAME, DENSE_NEEDS_NORMAL, DENSE_NEEDS_UV,
-    DENSE_TYPE_SHIFT, DENSE_WIDTH_SHIFT, DEST_SHIFT, EXTENDED_REGISTERS, graphRegisterBudget, MUL_ADD, OP_BITS, SUB_BITS
+    DENSE_DEST_BITS, DENSE_EXTRA_SHIFT, DENSE_TYPE_SHIFT, DENSE_WIDTH_SHIFT, DEST_SHIFT, MUL_ADD, OP_BITS, SUB_BITS
 } from './bytecode.js';
-import {compactGraphPassDecls, compactGraphPassLoad, graphGeometryNeeds} from './compactHit.js';
-import {queue, type QueueLayout} from './deferred.js';
-import {maxProgramRegisters} from './fixed.js';
+import {compactGraphPassLoad, graphGeometryMask, graphGeometryNeeds} from './compactHit.js';
+import {queue, queueGeometry, storeResults, type QueueLayout} from './deferred.js';
 import {
     GRAPH_INSTRUCTION_FLOATS, graphEntryOperations, GraphOp, graphOperationSwitch, operationFilter, operandCode, OperandKind,
     type GraphProgram, type OperationFilter
@@ -15,33 +13,13 @@ import {graphTerminals, type GraphIR} from './ir.js';
 import {terminalTypes, width} from './nodes.js';
 import {graphMathHelpers} from './mathShader.js';
 import type {PerlinMode} from './noiseShader.js';
-import {resultSlot, terminalNames} from './queuedResults.js';
+import {resultSlot} from './queuedResults.js';
 
 const materialFields = materialLayoutFields();
 const pad1Field = materialFields.find(f => f.name === '_padding1')!;
 const pad2Field = materialFields.find(f => f.name === '_padding2')!;
 const PAD1_ROW = pad1Field.row, PAD1_COMP = 'xyzw'[pad1Field.component];
 const PAD2_ROW = pad2Field.row, PAD2_COMP = 'xyzw'[pad2Field.component];
-// Approximate generated code size per distinct topology, independent of
-// material instance count and parameter values. A noise loop costs more than
-// an ALU node. Keep a conservative crossover between small and large shaders.
-const STRUCTURE_COST = 8, NOISE_LOOP_COST = 12, INTERPRETER_THRESHOLD = 320;
-
-export function shouldInterpretDeferredGraphs(
-    programs: readonly (GraphProgram | undefined)[] | undefined,
-    mode: 'auto' | 'interpret' | 'specialize' = 'auto',
-): boolean {
-    if (!programs?.length || mode === 'specialize') return false;
-    let score = 0, registerBanks = 1;
-    for (const p of programs) {
-        if (!p?.queuedSurface) return false;
-        // All lanes pay for the widest register file. Require more generated
-        // code to offset that cost, especially for long chains of cheap ALU ops.
-        registerBanks = Math.max(registerBanks, Math.ceil(p.registers / EXTENDED_REGISTERS));
-        score += STRUCTURE_COST + p.dynamicNodes + NOISE_LOOP_COST * p.noiseNodes;
-    }
-    return mode === 'interpret' || score >= INTERPRETER_THRESHOLD * registerBanks;
-}
 
 export interface DenseProgramEntry {
     header: Float32Array;
@@ -50,7 +28,7 @@ export interface DenseProgramEntry {
     opacity: number[];
 }
 
-function encodeDenseInstruction(code: number[], at: number, out: number[]): number {
+function encodeDenseInstruction(code: number[], at: number, out: number[]) {
     const op = code[at], sub = code[at + 1], dst = code[at + 2], typeWord = code[at + 3];
     const w = typeWord & 15, tid = typeWord >> 4;
     const typeTag = tid === 1 ? 1 : tid === 2 ? 2 : (tid === 3 || tid === 4) ? 3 : 0;
@@ -64,21 +42,11 @@ function encodeDenseInstruction(code: number[], at: number, out: number[]): numb
     out.push(header, code[at + 4], code[at + 5], code[at + 6]);
     if (extra >= 1) out.push(code[at + 7], code[at + 8], code[at + 9], code[at + 10]);
     if (extra >= 2) out.push(code[at + 11], code[at + 12], code[at + 13], code[at + 14]);
-    return 1 + extra;
-}
-
-function programNeedsMask(program: GraphProgram): number {
-    const needs = program.queuedSurface
-        ? graphGeometryNeeds(program.queuedSurface, true)
-        : {uv: true, normal: true, frame: true};
-    return (needs.uv ? DENSE_NEEDS_UV : 0)
-        | (needs.normal ? DENSE_NEEDS_NORMAL : 0)
-        | (needs.frame ? DENSE_NEEDS_FRAME : 0);
 }
 
 /** Append dense vec4f parameter and bytecode streams after the legacy material
  * records, storing vec4f offsets in unused rows of emission slot 0 (row 1) and
- * each program header (row 2). Output length is padded to whole material records. */
+ * each program header (row 2). */
 export function denseGraphTail(
     bufferRecords: number,
     chunks: (number[] | Float32Array)[],
@@ -104,19 +72,16 @@ export function denseGraphTail(
         chunks[start] = [color[0], color[1], color[2], 0, paramVec4Base];
     }
     // Pack variable-width (1..3 vec4f) bytecode per program for surface + opacity.
+    const append = (code: number[]) => {
+        for (let at = 0; at < code.length; at += GRAPH_INSTRUCTION_FLOATS) encodeDenseInstruction(code, at, tail);
+        return tail.length / 4;
+    };
     for (const entry of entries.values()) {
-        const progVec4Base = baseVec4 + tail.length / 4;
-        let surfVec4 = 0, opacVec4 = 0;
-        for (let at = 0; at < entry.surface.length; at += GRAPH_INSTRUCTION_FLOATS) {
-            surfVec4 += encodeDenseInstruction(entry.surface, at, tail);
-        }
-        for (let at = 0; at < entry.opacity.length; at += GRAPH_INSTRUCTION_FLOATS) {
-            opacVec4 += encodeDenseInstruction(entry.opacity, at, tail);
-        }
-        const totalVec4 = surfVec4 + opacVec4;
-        const mask = programNeedsMask(entry.program);
-        // Header rows 0..1 hold legacy counts/mask/ordinal; row 2 holds dense stream metadata.
-        entry.header.set([progVec4Base, surfVec4, totalVec4, mask], 8);
+        const start = tail.length / 4;
+        const surfaceEnd = append(entry.surface);
+        const end = append(entry.opacity);
+        const mask = graphGeometryMask(graphGeometryNeeds(entry.program.queuedSurface!, true));
+        entry.header.set([baseVec4 + start, surfaceEnd - start, end - start, mask], 8);
     }
     return tail;
 }
@@ -139,8 +104,10 @@ function denseMathHelpers(uses: OperationFilter, hasSpec: boolean, vectorCells: 
 }
 
 export interface DenseGraphModuleOptions {
-    programs: readonly GraphProgram[];
-    specialized: readonly GraphIR[];
+    programs: readonly (GraphProgram | undefined)[];
+    registerBudget: number;
+    structures: readonly GraphIR[];
+    programOffset: number;
     specializedFunctions: string;
     recordDecl: string;
     sampleCode: string;
@@ -157,30 +124,24 @@ export interface DenseGraphModuleOptions {
  * buffer, dense variable-width bytecode, tight register allocation, pruned math
  * and opcode switches, and warp-uniform compact attribute gating. */
 export function denseGraphInterpreterModule(opts: DenseGraphModuleOptions): string {
-    const {programs, specialized, specializedFunctions, recordDecl, sampleCode, matrices, layout, direct, directOperands, salt, vectorCells, perlin} = opts;
-    const ops = graphEntryOperations(programs, 'queued');
-    const uses = operationFilter(ops);
-    const R = graphRegisterBudget(maxProgramRegisters(programs));
-    const hasOpacity = programs.some(p => p.opacity.instructions.length > 0);
+    const {programs, registerBudget: R, structures, programOffset, specializedFunctions, recordDecl, sampleCode, matrices, layout, direct, directOperands, salt, vectorCells, perlin} = opts;
+    const uses = operationFilter(graphEntryOperations(programs, 'queued'));
+    const hasOpacity = programs.some(p => !!p?.opacity.instructions.length);
     const hasCopy = uses(GraphOp.Copy);
     const hasGltfImage = uses(GraphOp.Image, 2, 3, 4);
-    const allGraphs = specialized.concat(programs.map(p => p.queuedSurface!));
     const compact = !!layout.compactHit;
-    const allNeeds = compact ? allGraphs.map(g => graphGeometryNeeds(g, layout.frames)) : [];
-    const unionNeeds = compact ? {
-        uv: allNeeds.some(n => n.uv),
-        normal: allNeeds.some(n => n.normal),
-        frame: allNeeds.some(n => n.frame),
-    } : {uv: false, normal: false, frame: false};
-    const compactDecls = compact ? compactGraphPassDecls(allNeeds, layout.compactVertex ?? {compactVertices: true}, layout.frames) : '';
-    const needMatrices = compact || specialized.length > 0 || !directOperands || uses(GraphOp.Geometry, 1, 2, 3, 4) || uses(GraphOp.Transform);
+    const {needs, union, compactDecls} = queueGeometry(structures, layout);
+    const needMatrices = compact || programOffset > 0 || !directOperands || uses(GraphOp.Geometry, 1, 2, 3, 4) || uses(GraphOp.Transform);
     const inlineHotAlu = uses(GraphOp.Binary, 0) && uses(GraphOp.Binary, 2);
     // Derive the decoder signature from the operands emitted by this switch.
+    const ctxArg = directOperands ? '' : 'ctx, ';
+    const ctxParam = directOperands ? '' : 'ctx: ptr<function, MXContext>, ';
+    const regsParam = `regs: ptr<function, array<vec4f, ${R}>>`;
     let needExtra = false;
     const operand = (k: number) => {
         if (k < 3) return `x${k}`;
         needExtra = true;
-        return `mx_extra(pc, ${k - 3}, pbase, ${directOperands ? '' : 'ctx, '}regs)`;
+        return `mx_extra(pc, ${k - 3}, pbase, ${ctxArg}regs)`;
     };
     const operations = graphOperationSwitch({
         uses, operand, ctx: '(*ctx)', code0: 'code0', hasFactor: 'hasFactor', inlineHotAlu, salt,
@@ -190,7 +151,7 @@ export function denseGraphInterpreterModule(opts: DenseGraphModuleOptions): stri
         ...(hasCopy ? ['code0: i32'] : []),
         ...(hasGltfImage ? ['hasFactor: bool'] : []),
         'x0: vec4f, x1: vec4f, x2: vec4f',
-        ...(needExtra ? [`pc: i32, pbase: i32, regs: ptr<function, array<vec4f, ${R}>>`] : []),
+        ...(needExtra ? [`pc: i32, pbase: i32, ${regsParam}`] : []),
         'ctx: ptr<function, MXContext>',
     ].join(', ');
     const execArgs = [
@@ -201,7 +162,7 @@ export function denseGraphInterpreterModule(opts: DenseGraphModuleOptions): stri
         ...(needExtra ? ['pc, pbase, &regs'] : []),
         '&ctx',
     ].join(', ');
-    const specParameter = specialized.length
+    const specParameter = programOffset
         ? `fn mx_parameter(base: i32, slot: i32) -> vec4f { return materialsVec4[(base + slot) * ${MATERIAL_ROW_COUNT}]; }\n`
         : '';
     // Keep instance index instead of mat4x4f transforms in MXContext so the
@@ -216,7 +177,7 @@ ${operations}
 }`;
 
     const opDecoder = directOperands
-        ? `fn mx_op(code: i32, pbase: i32, regs: ptr<function, array<vec4f, ${R}>>) -> vec4f {
+        ? `fn mx_op(code: i32, pbase: i32, ${regsParam}) -> vec4f {
   if (code < 0) { return vec4f(0.0); }
   let index = code >> 8u;
   if ((code & ${operandCode(OperandKind.Register, 0, 0, 0)}) != 0) { return (*regs)[index]; }
@@ -231,7 +192,7 @@ ${operations}
     default: { return vec4f((*ctx).bitangent, 0.0); }
   }
 }
-fn mx_op(code: i32, pbase: i32, ctx: ptr<function, MXContext>, regs: ptr<function, array<vec4f, ${R}>>) -> vec4f {
+fn mx_op(code: i32, pbase: i32, ${ctxParam}${regsParam}) -> vec4f {
   if (code < 0) { return vec4f(0.0); }
   let index = code >> 8u;
   let kind = (code >> 6u) & 3;
@@ -244,14 +205,10 @@ fn mx_op(code: i32, pbase: i32, ctx: ptr<function, MXContext>, regs: ptr<functio
   if (selector == 5) { return vec4f(v.xyz, 0.0); }
   return vec4f(v[selector - 1]);
 }`;
-    const extraHelper = needExtra ? (directOperands
-        ? `fn mx_extra(pc: i32, k: i32, pbase: i32, regs: ptr<function, array<vec4f, ${R}>>) -> vec4f {
-  return mx_op(i32(materialsVec4[pc + 1 + (k >> 2u)][k & 3]), pbase, regs);
-}`
-        : `fn mx_extra(pc: i32, k: i32, pbase: i32, ctx: ptr<function, MXContext>, regs: ptr<function, array<vec4f, ${R}>>) -> vec4f {
-  return mx_op(i32(materialsVec4[pc + 1 + (k >> 2u)][k & 3]), pbase, ctx, regs);
-}`) : '';
-    const opCall = (codeExpr: string) => directOperands ? `mx_op(${codeExpr}, pbase, &regs)` : `mx_op(${codeExpr}, pbase, &ctx, &regs)`;
+    const extraHelper = needExtra ? `fn mx_extra(pc: i32, k: i32, pbase: i32, ${ctxParam}${regsParam}) -> vec4f {
+  return mx_op(i32(materialsVec4[pc + 1 + (k >> 2u)][k & 3]), pbase, ${ctxArg}regs);
+}` : '';
+    const opCall = (code: string) => `mx_op(${code}, pbase, ${directOperands ? '' : '&ctx, '}&regs)`;
     const runFn = /* wgsl */ `
 fn mx_store(index: u32, terminal: i32, v: vec4f) {
   let h = &${graphSlot('index')};
@@ -303,14 +260,12 @@ ${hasCopy ? `    if (op == ${GraphOp.Copy} && sub == 0) {
 
     const position = compact ? '(mx_l2w_m * vec4f((*h).position, 1.0)).xyz' : '(*h).position';
     const nonCompactTangents = layout.frames ? 'normalize((*h).geomT), normalize((*h).geomB)' : 'vec3f(1.0, 0.0, 0.0), vec3f(0.0, 1.0, 0.0)';
-    const specDispatch = specialized.length ? specialized.map((g, i) => {
-        const output = graphSlot('index', 'outputs');
-        const store = terminalNames(g).map(f => `${resultSlot(f, '(*h)', output)} = r.${f};`).join(' ');
-        const specLoad = compact ? compactGraphPassLoad(allNeeds[i], layout.compactVertex, {materialsVec4: true}) + '\n' : '';
+    const specDispatch = programOffset ? structures.slice(0, programOffset).map((g, i) => {
+        const specLoad = compact ? compactGraphPassLoad(needs[i], layout.compactVertex, {materialsVec4: true}) + '\n' : '';
         return `  if (rawId == ${i + 1}) {
     let base = i32(materialsVec4[mat * ${MATERIAL_ROW_COUNT} + ${PAD2_ROW}].${PAD2_COMP}) + 2;
 ${specLoad}    let r = mx_eval_${i + 1}(base, ${compact ? `mx_uv, mx_uv1, ${position}, mx_n, mx_gt, mx_gb` : `(*h).uv.xy, (*h).uv.zw, (*h).position, (*h).normal, ${nonCompactTangents}`}, mx_w2l_m, mx_l2w_m, MXResult());
-    ${store}
+    ${storeResults(g)}
   }`;
     }).join('\n') : '';
 
@@ -318,8 +273,8 @@ ${specLoad}    let r = mx_eval_${i + 1}(base, ${compact ? `mx_uv, mx_uv1, ${posi
 @group(0) @binding(1) var<storage, read> instancesBuffer: array<vec4f>;
 @group(0) @binding(3) var<storage, read> materialsVec4: array<vec4f>;
 ${compactDecls}${queue(layout)}
-${sampleCode}${specParameter}${needMatrices ? matrices : ''}${specialized.length ? recordDecl : ''}
-${denseMathHelpers(uses, specialized.length > 0, vectorCells, perlin)}
+${sampleCode}${specParameter}${needMatrices ? matrices : ''}${programOffset ? recordDecl : ''}
+${denseMathHelpers(uses, programOffset > 0, vectorCells, perlin)}
 ${specializedFunctions}
 struct MXContext { ${ctxFields}, }
 fn mx_canon(v: vec4f, w: i32) -> vec4f { if (w == 1) { return vec4f(v.x); } return select(vec4f(0.0), v, vec4i(1, 2, 3, 4) <= vec4i(w)); }
@@ -336,16 +291,16 @@ ${direct ? '  let index = graphIndex(graphQ.first + lane);' : '  let index = rea
   let h = &${graphSlot('index')};
 ${layout.splitPair ? `  if ((*h).layer == 0) { atomicAdd(&graphQ.medium, 1u); return; }\n` : ''}  let mat = (*h).material;
   let rawId = i32(materialsVec4[mat * ${MATERIAL_ROW_COUNT} + ${PAD1_ROW}].${PAD1_COMP});
-  if (rawId == 0${specialized.length ? ` || rawId > ${specialized.length}` : ' || rawId > 0'}) { atomicAdd(&graphQ.mismatch, 1u); return; }
+  if (rawId == 0 || rawId > ${programOffset}) { atomicAdd(&graphQ.mismatch, 1u); return; }
   let instance = (*h).instance;
-${compact || specialized.length ? `  let mx_w2l_m = mx_w2l(instance);
+${compact || programOffset ? `  let mx_w2l_m = mx_w2l(instance);
   let mx_l2w_m = mx_l2w(instance);` : ''}
   if (rawId < 0) {
     let progMeta = vec4i(materialsVec4[(-rawId) * ${MATERIAL_ROW_COUNT} + 2]);
     let emitRec = i32(materialsVec4[mat * ${MATERIAL_ROW_COUNT} + ${PAD2_ROW}].${PAD2_COMP});
     let pbase = i32(materialsVec4[emitRec * ${MATERIAL_ROW_COUNT} + 1].x);
 ${compact ? `    let mx_needs = u32(progMeta.w);
-${compactGraphPassLoad(unionNeeds, layout.compactVertex, {materialsVec4: true, needsMask: 'mx_needs'})}` : ''}
+${compactGraphPassLoad(union, layout.compactVertex, {materialsVec4: true, needsMask: 'mx_needs'})}` : ''}
     let ctx = MXContext(${compact ? `mx_uv, mx_uv1, ${position}, instance, mx_n, mx_gt, mx_gb` : `(*h).uv.xy, (*h).uv.zw, (*h).position, instance, (*h).normal, ${nonCompactTangents}`});
     mx_run(progMeta.x, progMeta.x + progMeta.y, progMeta.x + progMeta.z, pbase, index, ctx);
   }${specDispatch ? `\n${specDispatch}` : ''}

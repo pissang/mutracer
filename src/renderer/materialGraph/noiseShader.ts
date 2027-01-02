@@ -7,7 +7,6 @@ export interface NoiseShaderFilter {
     perlin?: boolean;
     cell?: boolean;
     worley?: boolean;
-    wrappers?: boolean;
     only3d?: boolean;
 }
 export function noiseShader(vectorCells = false, perlin: PerlinMode = 'nested', filter?: NoiseShaderFilter) {
@@ -17,7 +16,7 @@ export function noiseShader(vectorCells = false, perlin: PerlinMode = 'nested', 
     const needPerlin = filter ? !!filter.perlin : true;
     const needWorley = filter ? !!filter.worley : true;
     const needCell = filter ? (!!filter.cell || needWorley) : true;
-    const needWrappers = filter ? !!filter.wrappers : true;
+    const needWrappers = !filter;
     if (!needPerlin && !needCell && !needWorley) return '';
     // The three cellular channels share dimension control flow; each lane
     // retains the scalar hash's u32 mixing and float conversion.

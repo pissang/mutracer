@@ -1,8 +1,8 @@
 import {graphRecordBytes, graphSlot} from '../continuationLayout.js';
 import {mapBindings, mapSampling} from '../wgsl/chunks/mapSampling.wgsl.js';
-import {maxProgramRegisters} from './fixed.js';
+import {fixedGraphLayout} from './fixed.js';
 import {graphId, deferredModule, deferredTrace, graphOrdering} from './deferred.js';
-import {denseGraphInterpreterModule, shouldInterpretDeferredGraphs} from './denseGraph.js';
+import {denseGraphInterpreterModule} from './denseGraph.js';
 import {LANES, registerCapacity} from './bytecode.js';
 import type {MaterialQueueOptions, MaterialShaderHooks} from '../wgsl/materialShaderHooks.js';
 // MaterialX 1.39.4 operator semantics: https://github.com/AcademySoftwareFoundation/MaterialX/tree/v1.39.4/libraries/stdlib
@@ -40,7 +40,7 @@ export interface GraphInterpreterOptions { terminals: readonly string[]; /** Ine
     /** Seed browser-only geometry registers before interpreting. Default false. */ geometryRegisters?: boolean;
     /** Share cellular hash channels in D3D12 universal kernels. Default false. */ vectorCells?: boolean;
     /** Flatten Perlin corners. Defaults to false except in fixed deferred tracing kernels. */ flatPerlin?: boolean;
-    /** Override automatic complexity-based deferred `graphPass` selection (test/benchmark seam). */ deferredMode?: 'auto' | 'interpret' | 'specialize' }
+}
 /** Pure shared graph fragments; templates own signatures, call sites and layout.
  * Specialized structures get IDs 1..N; with `interpreter`, negative IDs address a
  * program header record in `materialsBuffer` (see `graphInterpreterShader`).
@@ -53,7 +53,7 @@ export function materialGraphShaderIR(structures: GraphIR[], frames = true, inte
     // shadow queries. Only a closed set can be dispatched by program ID.
     const programs = interpreter?.fixedPrograms;
     const open = !!interpreter?.openQueue;
-    const closed = !!programs?.length && programs.every(p => !!p?.queuedSurface);
+    const {closed, dense, maxRegisters, registerBudget} = fixedGraphLayout(programs);
     const useQueue = !!queue && (!interpreter || closed || open);
     const inlineFixed = !queue && closed && !!interpreter?.inlineFixed;
     const programOffset = structures.length;
@@ -94,7 +94,7 @@ export function materialGraphShaderIR(structures: GraphIR[], frames = true, inte
 }
 `;
     declarations += image;
-    const registers = registerCapacity(maxProgramRegisters(programs), interpreter?.extendedRegisters);
+    const registers = registerCapacity(maxRegisters, interpreter?.extendedRegisters);
     const sharedSite = shareInterpreter && !useQueue;
     const layout = useQueue && queue ? {
         ...queue, frames,
@@ -113,7 +113,7 @@ export function materialGraphShaderIR(structures: GraphIR[], frames = true, inte
     const queryGraph = (g: GraphIR) => ['opacity','shadowOpacity', ...emission].some(field => hasTerminal(g,field));
     const inline = useQueue ? structures.slice(0, programOffset).filter(queryGraph) : structures;
     declarations += graphMath(perlin, inline, useQueue ? queries : inlineFixed ? undefined : interpreter?.families);
-    const useDenseInterpreter = useQueue && !open && shouldInterpretDeferredGraphs(programs, interpreter?.deferredMode);
+    const useDenseInterpreter = useQueue && !open && dense;
     let functions = '';
     const evaluator = (i: number) => `mx_eval_${i+1}`;
     structures.forEach((g, index) => {
@@ -427,11 +427,8 @@ fn mx_nee_random(candidate:u32) -> vec3f {
               mapBindings(maps.independent) + mapSampling(maps.independent) + image;
         const enable = sample && maps?.independent ? 'enable wgpu_binding_array;\n' : '';
         if (useDenseInterpreter && programs) {
-            const densePrograms: GraphProgram[] = [];
-            for (const p of programs) if (p) densePrograms.push(p);
             hooks.deferred = enable + denseGraphInterpreterModule({
-                programs: densePrograms,
-                specialized: structures.slice(0, programOffset),
+                programs, registerBudget, structures, programOffset,
                 specializedFunctions: functions,
                 recordDecl: record,
                 sampleCode: sample,

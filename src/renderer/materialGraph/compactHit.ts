@@ -58,10 +58,11 @@ const VERTEX_CONSTANT_KEYS: string[] = [
     'USE_UV1',
 ];
 
-export function compactGraphPassDecls(graphs: readonly GraphGeometryNeeds[], vertex: CompactVertexConfig, frames: boolean): string {
-    const uv = graphs.some(g => g.uv);
-    const normal = graphs.some(g => g.normal);
-    const frame = graphs.some(g => g.frame);
+export function graphGeometryMask(needs: GraphGeometryNeeds) {
+    return (needs.uv ? DENSE_NEEDS_UV : 0) | (needs.normal ? DENSE_NEEDS_NORMAL : 0) | (needs.frame ? DENSE_NEEDS_FRAME : 0);
+}
+
+export function compactGraphPassDecls({uv, normal, frame}: GraphGeometryNeeds, vertex: CompactVertexConfig, frames: boolean): string {
     if (!uv && !normal && !frame) return '';
     const c = vertex.constants ?? {};
     const runtime = !!vertex.runtimeVertexLayout;
@@ -131,7 +132,7 @@ export function compactGraphPassLoad(needs: GraphGeometryNeeds, vertex?: Compact
     const uvScaleExpr = vec4Mode ? `mx_uvRow.${UV_SCALE_SWIZZLE}` : 'material.uvScale';
     if (options?.needsMask) {
         const mask = options.needsMask;
-        const activeBits = (needs.uv ? DENSE_NEEDS_UV : 0) | (needs.normal ? DENSE_NEEDS_NORMAL : 0) | (needs.frame ? DENSE_NEEDS_FRAME : 0);
+        const activeBits = graphGeometryMask(needs);
         return /* wgsl */ `  var mx_uv = vec2f(0.0);
   var mx_uv1 = vec2f(0.0);
   var mx_n = vec3f(0.0, 0.0, 1.0);

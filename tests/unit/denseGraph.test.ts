@@ -4,15 +4,12 @@ import MaterialGraph, {type MaterialGraphNode} from '../../src/scene/MaterialGra
 import {normalizeGraph} from '../../src/renderer/materialGraph/normalize.js';
 import {flattenGraph} from '../../src/renderer/materialGraph/flatten.js';
 import {generateGraphIR} from '../../src/renderer/materialGraph/generate.js';
-import {sceneGraphProgram} from '../../src/renderer/materialGraph/fixed.js';
+import {fixedGraphLayout, sceneGraphProgram} from '../../src/renderer/materialGraph/fixed.js';
 import {buildGraphProgram, graphOperationSwitch, operationFilter, GRAPH_INSTRUCTION_FLOATS, GraphOp} from '../../src/renderer/materialGraph/interpreter.js';
 import {optimizeEntry} from '../../src/renderer/materialGraph/optimize.js';
 import {fixedGraphPlan, packGraphBuffer} from '../../src/renderer/materialGraph/programs.js';
 import {materialGraphShaderIR} from '../../src/renderer/materialGraph/specialize.js';
 import {deferredTrace} from '../../src/renderer/materialGraph/deferred.js';
-import {
-    shouldInterpretDeferredGraphs,
-} from '../../src/renderer/materialGraph/denseGraph.js';
 import {
     DEFAULT_REGISTERS,
     DENSE_EXTRA_SHIFT,
@@ -65,12 +62,8 @@ describe('dense graphPass interpreter and complexity routing', () => {
         const small = makeNoiseChain(2);
         const big = makeNoiseChain(28);
 
-        const smallPlan = fixedGraphPlan([{key: 'small', program: sceneGraphProgram(small.ir).program}], e => e);
-        const bigPlan = fixedGraphPlan([{key: 'big', program: sceneGraphProgram(big.ir).program}], e => e);
-        expect(shouldInterpretDeferredGraphs(smallPlan.interpreter!.fixedPrograms, 'auto')).toBe(false);
-        expect(shouldInterpretDeferredGraphs(bigPlan.interpreter!.fixedPrograms, 'auto')).toBe(true);
-        expect(shouldInterpretDeferredGraphs(smallPlan.interpreter!.fixedPrograms, 'interpret')).toBe(true);
-        expect(shouldInterpretDeferredGraphs(bigPlan.interpreter!.fixedPrograms, 'specialize')).toBe(false);
+        expect(fixedGraphLayout([sceneGraphProgram(small.ir).program!]).dense).toBe(false);
+        expect(fixedGraphLayout([sceneGraphProgram(big.ir).program!]).dense).toBe(true);
     });
 
     it('fuses multiply-add and single-use fractal offset without duplicating shared fractal nodes', () => {
@@ -229,8 +222,8 @@ describe('dense graphPass interpreter and complexity routing', () => {
             nonDirect.inputs[in2Slots[1]] = nonDirect.inputs[in2Slots[0]];
             const ndProg = sceneGraphProgram(nonDirect).program!;
             expect(ndProg.directOperands).toBe(false);
-            const ndPlan = fixedGraphPlan([{key: 'nd', program: ndProg}], e => e);
-            const mixedHooks = materialGraphShaderIR([big.ir], true, {...ndPlan.interpreter!, deferredMode: 'interpret'}, true, true, [], {volume: false, coatFrames: true, compactHit: true});
+            const ndPlan = fixedGraphPlan([{key: 'nd', program: ndProg}, {key: 'big', program: sceneGraphProgram(big.ir).program}], e => e);
+            const mixedHooks = materialGraphShaderIR([makeNoiseChain(2).ir], true, ndPlan.interpreter, true, true, [], {volume: false, coatFrames: true, compactHit: true});
             expect(makeShaderDataDefinitions(mixedHooks.deferred!).structs.GraphBlock.size).toBeGreaterThan(0);
         } finally {
             vi.unstubAllGlobals();

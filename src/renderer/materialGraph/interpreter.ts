@@ -146,6 +146,7 @@ export function buildGraphProgram(graph: GraphIR, maxRegisters = GRAPH_INTERPRET
         parameterWidths[slot] = w;
         return operandCode(OperandKind.Parameter, slot, component, w);
     };
+    let registers = 0;
     const entry = (names: (name: string) => boolean): GraphProgramEntry | string => {
         const roots = terminals.filter(t => names(t.name));
         const reachable = new Array<boolean>(count).fill(false);
@@ -214,17 +215,13 @@ export function buildGraphProgram(graph: GraphIR, maxRegisters = GRAPH_INTERPRET
             // A value nobody reads (terminal only) frees its register immediately.
             if (lastUse[n] < 0) free.push(dest);
         }
+        registers = Math.max(registers, used);
         return {instructions, terminals: roots.map(t => t.name)};
     };
     const coverage = (name: string) => name === 'opacity' || name === 'shadowOpacity';
     const surface = entry(name => !coverage(name)), opacity = entry(coverage), emission = entry(name => emissionTerminals.includes(name));
     for (const e of [surface, opacity, emission]) if (typeof e === 'string') return {reason: e};
     const programs = [surface, opacity, emission] as GraphProgramEntry[];
-    const registers = Math.max(0, ...programs.flatMap(p => {
-        const r: number[] = [];
-        for (let i = 0; i < p.instructions.length; i += GRAPH_INSTRUCTION_FLOATS) if (p.instructions[i] !== GraphOp.Store) r.push(p.instructions[i + 2] + 1);
-        return r;
-    }));
     return {program: {surface: programs[0], opacity: programs[1], emission: programs[2], directOperands, parameterWidths, registers, dynamicNodes: count - foldedCount, noiseNodes}};
 }
 

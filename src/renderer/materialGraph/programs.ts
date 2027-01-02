@@ -1,12 +1,12 @@
 import {packSurfaceScalars} from './surfaceParameters.js';
-import {maxProgramRegisters} from './fixed.js';
+import {fixedGraphLayout} from './fixed.js';
 import {MATERIAL_FLOAT_COUNT} from '../materialLayoutSchema.js';
 import {terminalTypes} from './nodes.js';
 import {graphMathShaderIR} from './specialize.js';
 import {graphInterpreterHelpers, graphInterpreterShader, graphProgramFamilies, GraphOp, lowerBrowserGeometryOperands, graphTerminalMask, GRAPH_INSTRUCTION_FLOATS, type GraphProgram} from './interpreter.js';
 import {optimizeEntry, alphaTerminal, shadowTerminal} from './optimize.js';
-import {registerCapacity, graphRegisterBudget, LANES, packInstruction} from './bytecode.js';
-import {denseGraphTail, shouldInterpretDeferredGraphs, type DenseProgramEntry} from './denseGraph.js';
+import {registerCapacity, LANES, packInstruction} from './bytecode.js';
+import {denseGraphTail, type DenseProgramEntry} from './denseGraph.js';
 
 export const ALL_FAMILIES = new Set<GraphOp>();
 for (let op = GraphOp.Unary; op <= GraphOp.Normalmap; op++) ALL_FAMILIES.add(op);
@@ -75,7 +75,6 @@ interface GraphUploadOptions {
     geometryRegisters?: boolean;
     /** Universal editing uses the 32-slot legacy decoder even for small graphs. */
     editing?: boolean;
-    deferredMode?: 'auto' | 'interpret' | 'specialize';
 }
 
 export function packGraphBuffer(buffer: Float32Array, chunks: (number[] | Float32Array)[],
@@ -102,10 +101,8 @@ export function packGraphBuffer(buffer: Float32Array, chunks: (number[] | Float3
 
 export function appendGraphPrograms(chunks: (number[] | Float32Array)[], base: number, programs: ReadonlyMap<string, GraphProgram>, bindings: GraphBinding[], options: GraphUploadOptions = {}) {
     // Inline, specialized and open editing shaders only read the legacy records.
-    const list = [...programs.values()];
-    const denseEntries = !options.editing && shouldInterpretDeferredGraphs(list, options.deferredMode)
-        ? new Map<string, DenseProgramEntry>() : undefined;
-    const maxRegisters = maxProgramRegisters(list);
+    const {dense, maxRegisters, registerBudget} = fixedGraphLayout([...programs.values()]);
+    const denseEntries = !options.editing && dense ? new Map<string, DenseProgramEntry>() : undefined;
     // Programs follow the parameter records; materials address their structure's
     // header record with a negative topology ID.
     const headers = new Map<string, number>(), parameters = new Map<string, number[]>();
@@ -116,7 +113,6 @@ export function appendGraphPrograms(chunks: (number[] | Float32Array)[], base: n
     }
     // The same dense ordinal drives both sorting and compiled dispatch.
     const registerCount = registerCapacity(maxRegisters, options.editing);
-    const registerBudget = graphRegisterBudget(maxRegisters);
     let programIndex = 0;
     for (const [key, program] of programs) {
         const headerRecord = base + chunks.length;
