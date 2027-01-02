@@ -9,8 +9,7 @@ import type {MaterialQueueOptions, MaterialShaderHooks} from '../wgsl/materialSh
 import {noiseShader, type PerlinMode} from './noiseShader.js';
 import { INSTANCE_VEC4_STRIDE } from '../bvhAccel.js';
 import { terminalTypes, width } from './nodes.js';
-import {graphGeometryNeeds} from './compactHit.js';
-import {editableSurface, editingScalarPrefix, surfaceScalarShader} from './surfaceParameters.js';
+import {surfaceScalarShader} from './surfaceParameters.js';
 import {generateGraphIR} from './generate.js';
 import {GraphSource, graphGeometry, graphCategories, graphTerminals, type GraphIR} from './ir.js';
 import {graphEntryOperations, type GraphProgram, graphInterpreterHelpers, graphInterpreterShader, graphTerminalMask, type GraphInterpreterRunner, GraphOp} from './interpreter.js';
@@ -55,18 +54,7 @@ export function materialGraphShaderIR(structures: GraphIR[], frames = true, inte
     const useQueue = !!queue && (!interpreter || closed || open);
     const inlineFixed = !queue && closed && !!interpreter?.inlineFixed;
     const programOffset = structures.length;
-    const tails = new Set<number>();
-    if ((useQueue || inlineFixed) && programs) structures = structures.concat(programs.map((p, index) => {
-        if (!queue?.editable) return p!.queuedSurface!;
-        const prefix = queue.compactVertex?.runtimeVertexLayout && editingScalarPrefix(p!);
-        if (!prefix) return editableSurface(p!);
-        // Additional arithmetic can change how a driver contracts the
-        // interpolation feeding a geometry-dependent result.
-        const needs = graphGeometryNeeds([prefix], frames);
-        if (needs.uv || needs.normal) return editableSurface(p!);
-        tails.add(programOffset + index);
-        return prefix;
-    }));
+    if ((useQueue || inlineFixed) && programs) structures = structures.concat(programs.map(p => p!.queuedSurface!));
     const environment = world.length ? worldShader(world) : undefined;
     if (!structures.length && !interpreter) return environment ? {environment: graphMathShaderIR(world) + environment} : {};
     const indexedResults = !!interpreter?.indexedResults && !structures.length;
@@ -440,7 +428,7 @@ fn mx_nee_random(candidate:u32) -> vec3f {
             });
         }
         hooks.deferred = enable + deferredModule(sample + graphId(programOffset) + parameter + (programs ? surfaceScalarShader : '') +
-            matrices + record + math, functions, structures, layout, directGraph, tails, open);
+            matrices + record + math, functions, structures, layout, directGraph, open);
     }
     return hooks;
 }

@@ -1,10 +1,7 @@
 
 import MaterialGraph from '../../src/scene/MaterialGraph';
 import OpenPBRMaterial from '../../src/scene/OpenPBRMaterial';
-import {sceneGraphProgram} from '../../src/renderer/materialGraph/fixed';
-import {flattenGraph} from '../../src/renderer/materialGraph/flatten';
-import {normalizeGraph} from '../../src/renderer/materialGraph/normalize';
-import {editableSurface, editingScalarPrefix, packSurfaceOffsets, packSurfaceScalars} from '../../src/renderer/materialGraph/surfaceParameters';
+import {packSurfaceScalars} from '../../src/renderer/materialGraph/surfaceParameters';
 import {MATERIAL_FLOAT_COUNT, materialLayoutFields} from '../../src/renderer/materialLayoutSchema';
 import {largeSurfaceGraph} from '../fixtures/largeSurfaceGraph';
 import {materialGraphShader} from '../../src/renderer/materialGraph/shader';
@@ -48,7 +45,7 @@ describe('shared material queue', () => {
     }
   });
 
-  it('reuses the queued evaluator for a trailing scalar gain and keeps connected factors distinct', async () => {
+  it('reuses numeric edits and undo but recompiles new operations and connections', async () => {
     const {cache, created, layout} = fixture();
     const state = new MaterialGraphState();
     state.interpreterAvailable = true;
@@ -72,13 +69,15 @@ describe('shared material queue', () => {
       inputs: {in1: {connection: {node: 'n'}}, in2: {value: .25}}});
     graph.setTerminalInput('specularRoughness', {node: 'gain'});
     await compile();
+    graph.setInput('gain', 'in2', {value: .75});
+    await compile();
     graph.setTerminalInput('specularRoughness', {node: 'n'});
     await compile();
-    expect(created).toEqual(['main', 'graphPass']);
+    expect(created).toEqual(['main', 'graphPass', 'graphPass']);
     graph.setInput('gain', 'in2', {connection: {node: 'n'}});
     graph.setTerminalInput('specularRoughness', {node: 'gain'});
     await compile();
-    expect(created).toEqual(['main', 'graphPass', 'graphPass']);
+    expect(created).toEqual(['main', 'graphPass', 'graphPass', 'graphPass']);
   });
 
   it('splits paired transmission only for independent coat frames', () => {
@@ -265,14 +264,14 @@ it('updates queued scalar copies per instance without changing the original para
   }
 });
 
-it('does not spill the identity gain into a neighbouring material when no slots exist', () => {
+it('leaves unused rows intact for empty and full scalar groups', () => {
   const stride = MATERIAL_FLOAT_COUNT;
   const packed = new Float32Array(5 * stride).fill(9);
   packSurfaceScalars(packed, 0, 0);
   expect(packed.every(value => value === 9)).toBe(true);
   packSurfaceScalars(packed, 0, 4);
   const row = materialLayoutFields().find(field => field.name === 'emission')!.offset / 4;
-  expect(packed[stride + row]).toBe(1);
+  expect(packed[stride + row]).toBe(9);
   expect(packed.slice(4 * stride).every(value => value === 9)).toBe(true);
 });
 
@@ -283,52 +282,9 @@ it('keeps vectors and the following material intact across a partial scalar row'
   const expected = packed.slice();
   const row = materialLayoutFields().find(field => field.name === 'emission')!.offset / 4;
   expected.set([1, 2, 3, 4], stride + row);
-  expected.set([5, 1], 2 * stride + row);
+  expected.set([5], 2 * stride + row);
   packSurfaceScalars(packed, stride, 5);
   expect(packed).toEqual(expected);
-});
-
-it('mirrors scalar offset groups without touching the inline parameters or adjacent records', () => {
-  const graph = new MaterialGraph({
-    nodes: [{id: 'n0', category: 'noise3d', type: 'float'}],
-    terminal: {specularRoughness: {node: 'n0'}}
-  });
-  const offset = materialLayoutFields().find(field => field.name === 'emission')!.offset / 4;
-  const stride = MATERIAL_FLOAT_COUNT;
-  for (let i = 1; i <= 17; i++) {
-    const node = 'n' + i;
-    graph.setNode({id: node, category: 'add', type: 'float',
-      inputs: {in1: {connection: {node: 'n' + (i - 1)}}, in2: {value: i}}});
-    graph.setNode({id: 'gain', category: 'multiply', type: 'float',
-      inputs: {in1: {connection: {node}}, in2: {value: .5}}});
-    for (const gain of [false, true]) {
-      graph.setTerminalInput('specularRoughness', {node: gain ? 'gain' : node});
-      const ir = flattenGraph(normalizeGraph(graph));
-      const program = sceneGraphProgram(ir).program!;
-      const count = program.parameterWidths.length;
-      const packed = new Float32Array((count + 2) * stride).fill(-1);
-      for (let j = 0; j < count; j++) packed.set(ir.parameters.slice(j * 4, j * 4 + 4), (j + 1) * stride);
-      packSurfaceScalars(packed, stride, count);
-      const expected = packed.slice();
-      packSurfaceOffsets(packed, stride, program);
-      const surface = editableSurface(program);
-      const used = (i - 1) % 3 + 1;
-      const values = [0, 0, 0, gain ? .5 : 1];
-      for (let j = 0; j < used; j++) values[j] = i - used + 1 + j;
-      const slot = surface.inputs.at(-2)!;
-      expect(slot % 4).toBe(3);
-      expect(slot - 3).toBeGreaterThan(count);
-      expect(slot).toBeLessThan(count * 4);
-      expected.set(values, stride * (1 + Math.floor(slot / 4)) + offset);
-      const edit = materialLayoutFields().find(field => field.name === 'ior')!.offset / 4;
-      const tail = Array(16).fill(0);
-      for (let j = 0; j < i % 16; j++) tail[j] = i - i % 16 + j + 1;
-      tail[15] = gain ? .5 : 1;
-      expected.set(tail, stride + edit);
-      expect(editingScalarPrefix(program)!.nodes.length / 5).toBe(1 + i - i % 16);
-      expect(packed).toEqual(expected);
-    }
-  }
 });
 
 it('recompiles small graphs on operation and connection edits while keeping main', async () => {

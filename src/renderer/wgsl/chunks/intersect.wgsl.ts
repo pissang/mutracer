@@ -7,6 +7,7 @@ import {POINT_LIGHT_HIT_RADIUS} from '../../lightConstants.js';
 import {transparentShadowHit} from './transparentShadow.wgsl.js';
 import {hitOrderWGSL} from './hitOrder.wgsl.js';
 import type {MaterialShaderHooks} from '../materialShaderHooks.js';
+import {anisotropyAxes, geometryAxes, smoothNormal, surfaceTangent, surfaceUvs} from './surfaceAttributes.wgsl.js';
 import { uvProjectionConstants } from '../../materialConstants.js';
 import { INSTANCE_VEC4_STRIDE } from '../../bvhAccel.js';
 import displacementWgsl from './pdm_displacement.wgsl.js';
@@ -1193,29 +1194,7 @@ ${compactVertices ? /* wgsl */ `return triangleMaterial(fallbackMaterialIndex, r
 
 
 ${hasAnisotropyDirections ? /* wgsl */ `
-fn anisotropy_axes(normal: vec3f, dp1: vec3f, dp2: vec3f, duv1: vec2f, duv2: vec2f, input: vec4f) -> mat2x3f {
-  let determinant = duv1.x * duv2.y - duv1.y * duv2.x;
-  var t = input.xyz;
-  var b = vec3f(0.0);
-  // Internal W=2 marks an authored XYZ tangent whose sign is derived from UVs.
-  var sign = select(input.w, 0.0, abs(input.w) > 1.5);
-  if (abs(determinant) > 1e-12) {
-    let dt = (dp1 * duv2.y - dp2 * duv1.y) / determinant;
-    let db = (dp2 * duv1.x - dp1 * duv2.x) / determinant;
-    if (dot(t, t) < 1e-8) { t = dt; }
-    if (sign == 0.0) { sign = select(1.0, -1.0, dot(cross(normal, dt), db) < 0.0); }
-  }
-  t -= normal * dot(normal, t);
-  if (dot(t, t) < 1e-8) {
-    let signZ = select(-1.0, 1.0, normal.z >= 0.0);
-    let factor = -1.0 / (signZ + normal.z);
-    let xy = normal.x * normal.y * factor;
-    t = vec3f(1.0 + signZ * normal.x * normal.x * factor, signZ * xy, -signZ * normal.x);
-    b = vec3f(xy, signZ + normal.y * normal.y * factor, -normal.y);
-  }
-  else { t = normalize(t); b = normalize(cross(normal, t)); }
-  return mat2x3f(t, b * select(1.0, -1.0, sign < 0.0));
-}
+${anisotropyAxes}
 
 ` : /* wgsl */ ``}
 fn fetchAttributes(
@@ -1244,6 +1223,7 @@ fn fetchAttributes(
 
   var normal: vec3f = (*si).normal;
   var normalForSphericalProj: vec3f;
+  var smoothNormal: vec3f;
   var n0 = vec3f(0.0);
   var n1 = vec3f(0.0);
   var n2 = vec3f(0.0);
@@ -1253,43 +1233,15 @@ fn fetchAttributes(
     n0 = vertexNormal(i0);
     n1 = vertexNormal(i1);
     n2 = vertexNormal(i2);
-    normalForSphericalProj = normalize(bary.x * n0 + bary.y * n1 + bary.z * n2);
+    smoothNormal = ${smoothNormal};
+    normalForSphericalProj = normalize(smoothNormal);
     if (!isHitMicroTriangle) {
       normal = normalForSphericalProj;
     }
   }
 
-  var uv: vec2f;
-  var uv0: vec2f;
-  var uv1: vec2f;
-  var uv2: vec2f;
-  var secondaryUv = vec2f(0.0);
-  if (USE_UV) {
-    uv0 = vertexUv(i0);
-    uv1 = vertexUv(i1);
-    uv2 = vertexUv(i2);
-    uv = bary.x * uv0 + bary.y * uv1 + bary.z * uv2;
-    if (USE_UV1) {
-      let secondaryUv0 = vertexUv1(i0);
-      let secondaryUv1 = vertexUv1(i1);
-      let secondaryUv2 = vertexUv1(i2);
-      secondaryUv = bary.x * secondaryUv0
-        + bary.y * secondaryUv1
-        + bary.z * secondaryUv2;
-    }
-  }
-
-  var inputTangent = vec4f(0.0);
-  if (USE_TANGENT) {
-    inputTangent = bary.x * vertexTangent(i0)
-      + bary.y * vertexTangent(i1)
-      + bary.z * vertexTangent(i2);
-    // Zero selects the BSDF's fallback basis, including on meshes without tangents.
-    (*si).tangent = vec3f(0.0);
-    if (dot(inputTangent.xyz, inputTangent.xyz) > 0.0) {
-      (*si).tangent = normalize(inputTangent.xyz);
-    }
-  }
+  ${surfaceUvs('trace')}
+  ${surfaceTangent('trace')}
 
   if (resolvedMaterialIndex >= 0) {
     (*si).materialIndex = resolvedMaterialIndex;
@@ -1302,27 +1254,13 @@ fn fetchAttributes(
     );
   }
 
-  if (uvProjection > 0) {
-    // NOTE: position and normal are not transformed to world space yet.
-    uv = projectUV(uvProjection, (*si).position, select(normal, normalForSphericalProj, isSphericalProj));
-    secondaryUv = uv;
-  }
-
-  uv = uv * material.uvScale;
-  secondaryUv = secondaryUv * material.uvScale;
-
-  // Force repeating UVs for triplanar mapping
-  if (uvProjection == ${uvProjectionConstants.triplanar}) {
-    uv = fract(uv);
-  }
-
+  let dp1 = tri.p0 - tri.p2;
+  let dp2 = tri.p1 - tri.p2;
 ${hasAnisotropyDirections ? /* wgsl */ `
 ${hasCoatNormals ? /* wgsl */ `  (*si).coatNormal = normal;` : ''}
   let directionMaterial = materialsBuffer[(*si).materialIndex];
   if (${materialHooks.graph ? `directionMaterial._padding1 ${materialHooks.graph.interpreter ? "!=" : ">"} 0.0 || ` : ""}directionMaterial.anisotropyMapIndex >= 0.0${materialHooks.materialXNormals ? " || fract(directionMaterial.normalMapIndex) > 0.25" : ""} || directionMaterial.specularAnisotropyRotation != 0.0 || directionMaterial.coatAnisotropyRotation != 0.0${hasCoatNormals ? " || directionMaterial.coatWeight > 0.0" : ""}) {
-    let dp1 = tri.p0 - tri.p2;
-    let dp2 = tri.p1 - tri.p2;
-    let geometryAxes = anisotropy_axes(normal, dp1, dp2, uv0-uv2, uv1-uv2, inputTangent);
+    let geometryAxes = ${geometryAxes};
     (*si).geometryTangent = geometryAxes[0];
     (*si).geometryBitangent = geometryAxes[1];
     var directionAxes = geometryAxes;
@@ -1365,9 +1303,8 @@ ${hasCoatNormals ? /* wgsl */ `
     // the Cycles shadow terminator construction while keeping the result in
     // local space until the instance transform is available.
     let geometricNormal = normalize(cross(tri.p1 - tri.p0, tri.p2 - tri.p0));
-    let smoothNormal = bary.x * n0 + bary.y * n1 + bary.z * n2;
-    let a = dot(n2 - n0, tri.p0 - tri.p2);
-    let b = dot(n2 - n1, tri.p1 - tri.p2);
+    let a = dot(n2 - n0, dp1);
+    let b = dot(n2 - n1, dp2);
     let c = dot(n1 - n0, tri.p1 - tri.p0);
     var h = a * bary.x * (bary.x - 1.0)
       + (a + b + c) * bary.x * bary.y
@@ -1395,8 +1332,6 @@ ${hasCoatNormals ? /* wgsl */ `
   (*si).uv = uv;
   (*si).uv1 = secondaryUv;
   if (USE_NORMAL_MAPS) {
-    let dp1 = tri.p0 - tri.p2;
-    let dp2 = tri.p1 - tri.p2;
     let duv1 = uv0 - uv2;
     let duv2 = uv1 - uv2;
     (*si).normal = getMatNormal(

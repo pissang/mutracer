@@ -31,7 +31,7 @@ export async function run() {
   const viewport = await checkPipelines(checkLeanViewport, {mains: 2, graphs: 0, guides: 2, orders: 0});
   const volume = await checkPipelines(() => checkTransmission(true));
   const emission = await checkPipelines(checkFogEmission);
-  const edits = await checkPipelines(checkScalarEdits);
+  const edits = await checkPipelines(checkScalarEdits, {mains: 1, graphs: 2, guides: 0, orders: 0});
   const outputs = await checkPipelines(checkWeightOutputs, {mains: 1, guides: 0, orders: 0, graphs: 3});
   const region = await checkPipelines(checkRegion);
   const replay = await checkPipelines(checkReplay);
@@ -226,26 +226,18 @@ async function checkEditingGraphs() {
       if (!queued.size || pending) idle = performance.now();
       if (idle - start > 60000) throw Error('Editing queue did not warm up');
     }
-    const warmed = mains, initialEvaluators = queued.size;
-    for (let i = 1; i <= 12; i++) {
-      graph.setNode({id: 'n' + i, category: 'add', type: 'float',
-        inputs: {in1: {connection: {node: 'n' + (i - 1)}}, in2: {value: .01}}});
-      graph.setTerminalInput('specularRoughness', {node: 'n' + i});
-      const prior = dispatches;
-      await capturePlane(engine, render);
-      if (dispatches === prior) throw Error('Structure edit skipped the queue');
-    }
-    if (queued.size !== initialEvaluators) throw Error('Scalar offsets did not reuse the warmed evaluator');
-    const edited = await capturePlane(engine, render);
+    const warmed = mains, initialDispatches = dispatches;
     graph.setNode({id: 'gain', category: 'multiply', type: 'float',
-      inputs: {in1: {connection: {node: 'n12'}}, in2: {value: .25}}});
+      inputs: {in1: {connection: {node: 'n0'}}, in2: {value: .25}}});
     graph.setTerminalInput('specularRoughness', {node: 'gain'});
     const scaled = await capturePlane(engine, render);
-    if (queued.size !== initialEvaluators || !scaled.some((v, i) => v !== edited[i]))
-      throw Error('Trailing gain did not reuse the offset evaluator');
+    if (dispatches === initialDispatches || !scaled.some((v, i) => v !== original[i]))
+      throw Error('Structure edit did not update the queued surface');
+    const evaluators = queued.size;
     graph.setInput('gain', 'in2', {value: 1});
-    if (!(await capturePlane(engine, render)).every((v, i) => v === edited[i]))
-      throw Error('Restoring the gain changed HDR');
+    const edited = await capturePlane(engine, render);
+    if (queued.size !== evaluators || !edited.every((v, i) => v === original[i]))
+      throw Error('Numeric edit recompiled the evaluator or changed unity HDR');
     material.bevelSize = .02;
     await capturePlane(engine, render);
     material.bevelSize = 0;
@@ -282,7 +274,7 @@ async function checkEditingGraphs() {
     const restored = await capturePlane(engine, render);
     if (mains !== warmed || dispatches !== prior || !original.every((v, i) => v === restored[i]))
       throw Error(`Editing or undo missed the cached pipelines (${mains - warmed} new mains)`);
-    return {edits: 12, newMains: mains - warmed, graphs: queued.size};
+    return {newMains: mains - warmed, graphs: queued.size};
   } finally {
     GPUDevice.prototype.createComputePipelineAsync = create;
     GPUComputePassEncoder.prototype.setPipeline = bind;

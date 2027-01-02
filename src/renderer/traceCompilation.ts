@@ -5,7 +5,7 @@ import type {TraceContinuation, MaterialStages} from './volumeContinuation.js';
 import type {GraphPlan} from './materialGraph/state.js';
 import type {SceneEnvironmentCache} from './sceneLightChanges.js';
 import type {ShaderCapabilities} from './shaderCapabilities.js';
-import {GraphCompileCalibration, GraphCompileClock, graphCompilerBackend} from './shaderCompilePolicy.js';
+import {GraphCompileCalibration, GraphCompileClock, graphCompilerBackend, nextGraphCompile} from './shaderCompilePolicy.js';
 import type {ShaderCompilationDiagnostics} from './RenderingPipeline.js';
 import type {WGPUShaderCache} from './WGPUShaderCache.js';
 
@@ -184,26 +184,72 @@ export function requestMaterialPipelines(
 }
 
 type CompileRole = import('./shaderCompilePolicy.js').GraphCompileRole;
-export type TraceJob = {variant: TraceVariant; signature: string; role: CompileRole; run: () => Promise<void>; release: () => void};
+type TraceJob = {
+  role: CompileRole;
+  run: () => Promise<void>;
+  release: () => void;
+  variant?: TraceVariant;
+  discard?: () => void;
+};
 const MAX_QUEUED_COMPILES = 4;
+const EDIT_RESERVED_COMPILES = 1;
 
-export function boundTraceJobs(jobs: TraceJob[], variants: Map<string, TraceVariant>) {
-  if (jobs.length > MAX_QUEUED_COMPILES) {
-    // A dropped variant stays pending, because a render that still wants it
-    // replaces it with a new request on its next frame. Background work goes first.
-    const background = jobs.findIndex((job) => job.role !== 'edit');
-    const obsolete = jobs.splice(background >= 0 ? background : 0, 1)[0];
-    if (variants.get(obsolete.signature) === obsolete.variant) variants.delete(obsolete.signature);
-    obsolete.release();
+// All pipeline requests share admission and priority. An optional surface
+// pipeline has no cache entry of its own and never blocks its parent's readiness.
+export class TraceCompileQueue {
+  private jobs: TraceJob[] = [];
+  private active = 0;
+  private disposed = false;
+
+  constructor(private idleSlots: () => number = () => 0) {}
+
+  get pending() { return this.active + this.jobs.length; }
+  ready(running: number) { return this.active === running && !this.jobs.length; }
+
+  submit(role: CompileRole, run: TraceJob['run'], variant?: TraceVariant, discard?: () => void) {
+    if (this.disposed) return Promise.resolve();
+    const settled = new Promise<void>(release => {
+      const job = {role, run, release, variant, discard};
+      if (variant) this.jobs.push(job);
+      else this.jobs.unshift(job);
+    });
+    if (this.jobs.length > MAX_QUEUED_COMPILES) {
+      const background = this.jobs.findIndex(job => job.role !== 'edit');
+      const [obsolete] = this.jobs.splice(Math.max(background, 0), 1);
+      obsolete.discard?.();
+      obsolete.release();
+    }
+    this.pump();
+    return settled;
   }
-}
 
-/** Moves a queued variant to the front of its class; a background variant an edit now needs becomes an edit. */
-export function prioritizeTraceJob(jobs: TraceJob[], variant: TraceVariant, role: CompileRole) {
-  const index = jobs.findIndex((job) => job.variant === variant);
-  if (index < 0) return false;
-  const [job] = jobs.splice(index, 1);
-  if (role === 'edit') job.role = 'edit';
-  jobs.push(job);
-  return true;
+  prioritize(variant: TraceVariant) {
+    const index = this.jobs.findIndex(job => job.variant === variant);
+    if (index < 0) return;
+    const [job] = this.jobs.splice(index, 1);
+    job.role = 'edit';
+    this.jobs.push(job);
+    this.pump();
+  }
+
+  private pump() {
+    // Only admitted idle requests expand the budget. Always reserve an edit slot.
+    const limit = Math.max(1, this.idleSlots()) + EDIT_RESERVED_COMPILES;
+    for (;;) {
+      const index = nextGraphCompile(this.jobs, this.active, limit, EDIT_RESERVED_COMPILES);
+      if (index < 0) return;
+      const [job] = this.jobs.splice(index, 1);
+      this.active++;
+      void job.run().finally(() => {
+        this.active--;
+        job.release();
+        this.pump();
+      });
+    }
+  }
+
+  dispose() {
+    this.disposed = true;
+    for (const job of this.jobs.splice(0)) job.release();
+  }
 }

@@ -1,4 +1,4 @@
-import {sceneGraphProgram} from './fixed.js';
+import {GraphVariants} from './variants.js';
 import {graphEmissionProposal} from '../materialEmission.js';
 import {createMaterialBufferData} from '../materialParams.js';
 import {packMaterialBuffer} from '../materialLayout.js';
@@ -8,11 +8,10 @@ import {flattenGraph, flattenGraphUnchecked} from './flatten.js';
 import {graphContextDiagnostics} from './context.js';
 import {graphTerminals} from './ir.js';
 import {terminalTypes} from './nodes.js';
-import {DEFAULT_GRAPH_COMPILE_MODEL, DEFAULT_GRAPH_TIER_BUDGET, interpreterCompileMs, planGraphTiers, type GraphCompileModel, type GraphTierBudget, type GraphTierCandidate} from './planner.js';
-import {GRAPH_COMPILE_COEFFICIENTS, GRAPH_FREE_MS_PER_KB, GraphCompileCalibration, GraphUpgradeVerifier, graphCompileReferenceMs, graphCompilerBackend, graphUpgradeGain, graphUpgradeGate, type GraphCompileCoefficients, type GraphCompileObservation, type GraphCompileRole, type GraphCompilerBackend, type GraphUpgradeGate, type GraphVerifyDecision} from './tierPolicy.js';
-import {graphAffectsEmission, materialGraphConstants} from './features.js';
-import {ALL_FAMILIES, PLAIN_TERMINALS, graphTierKey, type GraphBinding, type InterpreterConfig, packGraphBuffer, fixedGraphPlan, graphInterpreterBytes, graphSourceEstimate, interpreterConfig, instructionCount} from './programs.js';
-import {graphProgramFamilies, GraphOp, type GraphProgram, type GraphProgramResult} from './interpreter.js';
+import {GraphCompileCalibration, graphCompilerBackend} from '../shaderCompilePolicy.js';
+import {graphAffectsEmission} from './features.js';
+import {ALL_FAMILIES, type GraphBinding, type InterpreterConfig, packGraphBuffer} from './programs.js';
+import type {GraphOp, GraphProgram} from './interpreter.js';
 import type OpenPBRMaterial from '../../scene/OpenPBRMaterial.js';
 import Texture from '../../scene/Texture.js';
 import type { MaterialGraphDiagnostic } from '../../scene/MaterialGraph.js';
@@ -22,111 +21,23 @@ import { MATERIAL_FLOAT_COUNT, materialLayoutFields } from '../materialLayoutSch
 const alphaModeOffset = materialLayoutFields().find(field => field.name === 'alphaMode')!.offset / 4;
 const emissionOffset = materialLayoutFields().find(field => field.name === 'emission')!.offset / 4;
 const padding = materialLayoutFields().find(field => field.name === '_padding1')!.offset / 4;
-/** Internal A/B selection. Auto chooses a tier per structure. */
-export type MaterialGraphTier = 'auto' | 'specialized' | 'interpreter';
-/** Edit-aware tier policy constants (see docs/technical/material-graph-codegen.md). */
-export interface GraphTierPolicy {
-    /** Structure set stability required before a specialized upgrade compiles. */
-    debounceMs: number;
-    /** Required (saved render ms) / (compile ms) before an upgrade compiles. */
-    margin: number;
-    /** Expected remaining render time is the time already rendered, at most this, when no sample target is known. */
-    maxHorizonMs: number;
-    /** Final-variant budget = factor × this device's cold graph-free kernel compile... */
-    finalBudgetFactor: number;
-    /** ...clamped to this range of device milliseconds. */
-    finalBudgetRangeMs: readonly [number, number];
-    /** Graph increment allowed before every graph renders correctly, device ms. */
-    correctMs: number;
-    /** Initial specialized-source cap per device, KB. */
-    capKB: number;
-    /** A rejected upgrade lowers the device cap to this share of its specialized source, not below `minCapKB`. */
-    capBackoff: number;
-    minCapKB: number;
-    /** Expected per-sample saving of removing all interpreter work before any verification. */
-    interpreterGain: number;
-    /** Minimum verified gain that keeps an upgrade. */
-    minVerifiedGain: number;
-    /** Rendered samples per verification phase (after one warm-up sample). */
-    verifySamples: number;
-    /** No upgrade predicted to compile longer than this (device ms, whole kernel) starts:
-     * a WebGPU compile cannot be cancelled, an edit in the meantime discards it, and on a
-     * serializing driver an edit's own compile could wait behind it. */
-    maxUpgradeCompileMs: number;
-    /** Compile the editing interpreter in the background after the first installation. */
-    prefetch: boolean;
-}
-export const DEFAULT_GRAPH_TIER_POLICY: GraphTierPolicy = {debounceMs: 2000, margin: 1.5, maxHorizonMs: 60000, finalBudgetFactor: 3, finalBudgetRangeMs: [1000, 10000],
-    correctMs: 1000, capKB: 120, capBackoff: 0.7, minCapKB: 16, interpreterGain: 0.2, minVerifiedGain: 0.03, verifySamples: 8, maxUpgradeCompileMs: 10000, prefetch: true};
-export interface MaterialGraphPlannerOptions {
-    /** Default auto. */
-    tier?: MaterialGraphTier;
-    /** Makes the interpreter source unique so driver caches miss; measurement only. Default 0. */
-    salt?: number;
-    /** Compile model in reference ms; its per-KB costs replace the backend's coefficients
-     * (measurement and tests). Default: the device's backend coefficients, with
-     * DEFAULT_GRAPH_COMPILE_MODEL's helper sizes. */
-    model?: GraphCompileModel;
-    /** Debug: plan with this backend's compile-cost shape and speed prior, e.g. 'd3d12' on a Mac. Default detected. */
-    compileBackend?: GraphCompilerBackend;
-    /** Fixed budgets in device ms instead of the calibrated policy budgets. Default undefined. */
-    budget?: GraphTierBudget;
-    /** Serve a mixed or slow final plan with an interpreter-only variant first. Default true. */
-    interim?: boolean;
-    /** Default DEFAULT_GRAPH_TIER_POLICY. */
-    policy?: Partial<GraphTierPolicy>;
-    /** Debug: fixed device compile speed factor (1 = reference platform), e.g. 3 to plan as a slow device. Default calibrated. */
-    compileSpeed?: number;
-    /** Measurement hook called on every installation. */
-    onInstall?: (event: GraphInstallEvent) => void;
-    /** Measurement hook for upgrade decisions. */
-    onUpgrade?: (event: GraphUpgradeEvent) => void;
-    /** Measurement hook for every ray-tracing kernel compile. */
-    onCompile?: (event: GraphCompileObservation) => void;
-}
-export interface GraphInstallEvent { key: string; shaderKey: string; interim: boolean; role: 'serving' | 'upgrade'; specialized: number; interpreted: number; /** Planned share of interpreter work moved to specialized code. */ coverage?: number; at: number }
-export interface GraphUpgradeEvent {
-    /** `hold`: the gate first refused for lack of benefit; `skip`: the planned tiers equal the serving ones. */
-    type: 'start' | 'hold' | 'stale' | 'installed' | 'keep' | 'rollback' | 'failed' | 'skip';
-    key: string; at: number;
-    gate?: GraphUpgradeGate; compileMs?: number; gain?: number; specializedKB?: number;
-    verification?: GraphVerifyDecision; capKB?: number; speed?: number;
-    /** Render sample target when the event fired. */
-    maxSamples?: number;
-}
-type Planner = Required<Omit<MaterialGraphPlannerOptions, 'onInstall' | 'onUpgrade' | 'onCompile' | 'budget' | 'compileSpeed' | 'compileBackend' | 'policy'>> &
-    Pick<MaterialGraphPlannerOptions, 'onInstall' | 'onUpgrade' | 'onCompile' | 'budget' | 'compileSpeed' | 'compileBackend'> & {policy: GraphTierPolicy; modelOverride: boolean};
-let planner: Planner = {tier: 'auto', salt: 0, model: DEFAULT_GRAPH_COMPILE_MODEL, modelOverride: false, interim: true, policy: DEFAULT_GRAPH_TIER_POLICY};
-/** Internal planner overrides for measurement; omitted fields reset to their defaults. */
-export function setMaterialGraphPlanner(options: MaterialGraphPlannerOptions = {}) {
-    planner = {tier: options.tier ?? 'auto', salt: options.salt ?? 0, model: options.model ?? DEFAULT_GRAPH_COMPILE_MODEL, modelOverride: !!options.model,
-        budget: options.budget, interim: options.interim ?? true, policy: {...DEFAULT_GRAPH_TIER_POLICY, ...options.policy}, compileSpeed: options.compileSpeed, compileBackend: options.compileBackend,
-        onInstall: options.onInstall, onUpgrade: options.onUpgrade, onCompile: options.onCompile};
-}
-let policyFrozen = false;
-/** Measurement only: stops upgrade decisions (and verification switches) without replanning. */
-export function freezeMaterialGraphPolicy(frozen: boolean) { policyFrozen = frozen; }
-/** Plans without a tier split (older snapshots, tests) are fully specialized. */
+const EDITING_COMPILE_BUDGET_MS = 10000;
+
+// The scaling benchmark can force a compiler for a comparison run.
+type CompilerFactory = () => MaterialGraphState;
+let compiler: CompilerFactory | undefined;
+export function setGraphCompiler(factory?: CompilerFactory) { compiler = factory; }
+export const createGraphCompiler = () => compiler?.() ?? new MaterialGraphState();
+
 export const graphShaderKey = (plan: GraphPlan) => plan.shaderKey ?? plan.key;
-/** Code layout of one compiled variant, independent of the structures it serves:
- * specialized functions in ID order (possibly for structures no longer present)
- * and the interpreter configuration. Any structure set whose structures are either
- * specialized here or interpretable within these families and terminals, and whose
- * features these constants cover, renders on the same variant. */
-export interface GraphTierShape {
+/** Code and parameter layout shared by all materials using this shader. */
+export interface GraphShape {
     shaderKey: string;
     specialized: NormalizedGraph[];
     /** Emission and opacity programs run in their own loops (light sampling, shadow rays), present only when some interpreted structure has one. */
     interpreter?: InterpreterConfig;
     fixed?: Map<string, GraphProgram>;
-    /** Structures whose pipeline features the variant enables. */
-    features: NormalizedGraph[];
-    specializedBytes: number;
     interpreterBytes: number;
-    /** Planner coverage when planned. */
-    coverage?: number;
-    /** The universal editing interpreter: its variant enables every graph pipeline feature, so
-     * `fits` does not compare features. */
     universal?: boolean;
 }
 export interface GraphPlan {
@@ -150,17 +61,11 @@ export interface GraphPlan {
     /** Opcode families of the interpreted emission and opacity programs; absent when none has one. */
     interpreterEmission?: ReadonlySet<GraphOp>;
     interpreterOpacity?: ReadonlySet<GraphOp>;
-    /** Structures selecting pipeline features; default `structures`. */
-    featureStructures?: NormalizedGraph[];
-    shape?: GraphTierShape;
+    shape?: GraphShape;
     slots?: ReadonlyMap<OpenPBRMaterial, OpenPBRMaterial>;
 }
 const empty = (): GraphPlan => ({ key: '', shaderKey: '', graphs: [], structures: [], specialized: [], programs: new Map(), interpreterTerminals: [] });
-type PlanBase = Pick<GraphPlan, 'key' | 'materials' | 'graphs' | 'structures' | 'slots'>;
-/** Upgrade lifecycle of the current structure set: `waiting` for the gate, `compiling`
- * the specialized variant, `verifying` it against the serving variant, then `done`
- * (kept), `rejected` (rolled back), `failed` or `none` (nothing to upgrade). */
-export type GraphUpgradePhase = 'none' | 'waiting' | 'compiling' | 'verifying' | 'done' | 'rejected' | 'failed';
+export type PlanBase = Pick<GraphPlan, 'key' | 'materials' | 'graphs' | 'structures' | 'slots'>;
 export interface MaterialGraphCompilationState {
     /** Engine-wide graph request counter, initially zero; independent of MaterialGraph.revision. */ revision: number;
     /** Latest fully valid engine-wide installed request, initially zero. Failed requests may install valid materials without advancing it. */ installedRevision: number;
@@ -204,187 +109,18 @@ export class MaterialGraphState {
         revision: number | undefined;
     }[] = [];
     private materials: OpenPBRMaterial[] = [];
-    private programCache = new Map<string, GraphProgramResult>();
-    /** Relative hit weight per material (world-space surface area), read when a new
-     * structure set is planned. Default (or an all-zero result) weighs materials equally. */
-    usage?: () => ReadonlyMap<unknown, number>;
-    /** Backends with the WGSL interpreter (WebGPU) enable tier planning; otherwise
-     * every structure is specialized. Default false. */
+    /** WebGPU can run fixed programs and the reusable editing interpreter. */
     interpreterAvailable = false;
     /** Compile speed of this device; shared by the passes of one device. Default: a
      * calibration with this platform's prior. */
     calibration = new GraphCompileCalibration(graphCompilerBackend());
-    /** Tier decisions stay fixed for a structure set, so usage changes (transforms,
-     * visibility) never recompile; a new set is planned again. */
-    private tiers?: {key: string; planner: Planner; model: GraphCompileModel; capKB: number; shape: GraphTierShape; interpreter: boolean; estimatedMs: number};
-    private sourceCache = new Map<string, Pick<GraphTierCandidate, 'sourceBytes' | 'helpers'>>();
-    // Policy state of the current structure set (`planKey`).
-    private planKey = '';
     private base: PlanBase = {key: '', graphs: [], structures: []};
-    private serving?: GraphTierShape;
-    private upgrade?: GraphTierShape;
-    phase: GraphUpgradePhase = 'none';
-    private stableSince = 0;
-    private held = false;
-    private verifier?: GraphUpgradeVerifier;
-    /** Last gate evaluation, for diagnostics. */
-    lastGate?: GraphUpgradeGate;
-    /** Measured per-sample saving of removing interpreter work in this scene, once verified. */
-    private learnedGain?: number;
-    private rejected = new Set<string>();
-    /** Editing interpreters compiled in the background, by shader key. */
-    private prefetched = new Map<string, GraphTierShape>();
-    /** Shader keys of prefetched variants whose compile finished. */
-    private prefetchedReady = new Set<string>();
-    private seenTerminals = new Set<string>(PLAIN_TERMINALS);
-    // Render progress reported by the backend.
-    private view = -1;
-    private viewStart = 0;
-    private samples = 0;
-    private maxSamples = Infinity;
-    private wall: {at: number; samples: number; key: string}[] = [];
-    private get policy() { return planner.policy; }
-    private get speed() { if (planner.compileBackend) this.calibration.useBackend(planner.compileBackend); return planner.compileSpeed ?? this.calibration.factor; }
-    private get capKB() { return this.calibration.capKB ?? this.policy.capKB; }
-    /** Compile-cost shape in reference ms: the backend's coefficients with this device's
-     * specialized factor, or the planner model's costs when one is given. */
-    private get coefficients(): GraphCompileCoefficients {
-        if (planner.compileBackend) this.calibration.useBackend(planner.compileBackend);
-        const m = planner.model;
-        return planner.modelOverride ? {graphFreeMsPerKB: GRAPH_FREE_MS_PER_KB, msPerKB: m.msPerKB, interpreterMsPerKB: m.interpreterMsPerKB, interpreterFreeKB: m.interpreterFreeKB} : this.calibration.shape;
+    protected variants = new GraphVariants();
+
+    protected selectShape(base: PlanBase) {
+        return this.variants.scene(base, this.interpreterAvailable);
     }
-    /** Device-scaled compile model and budgets. */
-    private deviceBudget(): {model: GraphCompileModel; budget: GraphTierBudget} {
-        const s = this.speed, c = this.coefficients, m = planner.model;
-        const interpreterScale = c.interpreterMsPerKB / (m.interpreterMsPerKB || GRAPH_COMPILE_COEFFICIENTS.metal.interpreterMsPerKB);
-        const model = {...m, msPerKB: c.msPerKB * s, interpreterMs: m.interpreterMs * s * (planner.modelOverride ? 1 : interpreterScale), interpreterMsPerKB: c.interpreterMsPerKB * s, interpreterFreeKB: c.interpreterFreeKB};
-        if (planner.budget) return {model, budget: {capKB: this.capKB, ...planner.budget}};
-        const [low, high] = this.policy.finalBudgetRangeMs;
-        const graphFreeMs = s * this.calibration.graphFreeBytes / 1024 * c.graphFreeMsPerKB;
-        return {model, budget: {...DEFAULT_GRAPH_TIER_BUDGET, budgetMs: Math.min(Math.max(this.policy.finalBudgetFactor * graphFreeMs, low), high),
-            correctMs: this.policy.correctMs, capKB: this.capKB}};
-    }
-    /** Predicted device ms of a whole-kernel compile of `shape`. */
-    private compileMs(shape: GraphTierShape) {
-        return this.speed * graphCompileReferenceMs(this.coefficients, {totalBytes: this.calibration.graphFreeBytes + shape.specializedBytes + shape.interpreterBytes,
-            specializedBytes: shape.specializedBytes, interpreterBytes: shape.interpreterBytes});
-    }
-    private interpreterBytes(config: NonNullable<GraphTierShape['interpreter']>) {
-        return graphInterpreterBytes(config, graphCompilerBackend() === 'd3d12');
-    }
-    private shape(specialized: NormalizedGraph[], interpreter: GraphTierShape['interpreter'], features: NormalizedGraph[], coverage?: number): GraphTierShape {
-        const shaderKey = graphTierKey(specialized, interpreter, planner.salt);
-        const helpers = new Set<string>();
-        let specializedBytes = 0;
-        for (const g of specialized) { const source = this.source(g); specializedBytes += source.sourceBytes; if (!interpreter) for (const h of source.helpers ?? []) helpers.add(h); }
-        for (const h of helpers) specializedBytes += planner.model.helperBytes[h] ?? 0;
-        return {shaderKey, specialized, interpreter, features, specializedBytes, interpreterBytes: interpreter ? this.interpreterBytes(interpreter) : 0, coverage};
-    }
-    private interpreterConfig(structures: readonly NormalizedGraph[], full = false): NonNullable<GraphTierShape['interpreter']> {
-        return interpreterConfig(structures.map(g => this.program(g)), full ? ALL_FAMILIES : undefined, full ? this.seenTerminals : undefined);
-    }
-    /** Plans the final tiers of a structure set within the device's budgets. */
-    private decideTiers(key: string, structures: NormalizedGraph[], materials: OpenPBRMaterial[], graphs: (NormalizedGraph | undefined)[]) {
-        const {model, budget} = this.deviceBudget();
-        if (this.tiers?.key === key && this.tiers.planner === planner && this.tiers.model.msPerKB === model.msPerKB && this.tiers.model.interpreterMsPerKB === model.interpreterMsPerKB &&
-            this.tiers.capKB === this.capKB) return this.tiers;
-        if (this.fixedSurface(structures)) {
-            const {programs, specialized, interpreter} = fixedGraphPlan(structures, g => ({key: g.key, program: this.program(g)}));
-            const shape = this.shape(specialized, interpreter, structures);
-            shape.fixed = programs;
-            shape.shaderKey = `fixed:${planner.salt}:${key}`;
-            return this.tiers = {key, planner, model, capKB: this.capKB, shape, interpreter: !!interpreter, estimatedMs: this.compileMs(shape)};
-        }
-        let specialized: Set<string>, coverage: number | undefined, estimatedMs = 0, interpreter = false;
-        if (planner.tier === 'specialized' || !this.interpreterAvailable || !structures.length) specialized = new Set(structures.map(g => g.key));
-        else if (planner.tier === 'interpreter') { specialized = new Set(structures.filter(g => !this.program(g)).map(g => g.key)); interpreter = specialized.size < structures.length; }
-        else {
-            const weights = this.usage?.(), usage = new Map<string, number>();
-            const equal = !weights || !materials.some((m, i) => graphs[i] && (weights.get(m) ?? 0) > 0);
-            graphs.forEach((g, i) => { if (g) usage.set(g.key, (usage.get(g.key) ?? 0) + (equal ? 1 : weights.get(materials[i]) ?? 0)); });
-            const candidates = structures.map(g => {
-                const program = this.program(g);
-                return {key: g.key, usage: usage.get(g.key) ?? 0, ...this.source(g),
-                    instructions: instructionCount(program)};
-            });
-            // Charge the interpreter for the opcode families of every interpretable
-            // structure (an upper bound for the ones left on it).
-            const config = this.interpreterConfig(structures);
-            const decision = planGraphTiers(candidates, model, budget, interpreterCompileMs(this.interpreterBytes(config), model));
-            ({specialized, coverage, estimatedMs, interpreter} = decision);
-        }
-        const chosen = structures.filter(g => specialized.has(g.key) || !this.program(g));
-        const shape = this.shape(chosen, interpreter || chosen.length < structures.length ? this.interpreterConfig(structures.filter(g => !chosen.includes(g))) : undefined, structures, coverage);
-        this.tiers = {key, planner, model, capKB: this.capKB, shape, interpreter: !!shape.interpreter, estimatedMs};
-        return this.tiers;
-    }
-    private source(graph: NormalizedGraph) {
-        let result = this.sourceCache.get(graph.key);
-        if (!result) this.sourceCache.set(graph.key, result = graphSourceEstimate(flattenGraphUnchecked(graph), planner.model));
-        return result;
-    }
-    private plan(base: PlanBase, shape: GraphTierShape): GraphPlan {
-        const specializedKeys = new Set(shape.specialized.map(g => g.key)), programs = shape.fixed ?? new Map<string, GraphProgram>();
-        if (!shape.fixed) for (const g of base.structures) { const program = specializedKeys.has(g.key) ? undefined : this.program(g); if (program) programs.set(g.key, program); }
-        return {...base, shaderKey: shape.shaderKey, specialized: shape.specialized, programs, interpreter: !!shape.interpreter,
-            interpreterTerminals: shape.interpreter?.terminals ?? [], interpreterFamilies: shape.interpreter?.families, interpreterSalt: planner.salt,
-            interpreterEmission: shape.interpreter?.emission, interpreterOpacity: shape.interpreter?.opacity,
-            featureStructures: shape.features === base.structures ? undefined : shape.features, shape};
-    }
-    private program(graph: NormalizedGraph) {
-        let result = this.programCache.get(graph.key);
-        if (!result) this.programCache.set(graph.key, result = sceneGraphProgram(flattenGraphUnchecked(graph)));
-        return result.program;
-    }
-    /** Whether `structures` render on the variant of `shape` without a compile. */
-    private fits(shape: GraphTierShape, base: PlanBase) {
-        if (shape.fixed) return false;
-        const specialized = new Set(shape.specialized.map(g => g.key)), families = new Set<GraphOp>();
-        for (const g of base.structures) {
-            if (specialized.has(g.key)) continue;
-            const program = shape.interpreter && this.program(g);
-            if (!program || (shape.interpreter!.directOperands && !program.directOperands) || Object.keys(g.terminal).some(t => !shape.interpreter!.terminals.includes(t))) return false;
-            graphProgramFamilies(program, families);
-            const covers = (entry: 'emission' | 'opacity', supported?: ReadonlySet<GraphOp>) =>
-                !program[entry].instructions.length || !!supported && [...graphProgramFamilies(program, new Set(), [entry])].every(f => supported.has(f));
-            if (!covers('emission', shape.interpreter!.emission) || !covers('opacity', shape.interpreter!.opacity)) return false;
-        }
-        if ([...families].some(f => !shape.interpreter!.families.has(f))) return false;
-        if (shape.universal) return true;
-        const features = (structures: NormalizedGraph[]) => JSON.stringify(materialGraphConstants({}, {...base, key: 'x', structures, featureStructures: undefined}));
-        return features([...shape.features, ...base.structures]) === features(shape.features);
-    }
-    // Explicit budgets and forced tiers exercise the adaptive planner.
-    // A fixed surface plan can feed either graphPass or an inline lean kernel.
-    private fixedSurface(structures: NormalizedGraph[]) {
-        return this.interpreterAvailable && planner.tier === 'auto' && !planner.budget && structures.length > 0;
-    }
-    /** Chooses the variant that renders a new structure set correctly first. */
-    private chooseServing(base: PlanBase, materials: OpenPBRMaterial[]): GraphTierShape {
-        const {key, structures, graphs} = base;
-        for (const g of structures) if (this.program(g)) for (const t in g.terminal) this.seenTerminals.add(t);
-        if (planner.tier !== 'auto' || !this.interpreterAvailable || this.fixedSurface(structures)) return this.decideTiers(key, structures, materials, graphs).shape;
-        const installed = this.active.key ? this.naturalShape() : undefined;
-        // Incremental edit: the installed variant keeps its specialized code and runs
-        // new or changed structures as interpreter programs.
-        if (installed && this.fits(installed, base)) return installed;
-        for (const shape of this.prefetched.values()) if (this.prefetchedReady.has(shape.shaderKey) && this.fits(shape, base)) return shape;
-        const correctMs = planner.budget?.correctMs ?? this.policy.correctMs, {model} = this.deviceBudget();
-        if (installed || this.generation > 0) {
-            // A structural edit: every opcode family, the plain terminals and every
-            // terminal seen this session, so later edits fit without a compile, unless
-            // that is predicted over the correct-frame budget (then only this set's families).
-            const forced = structures.filter(g => !this.program(g)), features = [...(installed?.features ?? []), ...structures.filter(g => !installed?.features.includes(g))];
-            const full = this.interpreterConfig(structures, true);
-            const config = interpreterCompileMs(this.interpreterBytes(full), model) <= correctMs ? full : this.interpreterConfig(structures);
-            return this.shape(forced, config, Array.from(new Map(features.map(g => [g.key, g])).values()));
-        }
-        // Initial load: a small fully specialized set compiles directly; otherwise the
-        // interpreter (only the families this set needs) renders it correctly first.
-        const tiers = this.decideTiers(key, structures, materials, graphs);
-        if (!tiers.interpreter && tiers.estimatedMs <= correctMs || !planner.interim) return tiers.shape;
-        return this.shape(structures.filter(g => !this.program(g)), this.interpreterConfig(structures), structures);
-    }
+
     request(materials: OpenPBRMaterial[]) {
         this.materials = materials;
         this.compileFailed = false;
@@ -431,29 +167,19 @@ export class MaterialGraphState {
         const key = structures.map(g => g.key).join('\n');
         const base: PlanBase = { key, materials: materials.slice(), graphs, structures, slots };
         this.base = base;
-        if (key !== this.planKey || !this.serving || this.tiers?.planner !== planner) {
-            const now = performance.now();
-            if (this.phase === 'compiling' && key !== this.planKey) this.emit('stale', {});
-            this.planKey = key;
-            this.stableSince = now;
-            this.held = false;
-            this.verifier = undefined;
-            this.serving = this.chooseServing(base, materials);
-            this.upgrade = undefined;
-            this.phase = !this.serving.fixed && planner.tier === 'auto' && this.interpreterAvailable && structures.length && !this.rejected.has(key) ? 'waiting' : 'none';
-        }
-        const assignmentKey = (plan: GraphPlan) => plan.graphs.map(g => g?.key ?? '').join('\n');
+        const shape = key === this.requested.key && this.requested.shape ? this.requested.shape : this.selectShape(base);
+        const assignmentKey = (items: GraphPlan['graphs']) => items.map(g => g?.key ?? '').join('\n');
         const authoredChanged = (materials.some(m => !!m.graph) || this.sourceRevisions.some(item => !!item.graph)) && (materials.length !== this.sourceRevisions.length || materials.some((m, i) => m.graph !== this.sourceRevisions[i]?.graph || m.graph?.revision !== this.sourceRevisions[i]?.revision));
         this.sourceRevisions = materials.map(m => ({ graph: m.graph, revision: m.graph?.revision }));
-        if (authoredChanged || key !== this.requested.key || assignmentKey({ ...empty(), key, graphs, structures }) !== assignmentKey(this.requested)) {
+        if (authoredChanged || key !== this.requested.key || assignmentKey(graphs) !== assignmentKey(this.requested.graphs)) {
             this.revision++;
             this.readyAt = performance.now() + 32;
         }
-        this.requested = this.plan(base, this.target());
+        this.requested = this.variants.plan(base, shape);
         this.diagnostics = diagnostics;
         if (key === this.active.key) {
-            // Same structures: keep the installed tiers (and its variant) for these parameters.
-            const installed = this.active.shape?.shaderKey === this.requested.shaderKey ? this.requested : this.active.shape ? this.plan(base, this.active.shape) : this.requested;
+            // Parameter edits keep the installed shader.
+            const installed = this.active.shape?.shaderKey === this.requested.shaderKey ? this.requested : this.active.shape ? this.variants.plan(base, this.active.shape) : this.requested;
             if (installed.shape?.universal) this.activeNatural = this.requested;
             this.install(installed, this.revision);
             this.status = diagnostics.length ? 'failed' : key ? 'ready' : 'idle';
@@ -461,165 +187,41 @@ export class MaterialGraphState {
         else
             this.status = 'compiling';
     }
-    private target(): GraphTierShape {
-        const upgrade = this.upgrade && (this.phase === 'compiling' || this.phase === 'done' || this.phase === 'verifying' && this.verifier!.tier === 'final');
-        return upgrade ? this.upgrade! : this.serving!;
-    }
-    private emit(type: GraphUpgradeEvent['type'], details: Partial<GraphUpgradeEvent>) {
-        planner.onUpgrade?.({type, key: this.planKey, at: performance.now(), capKB: this.capKB, speed: this.speed, maxSamples: this.maxSamples, ...details});
-    }
-    /** Shader key of the installed graph variant; empty without graphs. */
-    get activeShaderKey() { return this.active.key ? graphShaderKey(this.active) : ''; }
-    /** Render progress: `rendered` new samples, `samples` of `maxSamples` in total, on accumulation `view`. */
-    recordFrame(rendered: number, samples: number, maxSamples: number, view: number, now = performance.now()) {
-        if (!this.active.key) return;
-        if (view !== this.view) { this.view = view; this.viewStart = now; this.wall = []; }
-        // A new render target can change the upgrade decision; report a refusal again.
-        if (maxSamples !== this.maxSamples) this.held = false;
-        this.samples = samples; this.maxSamples = maxSamples;
-        const key = graphShaderKey(this.active);
-        if (rendered > 0) {
-            if (this.wall.length && this.wall[this.wall.length - 1].key !== key) this.wall = [];
-            this.wall.push({at: now, samples, key});
-            while (this.wall.length > 2 && now - this.wall[1].at > 1000) this.wall.shift();
-        }
-        const tier = this.verifyTier(key);
-        if (tier) this.verifier?.frame(tier, view, rendered, now);
-    }
-    /** GPU time of one full sample traced with the variant `shaderKey`. */
-    recordGpuSample(shaderKey: string, view: number, ms: number) {
-        const tier = this.verifyTier(shaderKey);
-        if (tier) this.verifier?.gpu(tier, view, ms);
-    }
-    private verifyTier(shaderKey: string) {
-        return shaderKey === this.upgrade?.shaderKey ? 'final' : shaderKey === this.serving?.shaderKey ? 'interim' : undefined;
-    }
-    private get msPerSample() {
-        const first = this.wall[0], last = this.wall[this.wall.length - 1];
-        return first && last.samples - first.samples >= 2 ? (last.at - first.at) / (last.samples - first.samples) : undefined;
-    }
-    /**
-     * Advances the upgrade policy; called by the backend before it selects a variant.
-     * Starts the specialized upgrade when the gate allows it and alternates the
-     * installed tier while an installed upgrade is verified.
-     */
-    tick(compilesInFlight: number, now = performance.now()) {
-        // The universal editing interpreter serves until the backend installs the set's own
-        // variant; upgrades are decided from there.
-        if (!this.serving || this.active.key !== this.planKey || !this.planKey || policyFrozen || this.editingInstalled) return;
-        if (this.phase === 'waiting') {
-            if (now - this.stableSince < this.policy.debounceMs) return;
-            this.upgrade ??= this.decideTiers(this.planKey, this.base.structures, this.materials, this.base.graphs).shape;
-            if (this.upgrade.shaderKey === this.serving.shaderKey) { this.phase = 'none'; this.upgrade = undefined; this.emit('skip', {}); return; }
-            const compileMs = this.compileMs(this.upgrade);
-            const gain = graphUpgradeGain(this.learnedGain ?? this.policy.interpreterGain, !!this.upgrade.interpreter, this.upgrade.coverage ?? 1);
-            this.lastGate = graphUpgradeGate({now, stableSince: this.stableSince, debounceMs: this.policy.debounceMs, compilesInFlight, compileMs, maxCompileMs: this.policy.maxUpgradeCompileMs, gain,
-                msPerSample: this.msPerSample, remainingSamples: Number.isFinite(this.maxSamples) ? this.maxSamples - this.samples : undefined,
-                renderedMs: now - Math.max(this.stableSince, this.viewStart), margin: this.policy.margin, maxHorizonMs: this.policy.maxHorizonMs});
-            if (!this.lastGate.start) {
-                if ((this.lastGate.reason === 'benefit' || this.lastGate.reason === 'ceiling') && !this.held) { this.held = true; this.emit('hold', {gate: this.lastGate, compileMs, gain, specializedKB: this.upgrade.specializedBytes / 1024}); }
-                return;
-            }
-            this.phase = 'compiling';
-            this.emit('start', {gate: this.lastGate, compileMs, gain, specializedKB: this.upgrade.specializedBytes / 1024});
-            this.requested = this.plan(this.base, this.upgrade);
-        } else if (this.phase === 'verifying') {
-            const decision = this.verifier!.decision;
-            if (decision) {
-                const upgrade = this.upgrade!;
-                // Learn this scene's interpreter cost from the measured gain.
-                const share = upgrade.interpreter ? 0.5 * (upgrade.coverage ?? 1) : 1;
-                if (share > 0 && Number.isFinite(decision.gain)) this.learnedGain = Math.min(Math.max(decision.gain / share, 0), 0.6);
-                if (decision.keep) { this.phase = 'done'; this.serving = upgrade; }
-                else {
-                    this.phase = 'rejected';
-                    this.rejected.add(this.planKey);
-                    if (upgrade.specializedBytes > 0) this.calibration.capKB = Math.max(this.policy.minCapKB, Math.min(this.capKB, this.policy.capBackoff * upgrade.specializedBytes / 1024));
-                }
-                this.emit(decision.keep ? 'keep' : 'rollback', {verification: decision, specializedKB: upgrade.specializedBytes / 1024});
-            }
-            const target = this.target();
-            if (target.shaderKey !== this.requested.shaderKey) this.requested = this.plan(this.base, target);
-        }
-    }
-    /**
-     * After the first graph installation, the editing interpreter (every opcode family) is
-     * compiled once in the background while the installed variant serves, so later
-     * structural edits find it ready. Returns that plan once, when nothing else compiles;
-     * it has the installed variant's pipeline features. Skipped when its whole-kernel
-     * compile is predicted over the upgrade ceiling (the longest uncancellable background
-     * compile the policy starts): an edit then compiles only its own families.
-     */
-    prefetch(compilesInFlight: number): GraphPlan | undefined {
-        const installed = this.naturalShape();
-        if (installed?.fixed || compilesInFlight > 0 || !this.policy.prefetch || planner.tier !== 'auto' || !this.interpreterAvailable ||
-            !this.base.structures.length || !installed || this.active.key !== this.planKey || this.phase === 'compiling') return;
-        const full = this.interpreterConfig(this.base.structures, true);
-        if (installed.interpreter && installed.interpreter.families.size >= ALL_FAMILIES.size && full.terminals.every(t => installed.interpreter!.terminals.includes(t))) return;
-        const shape = this.shape(this.base.structures.filter(g => !this.program(g)), full, installed.features);
-        if (this.compileMs(shape) > this.policy.maxUpgradeCompileMs) return;
-        if (this.prefetched.has(shape.shaderKey)) return;
-        this.prefetched.set(shape.shaderKey, shape);
-        return this.plan(this.base, shape);
-    }
-    private universal?: {planner: Planner; shape: GraphTierShape};
-    /** Every opcode family in all three entries and every terminal: one variant that runs any
-     * interpretable structure set. Only the engine-level editing variant carries it, with every
-     * graph pipeline feature enabled. */
+    private universal?: GraphShape;
+    protected get editingBudget() { return EDITING_COMPILE_BUDGET_MS; }
+    private canInterpret() { return this.base.structures.every(g => this.variants.program(g)); }
     private universalShape() {
-        if (this.universal?.planner !== planner) {
-            const shape = this.shape([], {terminals: Object.keys(terminalTypes), families: ALL_FAMILIES, emission: ALL_FAMILIES, opacity: ALL_FAMILIES}, []);
+        if (!this.universal) {
+            const shape = this.variants.shape([], {terminals: Object.keys(terminalTypes), families: ALL_FAMILIES, emission: ALL_FAMILIES, opacity: ALL_FAMILIES});
             // The universal decoder always uses extended destinations. A natural
             // shape with the same terminal and family union can use narrow ones.
             const shaderKey = `${shape.shaderKey}:universal:${graphCompilerBackend()}`;
-            this.universal = {planner, shape: {...shape, shaderKey, universal: true}};
+            this.universal = {...shape, shaderKey, universal: true};
         }
-        return this.universal.shape;
+        return this.universal;
     }
-    /** The current structures on the universal editing interpreter, for the engine-level editing
-     * variant; also without graphs, so a first graph renders at once. Undefined when tiers are
-     * forced, without the interpreter, when a structure cannot be interpreted, or when its
-     * compile exceeds its background budget. D3D12 allows three upgrade budgets here:
-     * the backend prepares the lobe fallback first, then the reusable editing kernel.
-     * Other background compiles retain the upgrade ceiling. A ready pipeline costs
-     * nothing more to compile, even if later calibration raises the prediction. */
+    /** D3D12 can warm a lobe fallback first, so it allows three times the
+     * editing budget. Already compiled kernels remain usable at any cost. */
     editingPlan(ready?: (plan: GraphPlan) => boolean, warmFixed = false): GraphPlan | undefined {
-        if (planner.tier !== 'auto' || !this.interpreterAvailable) return undefined;
+        if (!this.interpreterAvailable) return undefined;
         // Only the editing scheduler may request a new open evaluator for a fixed scene.
         const reuseOnly = this.requested.shape?.fixed && !warmFixed;
         if (reuseOnly && (!ready || !this.universal)) return undefined;
-        if (this.base.structures.some(g => !this.program(g))) return undefined;
+        if (!this.canInterpret()) return undefined;
         const shape = this.universalShape();
-        const ms = this.compileMs(shape);
-        const ceiling = this.policy.maxUpgradeCompileMs * (this.calibration.backend === 'd3d12' ? 3 : 1);
+        const {interpreterBytes} = shape;
+        const ms = this.calibration.predictMs({totalBytes: this.calibration.graphFreeBytes + interpreterBytes, interpreterBytes});
+        const ceiling = this.editingBudget * (this.calibration.backend === 'd3d12' ? 3 : 1);
         if (ms > ceiling && !ready) return undefined;
-        const plan = this.plan(this.base, shape);
+        const plan = this.variants.plan(this.base, shape);
         return (reuseOnly || ms > ceiling) && !ready?.(plan) ? undefined : plan;
-    }
-    /** The plan of a registered editing interpreter (see `prefetch`) that covers the current
-     * structures, for an editing variant without the universal interpreter. */
-    prefetchedEditingPlan(): GraphPlan | undefined {
-        for (const shape of this.prefetched.values()) if (this.fits(shape, this.base)) return this.plan(this.base, shape);
-        return undefined;
-    }
-    /** The backend finished compiling the variant `shaderKey`. */
-    compiled(shaderKey: string) { if (this.prefetched.has(shaderKey)) this.prefetchedReady.add(shaderKey); }
-    /** Scheduling class of a compile for `plan`: `edit` renders the requested structures
-     * correctly (never waits behind background work), `upgrade` is the gated specialized
-     * variant, `prefetch` the background editing interpreter. */
-    compileRole(plan: GraphPlan): GraphCompileRole {
-        const key = graphShaderKey(plan);
-        if (this.upgrade && key === this.upgrade.shaderKey && key !== this.serving?.shaderKey) return 'upgrade';
-        return this.prefetched.has(key) && key !== this.serving?.shaderKey ? 'prefetch' : 'edit';
     }
     /** Compile sample of the ray-tracing kernel for `plan` (calibration input). */
     observeCompile(plan: GraphPlan, totalBytes: number, ms: number, overlapMs: number) {
-        // An editing interpreter is also prefetched before the scene has any graphs.
-        // Its empty structure-set key does not make that compile graph-free.
-        const shape = plan.key || plan.shape?.universal ? plan.shape : undefined;
-        const observation = this.calibration.observe({totalBytes, specializedBytes: shape ? shape.specializedBytes : 0, interpreterBytes: shape ? shape.interpreterBytes : 0, ms, overlapMs});
-        planner.onCompile?.(observation);
-        return observation;
+        // Closed graph costs depend on the selected layout. Record their duration
+        // without feeding it back as a graph-free or open interpreter compile.
+        const {interpreterBytes = 0, fixed} = plan.shape ?? {};
+        return this.calibration.observe({totalBytes, interpreterBytes, ms, overlapMs}, !fixed);
     }
     /** Candidate installation; returning active during debounce keeps the existing backend fast path.
      * `immediate` skips the debounce, for a backend whose ready editing variant renders any
@@ -634,16 +236,14 @@ export class MaterialGraphState {
     }
     /** The plan the installed structures would have without the universal interpreter, while it serves them. */
     private activeNatural?: GraphPlan;
-    /** Installed shape; the installed structures' own shape while the universal interpreter serves them. */
-    private naturalShape() { return this.active.shape?.universal ? this.activeNatural?.shape : this.active.shape; }
     /** Installs the requested plan, or the current structures on the universal editing
      * interpreter, whose shader key matches a ready variant. False when nothing changes. */
     installShader(shaderKey: string): boolean {
         let plan = this.requested;
         if (graphShaderKey(plan) !== shaderKey) {
-            const universal = this.universal?.shape;
-            if (universal?.shaderKey !== shaderKey || !this.fits(universal, this.base)) return false;
-            plan = this.plan(this.base, universal);
+            const universal = this.universal;
+            if (universal?.shaderKey !== shaderKey || !this.canInterpret()) return false;
+            plan = this.variants.plan(this.base, universal);
             this.activeNatural = this.requested;
         }
         if (plan.key === this.active.key && graphShaderKey(this.active) === shaderKey) return false;
@@ -653,33 +253,12 @@ export class MaterialGraphState {
     }
     /** The universal editing interpreter serves the installed structures. */
     get editingInstalled() { return !!this.active.shape?.universal; }
-    /** An installed upgrade is being compared with the serving variant. */
-    get verifying() { return this.phase === 'verifying'; }
-    /** An upgrade is compiling or being verified: keep polling converged targets. */
-    get upgrading() { return this.active.key === this.planKey && (this.phase === 'compiling' || this.phase === 'verifying'); }
-    /** A failed upgrade keeps the serving variant instead of failing the graphs. */
-    abandonUpgrade(shaderKey: string): boolean {
-        if (this.phase !== 'compiling' || this.upgrade?.shaderKey !== shaderKey) return false;
-        this.phase = 'failed';
-        this.emit('failed', {});
-        this.requested = this.plan(this.base, this.serving!);
-        return true;
-    }
     install(plan: GraphPlan, revision: number) {
         if (revision !== this.revision || plan.key !== this.requested.key)
             return false;
-        // A tier switch of unchanged structures keeps accumulation: both tiers evaluate
-        // the same graph (block-level MAD 0), so only structure/assignment changes count.
+        // Switching between the fixed and editing shaders preserves accumulation.
         const changed = plan.key !== this.active.key || plan.graphs.some((g, i) => g?.key !== this.active.graphs[i]?.key);
         this.active = plan;
-        const role = plan.shape && plan.shape === this.upgrade && this.phase !== 'done' ? 'upgrade' : 'serving';
-        if (role === 'upgrade' && this.phase === 'compiling') {
-            this.phase = 'verifying';
-            this.verifier = new GraphUpgradeVerifier({minGain: this.policy.minVerifiedGain, phaseSamples: this.policy.verifySamples, minTimestamps: 6, minPhaseMs: 250, maxPhaseMs: 4000});
-            this.emit('installed', {});
-        }
-        const interim = role === 'serving' && plan.key === this.planKey && (this.phase === 'waiting' || this.phase === 'compiling' || this.phase === 'verifying');
-        planner.onInstall?.({key: plan.key, shaderKey: graphShaderKey(plan), interim, role, specialized: plan.structures.length - (plan.programs?.size ?? 0), interpreted: plan.programs?.size ?? 0, coverage: plan.shape?.coverage, at: performance.now()});
         if(!this.diagnostics.length)this.installedRevision = revision;
         if (changed)
             this.generation++;

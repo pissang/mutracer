@@ -17,7 +17,6 @@ export const graphShaderKey = (plan: GraphPlan) => plan.shaderKey ?? plan.key;
 export const canInlineGraphPlan = (plan: GraphPlan) => runtime?.canInlineGraphPlan(plan) ?? false;
 export const materialGraphShader: typeof Runtime.materialGraphShader = (...args) => runtime?.materialGraphShader(...args) ?? {};
 export const materialGraphConstants: typeof Runtime.materialGraphConstants = (...args) => runtime?.materialGraphConstants(...args) ?? {...args[0]};
-export const materialSurfaceAreas: typeof Runtime.materialSurfaceAreas = (...args) => runtime?.materialSurfaceAreas(...args) ?? new Map();
 export const materialSlotPlan: typeof Runtime.materialSlotPlan = (...args) => runtime?.materialSlotPlan(...args);
 
 const empty = (): GraphPlan => ({key: '', shaderKey: '', graphs: [], structures: [], specialized: [], programs: new Map(), interpreterTerminals: []});
@@ -30,28 +29,21 @@ class GraphFreeState implements GraphState {
     emissionSampling = true;
     interpreterAvailable = false;
     calibration = new GraphCompileCalibration(graphCompilerBackend());
-    usage?: CompilerState['usage'];
     active = empty(); requested = empty();
     revision = 0; installedRevision = 0; generation = 0;
     compilation?: CompilerState['compilation'];
     status: MaterialGraphCompilationState['status'] = 'idle';
     diagnostics: CompilerState['diagnostics'] = [];
-    phase: CompilerState['phase'] = 'none';
-    lastGate?: CompilerState['lastGate'];
     materials: OpenPBRMaterial[] = [];
     request(materials: OpenPBRMaterial[]) {this.materials = materials;}
-    get activeShaderKey() {return '';}
-    recordFrame() {} recordGpuSample() {} tick() {} compiled() {}
-    prefetch() {return undefined;} editingPlan() {return undefined;} prefetchedEditingPlan() {return undefined;}
-    compileRole(): ReturnType<CompilerState['compileRole']> {return 'edit';}
+    editingPlan() {return undefined;}
     observeCompile(_plan: GraphPlan, totalBytes: number, ms: number, overlapMs: number) {
-        return this.calibration.observe({totalBytes, specializedBytes: 0, interpreterBytes: 0, ms, overlapMs});
+        return this.calibration.observe({totalBytes, interpreterBytes: 0, ms, overlapMs});
     }
     candidate() {return this.active;}
-    installShader() {return false;}
-    get editingInstalled() {return false;} get verifying() {return false;} get upgrading() {return false;}
-    abandonUpgrade() {return false;}
     install() {return false;}
+    installShader() {return false;}
+    get editingInstalled() {return false;}
     fail(revision: number, error: unknown) {
         if (revision !== this.revision) return;
         this.status = 'failed';
@@ -74,14 +66,14 @@ class GraphFreeState implements GraphState {
  * The proxy forwards only to one live state; it never plans shader/frame work. */
 export function createMaterialGraphState(onReady?: () => void): GraphState {
     const fallback = new GraphFreeState();
-    let current: GraphState = runtime ? new runtime.MaterialGraphState() : fallback;
+    let current: GraphState = runtime ? runtime.createGraphCompiler() : fallback;
     let loading: Promise<void> | undefined;
     let failedRevision: number | undefined;
     let sources: {graph: OpenPBRMaterial['graph']; revision?: number}[] = [];
     const load = () => loading ??= loadMaterialGraphRuntime().then(module => {
-        const next = new module.MaterialGraphState();
+        const next = module.createGraphCompiler();
         next.capabilities = current.capabilities; next.emissionSampling = current.emissionSampling;
-        next.interpreterAvailable = current.interpreterAvailable; next.usage = current.usage; next.calibration = current.calibration;
+        next.interpreterAvailable = current.interpreterAvailable; next.calibration = current.calibration;
         // Loading is preparation of the same authored request, not a new edit.
         next.revision = fallback.revision - Number(fallback.materials.some(m => !!m.graph));
         next.request(fallback.materials);

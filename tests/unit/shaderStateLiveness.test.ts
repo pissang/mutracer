@@ -11,11 +11,10 @@ import {createPlaneGeometry, createSphereGeometry} from '../../src/main';
 import {SpotLight} from '../../src/main';
 import {installFakeGPU} from '../helpers/fakeGPU';
 import {loadMaterialGraphRuntime} from '../../src/renderer/materialGraph/lazy';
-import {setMaterialGraphPlanner} from '../../src/renderer/materialGraph/state';
 
 const macrotask = () => new Promise(resolve => setTimeout(resolve, 0));
 let active: ReturnType<typeof installFakeGPU> | undefined;
-afterEach(async () => { active?.loseDevice(); await macrotask(); vi.restoreAllMocks(); vi.unstubAllGlobals(); setMaterialGraphPlanner(); });
+afterEach(async () => { active?.loseDevice(); await macrotask(); vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 
 /** Distinct graph structures: a chain of k unary nodes over UV driving `terminal`. */
 function chain(k: number, terminal: 'specularRoughness' | 'baseColor' | 'emissionColor' = 'specularRoughness') {
@@ -35,9 +34,9 @@ function setup(seed: number, shaderPrefetch?: 'off' | 'editing') {
   let now = 1000;
   // Odd seeds plan with Metal's compile costs, where the editing variant carries the universal
   // graph interpreter; even seeds with the fake device's unknown backend, where it does not.
-  if (seed % 2) setMaterialGraphPlanner({compileBackend: 'metal'});
   vi.spyOn(performance, 'now').mockImplementation(() => now);
   const gpu = active = installFakeGPU();
+  if (seed % 2) vi.stubGlobal('navigator', {...navigator, userAgent: 'Macintosh'});
   const engine = new Engine({canvas: gpu.canvas, backend: 'webgpu', shaderPrefetch: pick(4) ? shaderPrefetch ?? 'editing' : shaderPrefetch ?? 'off'});
   const camera = new Camera({projection: 'perspective', aspect: 4 / 3, fov: 50});
   camera.position = [3, 2, 4]; camera.lookAt([0, 0, 0]);

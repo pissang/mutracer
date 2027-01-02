@@ -185,10 +185,6 @@ query, getMemoryBytes: () => query ? query.resolveBuffer.size + query.resultBuff
 };
     }).query
     : undefined;
-  // Upgrade verification compares graph variants by GPU time per sample. Its own small
-  // pool of readback buffers keeps several readbacks in flight behind a deep queue
-  // without changing the shared timing readback used for scheduling.
-  const graphTimestamps = timeQuery ? scratch.get('graph verification timing', () => new GPUReadbackPool(device, 16)) : undefined;
   const tileRender = makeTileRender();
   const tileRenderWithPredict = timeQuery ? makeTileRenderWithPredict(WORKGROUP_SIZE) : undefined;
   tileRender.setDesiredMsPerTile(maxTimePerTile);
@@ -319,7 +315,7 @@ output.color = color;
     rayTracePass.setSampleSequenceOffset(sampleSequenceOffset, sqrtRoulette, execution?.volumeLightSamples, rows === 1 && parts > 1);
     _updateSeed(rasterWindow?.fullWidth ?? renderWidth, rasterWindow?.fullHeight ?? renderHeight);
     for (let i = 0; i < parts;) {
-      const count = rayTracePass.graphs?.verifying ? 1 : readbacks.groupSize(parts - i);
+      const count = readbacks.groupSize(parts - i);
       submitTile(clear && i === 0, [columns, rows * parts], last && i + count === parts, x, y + rows * i, rows, count);
       i += count;
     }
@@ -328,9 +324,6 @@ output.color = color;
     const encoder = device.createCommandEncoder();
     const activeTimeQuery = timeQuery;
     const isUnmapped = activeTimeQuery?.resultBuffer.mapState === 'unmapped';
-    // Timestamps are attributed to the graph variant that traced them (upgrade verification).
-    const graphVariant = rayTracePass.graphs?.verifying ? rayTracePass.graphs.activeShaderKey : '';
-    const graphTimestamp = graphVariant && activeTimeQuery ? graphTimestamps?.acquire(8) : undefined;
     const measuredCausticBatch = encodeTraceTiles(device, scratch, encoder, rayTracePass, readbacks,
       tiles, x, y, step, count, clear, last, sampleCount, activeTimeQuery?.querySet);
     sampledOutput = rayTracePass.getOutputBuffer();
@@ -351,19 +344,9 @@ output.color = color;
           activeTimeQuery.resultBuffer.size
         );
       }
-      if (graphTimestamp) encoder.copyBufferToBuffer(activeTimeQuery.resolveBuffer, 0, graphTimestamp, 0, 16);
     }
 
     device.queue.submit([encoder.finish()]);
-
-    if (graphTimestamp) {
-      const view = tileTimingGeneration, tileCount = tiles[0] * tiles[1];
-      graphTimestamp.mapAsync(GPUMapMode.READ).then(() => {
-        const times = new BigInt64Array(graphTimestamp.getMappedRange(), 0, 2);
-        const ms = Number(times[1] - times[0]) / 1_000_000;
-        if (!disposed && ms > 0) rayTracePass.graphs?.recordGpuSample(graphVariant, view, ms * tileCount);
-      }).then(() => graphTimestamps!.release(graphTimestamp), () => graphTimestamps!.discard(graphTimestamp));
-    }
 
     const submittedTileRenderWithPredict = tileRenderWithPredict;
     const submittedTimingGeneration = tileTimingGeneration;
@@ -914,7 +897,6 @@ label: 'Render complete image', size: { width, height }, format: displayTexture.
       sampleCount = 0;
       return false;
     }
-    rayTracePass.graphs?.recordFrame(sampleCount - frameSampleCount, sampleCount, maxSamples, tileTimingGeneration);
 
     if (!skipAovs && sampleCount !== frameSampleCount && execution?.aovs?.length) {
       // Display AOVs only add detail: keep the first beauty image's latency and

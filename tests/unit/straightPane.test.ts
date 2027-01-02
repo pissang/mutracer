@@ -1,16 +1,15 @@
 import {packNativeGraphs} from '../../native/src/material-graph.js';
-import {afterEach, expect, it} from 'vitest';
+import {expect, it} from 'vitest';
 import Material from '../../src/scene/OpenPBRMaterial.js';
 import Texture from '../../src/scene/Texture.js';
 import {parseMaterialX} from '../../src/materialx.js';
 import MaterialTable from '../../src/renderer/MaterialTable.js';
 import {MATERIAL_FLOAT_COUNT, materialLayoutFields} from '../../src/renderer/materialLayoutSchema.js';
-import {MaterialGraphState, setMaterialGraphPlanner} from '../../src/renderer/materialGraph/state.js';
+import {TestGraphState} from '../helpers/graphCompiler.js';
 import {packPaneFlags, packedPaneThreshold} from '../../src/renderer/straightPane.js';
 
 const thin = materialLayoutFields().find(f => f.name === 'thin')!.offset / 4;
 const clear = {thinWalled: true, transmissionWeight: 1, specularRoughness: 0, doubleSided: true};
-afterEach(() => setMaterialGraphPlanner());
 
 it.each(['web', 'native'])('preserves %s thin walls and updates eligibility on parameter and map edits', backend => {
   const pane = new Material(clear);
@@ -50,8 +49,7 @@ it.each(['specialized', 'interpreter'] as const)('excludes %s MaterialX panes an
   </materialx>`);
   const pane = new Material({...clear, graph});
   const table = new MaterialTable([pane], []);
-  setMaterialGraphPlanner({tier, interim: false});
-  const state = new MaterialGraphState();
+  const state = new TestGraphState({tier});
   state.interpreterAvailable = true;
   state.request([pane]);
   state.install(state.requested, state.revision);

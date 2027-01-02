@@ -37,6 +37,14 @@ describe('lean graph selection', () => {
     state.request([a, material('noise3d')]);
     const plan = state.requested;
     expect(canInlineGraphPlan(plan)).toBe(true);
+    if (available) {
+      const {speed, graphFreeBytes} = state.calibration;
+      const sample = state.observeCompile(plan, graphFreeBytes + 4096, 5000, 0);
+      expect(sample.interpreterBytes).toBe(0);
+      expect(state.calibration).toMatchObject({speed, graphFreeBytes});
+      const editing = state.editingPlan(() => true, true);
+      expect(editing?.shape?.interpreterBytes).toBeGreaterThan(0);
+    }
     expect(canInlineGraphPlan({...plan, shape: {...plan.shape!, universal: true}})).toBe(false);
     if (available) {
       const [key, program] = [...plan.shape!.fixed!][0];

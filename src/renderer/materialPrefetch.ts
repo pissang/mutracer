@@ -61,6 +61,10 @@ export function* editingPrefetchEdits(scene: Constants, options: {runtimeVertexL
 }
 
 type Variants = ReadonlyMap<string, TraceVariant>;
+
+export function canPrefetch({signature}: TraceRequest, variants: Variants, failed: ReadonlySet<string>) {
+  return !variants.has(signature) && !failed.has(signature);
+}
 type GraphPlan = TraceRequest['graphPlan'];
 
 // Reuse an accepted universal compiler family across bevel changes, even
@@ -83,9 +87,9 @@ export function editingInterpreter(graphs: GraphState, variants: Variants, reque
 // A fixed graph only benefits from the larger editing kernel when a
 // compatible trace is resident. A new evaluator can reuse its main.
 export function selectEditingTrace(lean: TraceRequest, editing: TraceRequest, variants: Variants,
-  fallback?: TraceRequest, tierChange = false) {
+  fallback?: TraceRequest) {
   const ready = (r: TraceRequest) => variants.get(r.signature)?.status === 'ready';
-  if (tierChange || ready(lean) || editing.signature === lean.signature) return {chosen: lean};
+  if (ready(lean) || editing.signature === lean.signature) return {chosen: lean};
   const universal = editing.graphPlan.shape?.universal;
   if (lean.graphPlan.shape?.fixed) {
     const status = variants.get(editing.signature)?.status;
@@ -127,7 +131,7 @@ const followUpLimit = 2;
 const launchSpacing = 80;
 
 // Give an immediately supplied scene one submission interval to select its
-// fixed graph queue. That plan cannot use the universal interpreter.
+// fixed graph queue before warming the universal interpreter.
 // Scene requests still start their own preparation without waiting.
 export function scheduleEditingPrefetch(start: () => void) {
   // Fetch the compiler immediately so the first render can share the
@@ -288,7 +292,9 @@ export class MaterialPrefetch {
       };
       try {
         const variant = job.start(request);
-        variant.idlePrefetch = 'unused';
+        // A deferred editing request has the same lifetime as an eager one.
+        // Only speculative alternatives are first in line for eviction.
+        if (request !== job.first) variant.idlePrefetch = 'unused';
         void variant.settled.then(() => {
           release();
           // Concurrent completions release their slots in the same turn.
@@ -313,7 +319,7 @@ export class MaterialPrefetch {
         if (candidate.done) return complete();
         const request = candidate.value;
         needed.add(request.signature);
-        if (job.variants.has(request.signature) || job.failed.has(request.signature)) continue;
+        if (!canPrefetch(request, job.variants, job.failed)) continue;
         if (job.variants.size >= variantLimit) {
           if (followUp) break;
           const stale = Array.from(job.variants).find(([key, v]) =>

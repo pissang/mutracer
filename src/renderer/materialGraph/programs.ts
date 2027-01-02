@@ -1,60 +1,26 @@
-import {packSurfaceOffsets, packSurfaceScalars} from './surfaceParameters.js';
+import {packSurfaceScalars} from './surfaceParameters.js';
 import {extendedProgram} from './fixed.js';
 import {MATERIAL_FLOAT_COUNT} from '../materialLayoutSchema.js';
-import {graphCategories, graphTerminals, type GraphIR} from './ir.js';
 import {terminalTypes} from './nodes.js';
-import {generateGraphIR} from './generate.js';
-import type {GraphCompileModel} from './planner.js';
 import {graphMathShaderIR} from './specialize.js';
 import {graphInterpreterHelpers, graphInterpreterShader, graphProgramFamilies, GraphOp, lowerBrowserGeometryOperands, graphTerminalMask, GRAPH_INSTRUCTION_FLOATS, type GraphProgram} from './interpreter.js';
 import {optimizeEntry, alphaTerminal, shadowTerminal} from './optimize.js';
 import {DEFAULT_REGISTERS, EXTENDED_REGISTERS, LANES, packInstruction} from './bytecode.js';
 
-/** Categories that pull shared helper libraries into specialized code. */
-const graphHelperCategories: Record<string, string[]> = {
-    noise: ['noise2d', 'noise3d', 'fractal3d', 'cellnoise2d', 'cellnoise3d', 'worleynoise2d', 'worleynoise3d'],
-    hsv: ['rgbtohsv', 'hsvtorgb', 'hsvadjust'], rotate3d: ['rotate3d']
-};
-export function graphSourceEstimate(ir: GraphIR, model: GraphCompileModel) {
-    const nodes: string[] = [], terminals: string[] = [];
-    for (let i = 0; i < ir.nodes.length; i += 5) nodes.push(graphCategories[ir.nodes[i]]);
-    for (let i = 0; i < ir.terminal.length; i += 3) terminals.push(graphTerminals[ir.terminal[i]]);
-    const categories = new Set(nodes);
-    const helpers = Object.entries(graphHelperCategories).filter(([, names]) => names.some(n => categories.has(n))).map(([name]) => name);
-    const dispatch = 320 + 60 * terminals.length + ((terminals.includes('opacity') || terminals.includes('shadowOpacity')) ? 260 : 0) + (terminals.some(t => ['emissionColor', 'emissionLuminance', 'coatWeight', 'coatColor'].includes(t)) ? 360 : 0);
-    // Calibrated on viewer MaterialX samples: specialized code inlines the noise lattice at every noise node.
-    const noiseNodes = nodes.filter(n => graphHelperCategories.noise.includes(n)).length;
-    return {sourceBytes: generateGraphIR(ir, 'mx_eval_1').source.length + dispatch + noiseNodes * (model.noiseNodeBytes ?? 0), helpers};
-}
-
-export function instructionCount(program?: GraphProgram) {
-    return program ? (program.surface.instructions.length + program.opacity.instructions.length + program.emission.instructions.length) / GRAPH_INSTRUCTION_FLOATS : undefined;
-}
-
-/** Terminals that change neither pipeline constants nor shared hooks: an editing
- * interpreter carries all of them, so a graph connecting another one needs no compile. */
-export const PLAIN_TERMINALS = ['baseWeight', 'baseColor', 'baseDiffuseRoughness', 'specularWeight', 'specularColor', 'specularRoughness', 'specularIor',
-    'transmissionColor', 'fuzzColor', 'fuzzRoughness', 'coatRoughness', 'coatIor', 'coatDarkening', 'thinFilmThickness', 'thinFilmIor'];
 export const ALL_FAMILIES = new Set<GraphOp>();
 for (let op = GraphOp.Unary; op <= GraphOp.Normalmap; op++) ALL_FAMILIES.add(op);
 
-export function interpreterConfig(programs: (GraphProgram | undefined)[], allFamilies?: ReadonlySet<GraphOp>, seenTerminals?: ReadonlySet<string>) {
-    const families = new Set<GraphOp>(allFamilies), terminals = new Set<string>(seenTerminals);
-    // Emission and opacity loops cover only the current structures: they are inlined
-    // at several call sites, so even the editing interpreter keeps them small.
-    // An editing interpreter must accept future programs with selectors or geometry.
-    let directOperands = !allFamilies;
+export function interpreterConfig(programs: GraphProgram[]) {
+    const families = new Set<GraphOp>(), terminals = new Set<string>();
+    let directOperands = true;
     let emission: Set<GraphOp> | undefined, opacity: Set<GraphOp> | undefined;
     for (const program of programs) {
-        if (!program) continue;
         if (!program.directOperands) directOperands = false;
         graphProgramFamilies(program, families); for (const t of program.surface.terminals.concat(program.opacity.terminals)) terminals.add(t);
         if (program.emission.instructions.length) graphProgramFamilies(program, emission ??= new Set(), ['emission']);
         if (program.opacity.instructions.length) graphProgramFamilies(program, opacity ??= new Set(), ['opacity']);
     }
-    // A universal editing interpreter may receive new sub-operations without
-    // recompilation. Only a closed program set can specialize individual cases.
-    return {fixedPrograms: allFamilies ? undefined : programs, terminals: Object.keys(terminalTypes).filter(t => terminals.has(t)), families, emission, opacity, directOperands};
+    return {fixedPrograms: programs, terminals: Object.keys(terminalTypes).filter(t => terminals.has(t)), families, emission, opacity, directOperands};
 }
 
 // Assign ordinals in the same order as the parameter headers on both hosts.
@@ -97,7 +63,7 @@ function packedEntries(program: GraphProgram, chunks: (number[] | Float32Array)[
         ? optimizeEntry(logical[index], chunks, bases, program.registers, terminal) : logical[index];
     const shadow = split ? pack(1, shadowTerminal) : [];
     const packed = [pack(0, -1), pack(1, split ? alphaTerminal : -1), pack(2, -1), shadow];
-    const capacity = instructionCount(program)! + (split ? program.opacity.instructions.length / GRAPH_INSTRUCTION_FLOATS : 0);
+    const capacity = (program.surface.instructions.length + program.opacity.instructions.length * (split ? 2 : 1) + program.emission.instructions.length) / GRAPH_INSTRUCTION_FLOATS;
     return {packed, capacity, shadowCount: shadow.length / GRAPH_INSTRUCTION_FLOATS};
 }
 
@@ -122,7 +88,6 @@ export function packGraphBuffer(buffer: Float32Array, chunks: (number[] | Float3
         if (program.queuedSurface) {
             const base = buffer.length + (start + emissionSlots) * MATERIAL_FLOAT_COUNT;
             packSurfaceScalars(packed, base, program.parameterWidths.length);
-            packSurfaceOffsets(packed, base, program);
         }
     }
     return packed;

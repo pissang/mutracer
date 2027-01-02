@@ -4,7 +4,7 @@ import type MaterialGraph from '../../scene/MaterialGraph.js';
 import {normalizeGraph} from './normalize.js';
 import type {NormalizedGraph} from './normalize.js';
 import type {GraphPlan} from './state.js';
-import {graphCompilerBackend} from './tierPolicy.js';
+import {graphCompilerBackend} from '../shaderCompilePolicy.js';
 import {flattenGraph} from './flatten.js';
 import {materialGraphShaderIR, graphMathShaderIR} from './specialize.js';
 

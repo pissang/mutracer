@@ -1,4 +1,3 @@
-import {scalarTailShader} from './surfaceParameters.js';
 import {claimTicket, CONTINUATION_BINDING, graphBins, graphBlock, graphSlot, graphCounters, queueHeaderFields, WORKGROUP_SIZE} from '../continuationLayout.js';
 import {guideStorage} from '../wgsl/chunks/queuedGuides.wgsl.js';
 import {needsTailOriginRow, stateMembers, type GraphStateLayout} from './guideState.js';
@@ -255,21 +254,18 @@ fn graphRequest(material: i32) -> u32 {
 `;
 }
 
-function storeResults(g: GraphIR, tail: boolean) {
+function storeResults(g: GraphIR) {
     const output = graphSlot('index', 'outputs');
-    return terminalNames(g).map(field => {
-        const value = tail ? `mx_tail(base, r.${field})` : `r.${field}`;
-        return `${resultSlot(field, '(*h)', output)} = ${value};`;
-    }).join(' ');
+    return terminalNames(g).map(field => `${resultSlot(field, '(*h)', output)} = r.${field};`).join(' ');
 }
 
-export function deferredModule(helpers: string, functions: string, structures: GraphIR[], layout: QueueLayout, direct: boolean, tails = new Set<number>(), open = false) {
+export function deferredModule(helpers: string, functions: string, structures: GraphIR[], layout: QueueLayout, direct: boolean, open = false) {
     const {frames} = layout;
     const compact = !!layout.compactHit;
-    const allNeeds = compact ? graphGeometryNeeds(structures, frames) : undefined;
-    const compactDecls = compact && allNeeds ? compactGraphPassDecls(allNeeds, layout.compactVertex ?? {compactVertices: true}, frames) : '';
+    const needs = compact ? structures.map(graph => graphGeometryNeeds(graph, frames)) : [];
+    const compactDecls = compact ? compactGraphPassDecls(needs, layout.compactVertex ?? {compactVertices: true}, frames) : '';
     const position = compact
-        ? '(mx_l2w(instance) * vec4f((*h).position, 1.0)).xyz' : '(*h).position';
+        ? '(mx_l2w_m * vec4f((*h).position, 1.0)).xyz' : '(*h).position';
     const tangents = compact ? 'mx_gt,mx_gb' : frames ? 'normalize((*h).geomT),normalize((*h).geomB)' : 'vec3f(1,0,0),vec3f(0,1,0)';
     return /* wgsl */ `
 ${materialBufferWgsl()}
@@ -278,7 +274,6 @@ ${materialBufferWgsl()}
 ${compactDecls}${queue(layout)}
 
 ${helpers}
-${tails.size ? scalarTailShader : ''}
 ${functions}
 @compute @workgroup_size(${WORKGROUP_SIZE},${WORKGROUP_SIZE},1)
 fn graphPass(@builtin(global_invocation_id) g: vec3u) {
@@ -303,9 +298,11 @@ ${open ? `  let program = -i32(materialsBuffer[(*h).material]._padding1);
   mx_run((program + 1) * ${LANES}, i32(header.x + header.y), base, ctx, i32(header.x), &r);
   ${layout.fields.map(name => resultSlot(name, '(*h)', graphSlot('index', 'outputs')) + ' = r.' + name + ';').join('\n  ')}` :
 `  if (id <= 0 || id > ${structures.length}) { atomicAdd(&graphQ.mismatch, 1u); return; }
+  let mx_w2l_m = mx_w2l(instance);
+  let mx_l2w_m = mx_l2w(instance);
 ${structures.map((graph, i) => `  if (id == ${i + 1}) {
-${compact ? compactGraphPassLoad(graphGeometryNeeds([graph], frames), layout.compactVertex) + '\n' : ''}    let r = mx_eval_${i + 1}(base,${compact ? `mx_uv,mx_uv1,${position},mx_n` : '(*h).uv.xy,(*h).uv.zw,(*h).position,(*h).normal'},${tangents},mx_w2l(instance),mx_l2w(instance),MXResult());
-    ${storeResults(graph, tails.has(i))}
+${compact ? compactGraphPassLoad(needs[i], layout.compactVertex) + '\n' : ''}    let r = mx_eval_${i + 1}(base,${compact ? `mx_uv,mx_uv1,${position},mx_n` : '(*h).uv.xy,(*h).uv.zw,(*h).position,(*h).normal'},${tangents},mx_w2l_m,mx_l2w_m,MXResult());
+    ${storeResults(graph)}
   }`).join('\n')}`}
   atomicAdd(&graphQ.medium, 1u);
 }

@@ -65,9 +65,11 @@ kernel covers more material features so compatible edits can reuse `main`.
 
 ### Surface evaluation
 
-In automatic mode with the interpreter available and no explicit budget,
-`MaterialGraphState` builds a fixed plan for the current set of structures.
-The program set stays fixed while its parameters remain editable.
+When the WebGPU interpreter is available,
+[GraphVariants](../../src/renderer/materialGraph/variants.ts) builds a fixed
+plan for the current set of structures. Changing a numeric input reuses
+the program. Adding an operation or changing a connection can compile a
+new evaluator.
 
 | Surface plan | Lean execution | Cost |
 | --- | --- | --- |
@@ -134,10 +136,11 @@ renderer only updates buffer data. A fixed evaluator can recompile just
 
 With runtime vertex offsets, the universal queue warms two camera kernels.
 The full kernel handles displacement, bevel and graph-driven opacity,
-including shadow opacity. The smaller kernel can take over when none of
-these features is active. It shares the evaluator, guides and AOV pipelines
-with the full kernel. The first frame can use the full kernel while the
-smaller one compiles. Pausing a graph edit does not switch evaluators.
+including shadow opacity. At installation the renderer checks whether
+the scene uses any of these features. If none are active, the smaller
+kernel can take over as soon as it is ready. Both share the evaluator,
+guides and AOV pipelines. The first frame can use the full kernel
+without waiting for the smaller one.
 
 AOVs and picking trace their own rays. They enqueue their own hits and
 resume at the original pixel and layer, so jitter, lens sampling, cutout
@@ -178,8 +181,8 @@ Consider a fixed graph A followed by two changes to its connections, B and C.
 | Request | Pipeline choice |
 | --- | --- |
 | Open A | Use lean A when ready. An eligible small A runs inline. |
-| Edit A to B | If lean B is absent, select the editing pipeline when the planner requests B. A compatible queued edit reuses `main` and may compile `graphPass` for B. |
-| Edit B to C, then pause | If lean C is absent, keep using the editing kernel with C's program. The pause triggers no lean compile or speculative prefetch for C. |
+| Edit A to B | Prefer a ready lean B. Otherwise reuse a compatible editing pipeline or a cached queue `main` with a new `graphPass` for B. On a cache miss, build lean B. |
+| Edit B to C, then pause | Apply the same selection rule. If the editing kernel serves C, the pause triggers no lean compile or speculative prefetch for C. |
 | Undo to A | Reuse lean A if its compatible variant is still cached. |
 
 Reusing the kernel can reduce compilation time at the cost of slower sampling.
@@ -190,35 +193,12 @@ The [GPU regression](../../tests/gpu/materialQueue.ts) counts pipeline
 creations separately from dispatches so a cached trace cannot hide a
 missing graph evaluation.
 
-### Reusing a queued scalar evaluator
-
-For a single float terminal, the Web queue can reuse an evaluator across
-edits to a chain of additions and an optional final gain. Each addition
-must consume the preceding node and a scalar parameter. The parameters
-must occupy consecutive slots at the end of the program. Folded
-parameters and shared intermediate outputs limit reuse.
-
-With runtime vertex offsets and compact hits, the evaluator reserves
-15 additions and a gain in four spare rows of the first parameter record.
-It can serve zero through 15 offsets without another compile. At 16, the
-first block becomes part of the compiled graph and a new block starts.
-The evaluator applies each offset in order, with zero for missing offsets
-and one for a missing gain. Inline, shadow and light queries continue to
-read the original parameters.
-
-Graphs that read UVs, normals or tangent frames use the shorter groups
-of up to three offsets, as do displaced hits and static vertex layouts.
-Extending the arithmetic after interpolation changed rounding in GPU
-comparisons. Edits to earlier connections or operations can still require
-a new `graphPass` even when the trace is cached.
-
 ## Interpreter tier
 
 WebGPU and native share the WGSL interpreter and program record layout.
 Specialized source grows with the number of structures. Interpreter size
-depends on the terminals and opcode families in use. The browser can use
-measured device performance and surface usage to choose tiers. Native
-builds a fixed plan in structural key order and specializes graphs that
+depends on the terminals and opcode families in use. Both backends
+build fixed plans in structural key order and specialize graphs that
 exceed the bytecode limits.
 
 `buildGraphProgram` lowers validated IR into three dependency-pruned programs
@@ -363,109 +343,22 @@ a Metal measurement. Other layouts, deterministic primary alpha, spectral and
 research transports, and lean and native generation keep their direct
 shape and existing layouts.
 
-## Tier planner
+## Editing shader compilation
 
-`planGraphTiers` chooses a tier per structure when a structure set is requested,
-so one variant can mix specialized `mx_eval_N` branches with the interpreter.
-The benefit of specializing a structure is its interpreter instruction count
-(surface, opacity and emission programs) times its usage, the world-space area
-of the visible surfaces using it. The interpreter's extra cost is linear in
-executed instructions, while the scene's traversal cost, which sets the
-interpreter/baked ratio of a frame, is the same for both tiers; the planner
-therefore uses no fixed interpreter ratio. Screen coverage is not used.
+WebGPU [estimates compile time](../../src/renderer/shaderCompilePolicy.ts)
+before warming the universal editing interpreter. The estimate starts at
+3.83 ms/KiB for the graph-free kernel. Metal adds 48 ms/KiB for interpreter
+code beyond 3.6 KiB. Other backends add 300 ms/KiB beyond 3.3 KiB.
+The initial multiplier is 1 on Metal, 1.5 on D3D12 and 2 elsewhere.
 
-The cost of a structure is the compile time of its specialized source: the
-generated function plus its dispatch branches, at a calibrated time per KB.
-Helper libraries (noise, HSV, `rotate3d`) count once. The interpreter
-compiles only the opcode families its programs use (the family set is part of
-its shader key), together with the helper libraries of those families; the
-planner charges it by the generated size for the families of all interpretable
-structures. If every structure fits the budget, the variant omits the
-interpreter, because its presence slows every hit. Otherwise the interpreter's
-fixed cost is charged and the remaining budget is filled greedily by benefit per
-compile millisecond. A mixed variant is built only when its specialized structures
-carry at least 20 % of the estimated interpreter work; below that, extra code on
-every hit outweighs the gain and all structures stay interpreted. Structures the
-interpreter cannot run are always specialized, even past the budget.
+Cold compiles on the same device update the multiplier. Driver cache hits,
+mostly overlapping compiles and fixed graph layouts do not train the estimate.
+The renderer can reuse a ready interpreter even when a new compile would
+exceed the 10 s ceiling (30 s on D3D12).
 
-Specialized source also has a size cap (120 KB by default) independent of the
-compile budget: inline code slows every hit of the megakernel, about 1.07× of
-baked at 110 KB and 1.15× at 220 KB on the reference grid, approaching the
-interpreter at a few hundred KB.
-
-### Compile model and budgets
-
-Compile time is modelled per device as `s × (3.8 ms/KB of graph-free kernel +
-spec × KB of specialized code + interp × KB of interpreter source beyond a free
-part)`. The coefficients depend on the shader compiler, which Chrome picks by
-platform:
-
-| backend | specialized | interpreter | `s` prior |
-|---|---|---|---|
-| Metal (macOS) | 21 ms/KB | 48 ms/KB beyond 3.6 KB | 1 |
-| D3D12 (Windows) | 450 ms/KB | 300 ms/KB beyond 3.3 KB | 1.5 |
-| Vulkan, unknown | as D3D12 | as D3D12 | 2 |
-
-The reference platform (Apple M4 Max, Chrome Metal, cold caches) has `s = 1`.
-D3D12 is fitted on an RTX 4060 Laptop relative to each run's own graph-free
-compile (`s ≈ 1.5`): specialized code costs ≈1.7 s per grid structure, linearly up
-to 173 KB, so specialized code is only practical for one or two structures there.
-Unmeasured backends assume D3D12's costs, because a pessimistic guess only keeps
-the interpreter while an optimistic one starts minute-long compiles.
-
-`s` follows cold compiles that happen anyway and contain no specialized code
-(graph-free kernels and interpreter variants), in log space, so it scales
-machine speed without changing the shape. A specialized compile more than 1.5×
-above its prediction raises this device's specialized coefficient to match it.
-Nothing is compiled only to measure. A compile under a quarter of its prediction
-is a driver or browser cache hit and is ignored. Time spent while another kernel
-compiled is half-subtracted as queueing, and a compile overlapped for more than
-60 % of its duration is ignored. The model is kept in memory per `GPUDevice`,
-never persisted.
-
-A universal editing prefetch contains interpreter code even when its scene has
-no graphs. Calibration charges that shape to the interpreter; treating its empty
-structure-set key as graph-free otherwise inflates device speed and future costs.
-Source estimates use the decoder emitted on the current platform. Backend
-coefficients and speed priors remain as listed above.
-
-The planner works in device milliseconds. The correct-frame budget is 1 s of
-graph increment. The final-variant budget is three times this device's predicted
-cold graph-free compile, clamped to 1–10 s; because both sides scale with `s`,
-the specialized share of a plan depends on the backend's coefficients, the
-clamps, the cap and the upgrade gate below.
-
-### Edit-aware tiers
-
-Outside the [fixed surface path](#surface-evaluation), the adaptive
-planner selects a serving variant for a new set of structures.
-
-- If the installed variant still covers it, nothing compiles. Covered means
-  every structure is specialized there or interpretable with its opcode
-  families and terminals, and the installed pipeline features (frames, UV1,
-  alpha, coat, ...) include the set's. Specialized functions keep their IDs, so
-  a structure removed by the edit stays as dead code until the next upgrade, and
-  new or changed structures run as interpreter programs.
-- If a structural edit exceeds this coverage, the editing interpreter
-  includes every opcode family, every plain terminal (those that change
-  neither pipeline constants nor shared hooks) and every terminal seen in
-  the session. It combines the old and new pipeline features. If the extra
-  compile would exceed the correct-frame budget, the renderer limits the
-  families to those in the set unless a prefetched interpreter covers it.
-- On first load, a small set whose fully specialized variant fits the
-  correct-frame budget compiles directly. Otherwise the interpreter uses
-  only the set's families.
-
-After installing a graph, the adaptive planner can prefetch an editing
-interpreter with the installed pipeline features if it fits the upgrade
-budget. A ready interpreter can accept compatible programs without waiting
-for a debounce. An empty scene cannot supply this interpreter.
-
-The universal editing variant can start before the scene contains graphs.
-It covers all opcode families, terminals and lobes, including the features
-needed for emission and opacity queries. When a new set fits, the renderer
-uploads the programs and restarts accumulation. Forced tiers and structures
-outside the interpreter's coverage keep their own fallback paths.
+The [scaling benchmark](../../tests/gpu/materialGraphScalingBenchmark.ts)
+uses the scene's normal shader selection in `auto` mode. Use `graph` to force
+specialized code or `interpreter` to interpret supported structures.
 
 ### Eager editing kernels and signature bounds
 
@@ -476,13 +369,13 @@ during that interval can start lean compilation immediately and warm a
 compatible universal evaluator after the first frame. Disposing the
 pipeline cancels the timer.
 
-The compile queue reserves a slot for a first frame or edit. A pending
+The full and smaller camera kernels share the compile queue with idle
+prefetches. Background work leaves a slot for a first frame or edit. A pending
 or ready universal request remains eligible if later calibration raises
 its predicted cost. Adding bevel to that accepted family remains eligible
 too. Other new capacities and algorithm combinations pay the budget again.
-D3D12 retains the 30 s engine-prefetch ceiling, and Metal retains its existing
-ceiling. Additional D3D12 requests outside the eager kernel's coverage retain the
-lobe-first fallback. Unmeasured backends retain the scene-based sequence.
+D3D12 can warm a smaller lobe variant first for requests outside the eager
+kernel's coverage. Unmeasured backends follow the scene-based sequence.
 
 `universalEditingConstants` supplies an explicit, ordered source contract rather
 than spreading the scene's accumulated constants. The cache key and generated
@@ -504,7 +397,7 @@ is metadata and is not part of the universal pipeline's cache identity.
 | BLAS layout mask | Include BVH2 alongside the scene's required layouts, so adding dynamic BVH2 geometry to a wide-layout scene reuses its kernel. Other layout families still need another variant. |
 | Dispersion, caustics, sampling pattern, bevel samples | Retain algorithm/quality keys; forcing a different algorithm can change sample streams or output. Caustic/research kernels keep their existing requests. |
 | `USE_RR`, `RR_MAX` | Keep the existing invariant settings: true and 12. They are not scene-dependent. |
-| Graph shader key | Every terminal and opcode family, independent of installed structures; only the measurement salt changes between cold trials. Forced tiers or uninterpretable structures keep their fallback. |
+| Graph shader key | Covers every terminal and opcode family. Structures outside the interpreter limits use their own shader. |
 | Binding mode, baked constants and backend | Retain resource/compiler compatibility keys. Device loss or another Engine/device needs its own pipeline objects; identical source can reuse persistent driver/browser caches. |
 
 Compiling all four BLAS layouts into one eager kernel was rejected because the
@@ -521,47 +414,7 @@ keeps its decoder and direct query shape unless explicitly enabled for a
 measurement. Vulkan keeps static vertex offsets until it is measured.
 
 Within a compatible feature set, parameter, transform and visibility edits
-reuse the pipeline. Parameters live in material records and tier decisions
-stay fixed while the structure set is unchanged.
-
-### Upgrades
-
-The adaptive planner starts a tier upgrade when all four conditions hold.
-
-1. The structure set has been unchanged for 2 s.
-2. Its predicted compile, including the graph-free part, is at most 10 s. A WebGPU
-   compile cannot be cancelled and an edit discards it; on a driver that
-   serializes compiles an edit's own compile would also wait behind it.
-3. No other pipeline compile is running or queued, so upgrades never pile up.
-4. `(remaining − compile) × gain > 1.5 × compile`. Remaining time is the samples
-   left to the render target times the measured wall time per sample; without a
-   target it is the time already rendered on this view, at most 60 s. Gain is the
-   expected per-sample saving: 0.2 for removing all interpreter work (measured
-   0.07–0.35 by scene) and half of that times the planner coverage for a mixed
-   variant, which keeps the interpreter's presence cost.
-
-Compiles that render an edit correctly never wait behind background work in the
-pass's compile queue: they start first, and upgrades and the prefetch start only
-while a compile slot stays free for an edit. A structure change while the upgrade
-compiles discards its result. When the
-upgrade installs, the serving variant stays cached and the two are compared on
-the same view in interleaved phases (final, serving, serving, final, final,
-serving), each at least 250 ms and 8 samples. GPU timestamps decide when each
-variant has at least three over its phases, read back through a small pool of
-buffers attributed to the variant that traced them (the readback can stall for a
-whole phase behind a deep queue). Wall time per sample is the fallback, but
-Render's realtime pacing derives it from its own estimate and can invert small
-differences. The upgrade stays if it is at
-least 3 % faster. Otherwise the serving variant returns, the structure set is not
-upgraded again, and the device cap drops to 70 % of the rejected variant's
-specialized source (at least 16 KB). The measured gain replaces the 0.2 prior for
-later decisions in the scene.
-
-An internal measurement switch (`setMaterialGraphPlanner`) can force one tier,
-replace the compile model, budgets or policy constants, fix `s`, plan with
-another backend's coefficients to simulate a slower compiler, salt the
-interpreter source, and observe installations, upgrade decisions and compile
-samples.
+reuse the pipeline. The material buffer holds the parameter values.
 
 ## Compilation and installation
 
@@ -590,12 +443,10 @@ offline request for a fixed plan can skip that wait. When layouts match,
 WebGPU can continue tracing with the old variant and its parameter records
 until it installs the new records and pipeline together.
 
-WebGPU compiles serving and upgrade variants through the same queue.
-Switching tiers for unchanged structures keeps accumulation. Different
-evaluation orders can change rounding, especially in chains of procedural
-noise and arithmetic. A small HDR difference can persist in temporal
-history. Compare matched sample sequences and reset history before comparing
-steady variants. Test the transition separately to catch switching artifacts.
+Switching between the fixed and universal shaders for the same structures
+preserves accumulation. Evaluation order can affect rounding in procedural
+noise and arithmetic. Reset temporal history and compare identical sample
+sequences when measuring each shader in isolation.
 
 Only a plan matching the current request can install. Validation/compile failures
 retain the successful plan and appear in the existing engine diagnostics. A

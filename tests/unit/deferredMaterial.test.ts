@@ -9,7 +9,7 @@ import {CONTINUATION_BINDING, argsBytes, graphMiB, graphMaxMiB, graphBlock, grap
 import {deferredModule, deferredTrace} from '../../src/renderer/materialGraph/deferred';
 import {graphGeometryNeeds} from '../../src/renderer/materialGraph/compactHit';
 import {editableResults} from '../../src/renderer/materialGraph/queuedResults';
-import {graphTerminals} from '../../src/renderer/materialGraph/ir';
+import {emptyGraphIR, graphTerminals} from '../../src/renderer/materialGraph/ir';
 import {GPUReadbackPool} from '../../src/renderer/GPUReadbackPool.js';
 import {materialTileParts, materialReadbackBytes, MaterialReadbacks, MaterialStatus, completeMaterialQueue, pendingMaterialChecks} from '../../src/renderer/materialReceipt';
 import {materialDispatchState, MATERIAL_SHADER_CAPABILITIES} from '../../src/renderer/shaderCapabilities';
@@ -587,7 +587,7 @@ it('keeps exact hit weights and two scalar outputs in 64 bytes across frame and 
     }
     expect(graphRecordBytes(true, [], {compactHit: true})).toBe(compactHitGraphStride);
     expect(editableResults([], true, true)).toEqual(['baseColor', 'specularRoughness', 'specularWeight', 'baseWeight']);
-    expect(graphGeometryNeeds([], true)).toEqual({uv: false, normal: false, frame: false});
+    expect(graphGeometryNeeds(emptyGraphIR(), true)).toEqual({uv: false, normal: false, frame: false});
   } finally {
     vi.unstubAllGlobals();
   }

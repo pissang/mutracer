@@ -7,7 +7,7 @@ import Render from '../../src/Render';
 import {renderFixture} from '../helpers/renderPipeline';
 import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest';
 import {scheduleEditingPrefetch, editingPrefetchPlan, selectEditingTrace, editingPrefetchEdits, materialEdits, MaterialPrefetch, trimTraceVariants} from '../../src/renderer/materialPrefetch';
-import type {TraceRequest, TraceVariant} from '../../src/renderer/traceCompilation';
+import {TraceCompileQueue, type TraceRequest, type TraceVariant} from '../../src/renderer/traceCompilation';
 import {compactVertexLayout, generatedTangentLayout} from '../../src/renderer/compactVertices';
 import {createPlaneGeometry} from '../../src/util/commonGeometry';
 import {MATERIAL_SHADER_CAPABILITIES} from '../../src/renderer/shaderCapabilities';
@@ -28,6 +28,41 @@ it('keeps geometry and both opacity projections on the full editing trace', () =
   expect(supportsSurfaceTrace(surface, false, true)).toBe(false);
   expect(supportsSurfaceTrace(plan('opacity'), false, false)).toBe(false);
   expect(supportsSurfaceTrace(plan('shadowOpacity'), false, false)).toBe(false);
+});
+
+it('tracks optional surface work without holding the first frame or the reserved edit slot', async () => {
+  const queue = new TraceCompileQueue();
+  const surface = Promise.withResolvers<void>();
+  const main = Promise.withResolvers<void>();
+  const edit = vi.fn(async () => {});
+  const warm = vi.fn(() => surface.promise);
+  const ready = queue.submit('prefetch', () => main.promise, {} as TraceVariant);
+  const warmed = queue.submit('prefetch', warm);
+  expect(warm).not.toHaveBeenCalled();
+  main.resolve();
+  await ready;
+  expect(warm).toHaveBeenCalledOnce();
+  expect(queue.pending).toBe(1);
+  expect(queue.ready(0)).toBe(false);
+  await queue.submit('edit', edit, {} as TraceVariant);
+  expect(edit).toHaveBeenCalledOnce();
+  surface.resolve();
+  await warmed;
+  expect(queue.ready(0)).toBe(true);
+});
+
+it('cancels queued surface work on disposal and releases its waiter', async () => {
+  const queue = new TraceCompileQueue();
+  const main = Promise.withResolvers<void>();
+  const ready = queue.submit('edit', () => main.promise, {} as TraceVariant);
+  const warm = vi.fn(async () => {});
+  const warmed = queue.submit('prefetch', warm);
+  queue.dispose();
+  await warmed;
+  main.resolve();
+  await ready;
+  expect(warm).not.toHaveBeenCalled();
+  expect(queue.pending).toBe(0);
 });
 
 function preparation() {
@@ -258,6 +293,8 @@ describe('idle material pipelines', () => {
     busy = false;
     await vi.advanceTimersByTimeAsync(500);
     expect([...variants.keys()]).toEqual(['original', 'editing', '1']);
+    expect(variants.get('editing')?.idlePrefetch).toBeUndefined();
+    expect(variants.get('1')?.idlePrefetch).toBe('unused');
     finish.forEach(done => done());
     await vi.runAllTimersAsync();
     scheduler.prepare({...job, source, first});
@@ -357,7 +394,7 @@ it('selects fixed editing programs only with a compatible cached trace and prior
     lightTree: false, captureReflections: false, viewportCapture: editing,
     capabilities: {SCENE_CAPABILITIES: 0, LIGHT_CAPABILITIES: 0, MATERIAL_CAPABILITIES: 0},
     graphPlan: {key, graphs: [], structures: [], shape: {
-      fixed: new Map(), shaderKey: key, specialized: [], features: [], specializedBytes: 0, interpreterBytes: 0
+      fixed: new Map(), shaderKey: key, specialized: [], interpreterBytes: 0
     }},
     signature: key + (editing ? '/editing' : '/lean'), inlineGraph: !editing
   });

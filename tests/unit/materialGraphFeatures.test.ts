@@ -74,7 +74,6 @@ describe('graph shader capabilities',()=>{
    expect(constants.USE_UV1).toBe(true);
    variants.add(JSON.stringify(constants));
    expect(state.installShader(plan.shaderKey!)).toBe(true);
-   expect(state.prefetch(0)).toBeUndefined();
   }
   expect(variants.size).toBe(1);
  });

@@ -17,8 +17,8 @@ export function graphAffectsEmission(material: OpenPBRMaterial, graph: Normalize
 export function materialGraphConstants(constants:Record<string,boolean|number>,plan:GraphPlan,geometry?:Geometry) {
     const result={...constants};
     if(!plan.key)return result;
-    // A variant reused across structure edits keeps the features it was compiled with.
-    const structures=plan.featureStructures??plan.structures;
+    // The universal shader covers edits independently of the current program set.
+    const structures=plan.shape?.universal ? [] : plan.structures;
     const terminal=(...names:string[])=>structures.some(g=>names.some(name=>name in g.terminal));
     const frames=terminal('normal','coatNormal','specularAnisotropy','coatAnisotropy') ||
         structures.some(g=>g.nodes.some(n=>['tangent','bitangent'].includes(n.category)||Object.values(n.inputs).some(i=>i.geometry==='tangent'||i.geometry==='bitangent'))) ||

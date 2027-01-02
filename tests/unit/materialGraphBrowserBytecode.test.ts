@@ -1,18 +1,19 @@
+import {GraphCompileCalibration} from '../../src/renderer/shaderCompilePolicy.js';
+import {graphTierKey} from '../../src/renderer/materialGraph/programs.js';
 import {largeSurfaceGraph} from '../fixtures/largeSurfaceGraph.js';
 import {afterEach, describe, expect, it, vi} from 'vitest';
 import MaterialGraph from '../../src/scene/MaterialGraph.js';
 import OpenPBRMaterial from '../../src/scene/OpenPBRMaterial.js';
-import {MaterialGraphState, graphShaderKey, setMaterialGraphPlanner} from '../../src/renderer/materialGraph/state.js';
+import {MaterialGraphState, graphShaderKey} from '../../src/renderer/materialGraph/state.js';
 import {EXTENDED_REGISTERS} from '../../src/renderer/materialGraph/bytecode.js';
 import {decodeOperand, GRAPH_INSTRUCTION_FLOATS, GRAPH_INTERPRETER_REGISTERS, OperandKind} from '../../src/renderer/materialGraph/interpreter.js';
 import {MATERIAL_FLOAT_COUNT, materialLayoutFields} from '../../src/renderer/materialLayoutSchema.js';
 
-afterEach(() => { setMaterialGraphPlanner(); vi.unstubAllGlobals(); });
+afterEach(() => { vi.unstubAllGlobals(); });
 
 describe('browser interpreter bytecode installation', () => {
     for (const windows of [false, true]) it(`preserves logical programs across natural/universal switches (Windows=${windows})`, () => {
         vi.stubGlobal('navigator', {userAgent: windows ? 'Windows' : 'Macintosh'});
-        setMaterialGraphPlanner({budget: {budgetMs: 0, correctMs: 0, minBenefitShare: 0}, policy: {maxUpgradeCompileMs: 1e9}});
         const state = new MaterialGraphState(); state.interpreterAvailable = true;
         const graph = new MaterialGraph({nodes: [
             {id: 'uvNoise', category: 'noise2d', type: 'color3'},
@@ -20,12 +21,12 @@ describe('browser interpreter bytecode installation', () => {
             {id: 'frame', category: 'normalmap', type: 'vector3'}
         ], terminal: {baseColor: {node: 'uvNoise'}, specularRoughness: {node: 'positionNoise'}, normal: {node: 'frame'}}});
         state.request([new OpenPBRMaterial({graph})]);
-        const natural = graphShaderKey(state.requested), editing = state.editingPlan()!;
+        const natural = graphShaderKey(state.requested), editing = state.editingPlan(() => true, true)!;
         expect(editing).toBeDefined();
         expect(graphShaderKey(editing)).not.toBe(natural);
         // Even an equal family/terminal union must distinguish the two encodings.
-        const sameUnion = (state as any).shape([], editing.shape!.interpreter, []);
-        expect(graphShaderKey(editing)).not.toBe(sameUnion.shaderKey);
+        const sameUnion = graphTierKey([], editing.shape!.interpreter, editing.interpreterSalt!);
+        expect(graphShaderKey(editing)).not.toBe(sameUnion);
         const programs = [...editing.programs!.values()];
         const logical = programs.flatMap(p => [p.surface, p.opacity, p.emission].flatMap(e => e.instructions));
         const saved = logical.slice(), field = (name: string) => materialLayoutFields().find(f => f.name === name)!.offset / 4;
@@ -66,8 +67,8 @@ describe('large surface graphs', () => {
     const chain = (count: number, scale = 1) => new OpenPBRMaterial({graph: largeSurfaceGraph(count, scale)});
 
     it('reuses a warmed empty-scene shader for extended programs and rejects overflow', () => {
-        setMaterialGraphPlanner({compileBackend: 'metal'});
         const state = new MaterialGraphState();
+        state.calibration = new GraphCompileCalibration('metal');
         state.interpreterAvailable = true;
         state.request([]);
         const key = graphShaderKey(state.editingPlan()!);

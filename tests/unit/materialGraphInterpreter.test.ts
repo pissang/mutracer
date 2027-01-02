@@ -7,7 +7,8 @@ import {evaluateGraph, evaluateNode, numeric, type GraphContext} from '../../src
 import {buildGraphProgram, graphEntryOperations, graphInstructions, decodeOperand, GraphOp, GRAPH_INSTRUCTION_FLOATS, GRAPH_INTERPRETER_REGISTERS, OperandKind, runGraphProgram, type GraphProgramEntry} from '../../src/renderer/materialGraph/interpreter.js';
 import type {GraphType} from '../../src/renderer/materialGraph/types.js';
 import {materialGraphFixtures} from '../../native/validation/material-graph-fixtures.js';
-import {MaterialGraphState, setMaterialGraphPlanner} from '../../src/renderer/materialGraph/state.js';
+import {TestGraphState} from '../helpers/graphCompiler.js';
+import {MaterialGraphState} from '../../src/renderer/materialGraph/state.js';
 import {materialGraphShader} from '../../src/renderer/materialGraph/shader.js';
 import {MATERIAL_FLOAT_COUNT, materialLayoutFields} from '../../src/renderer/materialLayoutSchema.js';
 import OpenPBRMaterial from '../../src/scene/OpenPBRMaterial.js';
@@ -53,27 +54,24 @@ describe('material graph interpreter programs', () => {
                 in1: {connection: {node: 'a0'}}, in2: {connection: {node: 's'}}, in3: {connection: {node: 'a2'}}
             }}
         ], terminal: {normal: {node: 'v'}, opacity: {node: 'a0'}, shadowOpacity: {node: 's'}}});
-        setMaterialGraphPlanner({tier: 'interpreter'});
-        try {
-            const state = new MaterialGraphState(), a = make(), b = make();
-            state.interpreterAvailable = true;
-            const materials = [a, b].map(graph => new OpenPBRMaterial({graph, alphaMode: 'blend'}));
-            const pack = () => {
-                state.request(materials);
-                state.install(state.requested, state.revision);
-                const data = state.pack(new Float32Array(2 * MATERIAL_FLOAT_COUNT), []);
-                const header = -data[field('_padding1')] * MATERIAL_FLOAT_COUNT;
-                expect(header).toBeGreaterThan(0);
-                return {size: data.length, counts: [data[header], data[header + 1], data[header + 5]]};
-            };
-            const initial = pack();
-            expect(initial.counts).toEqual([3, 3, 4]);
-            b.setInput('a2', 'index', {type: 'integer', value: 0});
-            expect(pack()).toEqual({size: initial.size, counts: [7, 3, 4]});
-            b.setInput('a2', 'index', {type: 'integer', value: 1});
-            b.setInput('s', 'in2', {type: 'float', value: -0.25});
-            expect(pack()).toEqual(initial);
-        } finally { setMaterialGraphPlanner(); }
+        const state = new TestGraphState({tier: 'interpreter'}), a = make(), b = make();
+        state.interpreterAvailable = true;
+        const materials = [a, b].map(graph => new OpenPBRMaterial({graph, alphaMode: 'blend'}));
+        const pack = () => {
+            state.request(materials);
+            state.install(state.requested, state.revision);
+            const data = state.pack(new Float32Array(2 * MATERIAL_FLOAT_COUNT), []);
+            const header = -data[field('_padding1')] * MATERIAL_FLOAT_COUNT;
+            expect(header).toBeGreaterThan(0);
+            return {size: data.length, counts: [data[header], data[header + 1], data[header + 5]]};
+        };
+        const initial = pack();
+        expect(initial.counts).toEqual([3, 3, 4]);
+        b.setInput('a2', 'index', {type: 'integer', value: 0});
+        expect(pack()).toEqual({size: initial.size, counts: [7, 3, 4]});
+        b.setInput('a2', 'index', {type: 'integer', value: 1});
+        b.setInput('s', 'in2', {type: 'float', value: -0.25});
+        expect(pack()).toEqual(initial);
     });
 
 
@@ -173,38 +171,35 @@ describe('material graph interpreter programs', () => {
             {id: 'f', category: unary, type: 'float', inputs: {in: {type: 'float', connection: {node: 'x'}}}},
             {id: 'r', category: 'multiply', type: 'float', inputs: {in1: {type: 'float', connection: {node: 'f'}}, in2: {type: 'float', value: k}}}
         ], terminal: {specularRoughness: {node: 'r'}}});
-        setMaterialGraphPlanner({tier: 'interpreter'});
-        try {
-            const state = new MaterialGraphState();
-            state.interpreterAvailable = true;
-            const first = [new OpenPBRMaterial({graph: graph(0.5, 'sin')}), new OpenPBRMaterial({graph: graph(0.25, 'cos')}), new OpenPBRMaterial()];
-            state.request(first);
-            state.install(state.requested, state.revision);
-            const plan = state.active, shaderKey = plan.shaderKey;
-            expect(plan.programs?.size).toBe(2);
-            expect(plan.specialized).toEqual([]);
-            const source = materialGraphShader(plan).graph!;
-            expect(source.interpreter).toBe(true);
-            expect(source.declarations).not.toContain('mx_eval_');
-            const packed = state.pack(new Float32Array(3 * MATERIAL_FLOAT_COUNT), []);
-            const id = (i: number) => packed[i * MATERIAL_FLOAT_COUNT + field('_padding1')];
-            expect(id(0)).toBeLessThan(0);
-            expect(id(1)).toBeLessThan(0);
-            expect(id(0)).not.toBe(id(1));
-            expect(id(2)).toBe(0);
-            // The header counts surface instructions; its records follow it.
-            const header = -id(0) * MATERIAL_FLOAT_COUNT;
-            const count = packed[header + field('color')];
-            expect(count).toBe(plan.programs!.get(plan.graphs[0]!.key)!.surface.instructions.length / GRAPH_INSTRUCTION_FLOATS);
-            expect(packed[header + field('color') + 1]).toBe(0);
-            const last = header + Math.ceil(count / 2) * MATERIAL_FLOAT_COUNT;
-            expect(packed[last + ((count - 1) % 2) * 4] & 31).toBe(GraphOp.Store);
-            expect(packed.length).toBeGreaterThanOrEqual(last + MATERIAL_FLOAT_COUNT);
-            // A different structure set with the same terminals needs no new shader.
-            state.request([new OpenPBRMaterial({graph: graph(0.5, 'abs')}), new OpenPBRMaterial({graph: graph(0.5, 'floor')})]);
-            expect(state.requested.key).not.toBe(plan.key);
-            expect(state.requested.shaderKey).toBe(shaderKey);
-        } finally { setMaterialGraphPlanner(); }
+        const state = new TestGraphState({tier: 'interpreter'});
+        state.interpreterAvailable = true;
+        const first = [new OpenPBRMaterial({graph: graph(0.5, 'sin')}), new OpenPBRMaterial({graph: graph(0.25, 'cos')}), new OpenPBRMaterial()];
+        state.request(first);
+        state.install(state.requested, state.revision);
+        const plan = state.active, shaderKey = plan.shaderKey;
+        expect(plan.programs?.size).toBe(2);
+        expect(plan.specialized).toEqual([]);
+        const source = materialGraphShader(plan).graph!;
+        expect(source.interpreter).toBe(true);
+        expect(source.declarations).not.toContain('mx_eval_');
+        const packed = state.pack(new Float32Array(3 * MATERIAL_FLOAT_COUNT), []);
+        const id = (i: number) => packed[i * MATERIAL_FLOAT_COUNT + field('_padding1')];
+        expect(id(0)).toBeLessThan(0);
+        expect(id(1)).toBeLessThan(0);
+        expect(id(0)).not.toBe(id(1));
+        expect(id(2)).toBe(0);
+        // The header counts surface instructions; its records follow it.
+        const header = -id(0) * MATERIAL_FLOAT_COUNT;
+        const count = packed[header + field('color')];
+        expect(count).toBe(plan.programs!.get(plan.graphs[0]!.key)!.surface.instructions.length / GRAPH_INSTRUCTION_FLOATS);
+        expect(packed[header + field('color') + 1]).toBe(0);
+        const last = header + Math.ceil(count / 2) * MATERIAL_FLOAT_COUNT;
+        expect(packed[last + ((count - 1) % 2) * 4] & 31).toBe(GraphOp.Store);
+        expect(packed.length).toBeGreaterThanOrEqual(last + MATERIAL_FLOAT_COUNT);
+        // A different structure set with the same terminals needs no new shader.
+        state.request([new OpenPBRMaterial({graph: graph(0.5, 'abs')}), new OpenPBRMaterial({graph: graph(0.5, 'floor')})]);
+        expect(state.requested.key).not.toBe(plan.key);
+        expect(state.requested.shaderKey).toBe(shaderKey);
     });
 
     it('uses an editable surface program by default', () => {
