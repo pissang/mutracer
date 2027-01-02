@@ -68,6 +68,16 @@ with paths and reasons.
 
 ## Code structure rules
 
+- Keep every implementation change in sync across all applicable platforms and
+  entry points, including features, fixes, optimizations and refactors. Check
+  WebGPU, native HWRT and native software, their SDKs, CLIs and viewers. Trace
+  the actual execution paths, including fallbacks. Update each affected path
+  and its regression tests in the same change, even when only one platform
+  exposed the problem.
+- Share core logic where possible. Where implementations must stay independent,
+  keep behavior and contracts aligned and verify parity. Report any blocked or
+  untested path, its reason and the next check. Treat missing implementations
+  as unfinished work.
 - Fix the owning abstraction. Report out-of-scope fixes instead of duplicating
   paths, accessing private state or special-casing named scenes or backends.
 - Resolve options, defaults and deprecated aliases once at the API boundary.

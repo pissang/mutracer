@@ -110,8 +110,20 @@ impl Raster {
         self
     }
 
+    // AOVs have no sparse retry. Padded primary lanes must fit real
+    // storage. Groups::each also tiles columns wider than the queue.
+    pub(crate) fn with_query_slots(mut self, slots: Option<u32>) -> Self {
+        self.capacity = slots;
+        self
+    }
+
     pub(crate) fn material_queue(self) -> bool {
         self.capacity.is_some()
+    }
+
+    pub(crate) fn queued_sweep(self, kind: crate::gpu_schedule::WorkloadKind) -> bool {
+        use crate::gpu_schedule::WorkloadKind::*;
+        self.material_queue() && (kind == Beauty || (kind == SurfaceAov && !self.fragment))
     }
 
     pub(crate) fn sweep(
@@ -131,8 +143,8 @@ impl Raster {
         scene: u64,
         recovering: bool,
     ) -> u32 {
-        if self.material_queue() && kind == crate::gpu_schedule::WorkloadKind::Beauty {
-            gpu.schedule.material_budget(scene, recovering, None)
+        if self.queued_sweep(kind) {
+            gpu.schedule.material_budget(kind, scene, recovering, None)
         } else if self.fragment {
             gpu.schedule.fragment_budget(kind, scene, recovering)
         } else {
@@ -304,25 +316,30 @@ impl<'a> Trace<'a> {
         [self.scene, self.textures, frame, self.output]
     }
 
-    fn bind(&self, pass: &mut wgpu::ComputePass<'_>) {
+    fn bind(&self, pass: &mut wgpu::ComputePass<'_>, keep_scene: bool) {
         let crate::RayPipeline::Compute(pipeline, _) = self.pipeline else {
             unreachable!()
         };
         pass.set_pipeline(pipeline);
-        pass.set_bind_group(layout::group::SCENE as u32, self.scene, &[]);
+        if !keep_scene {
+            pass.set_bind_group(layout::group::SCENE as u32, self.scene, &[]);
+        }
         pass.set_bind_group(layout::group::TEXTURES as u32, self.textures, &[]);
         pass.set_bind_group(layout::group::OUTPUT as u32, self.output, &[]);
     }
 
     pub fn encode(&self, pass: &mut wgpu::ComputePass<'_>, grid: Grid, frames: &[wgpu::BindGroup]) {
         let dispatch = self.queue.and_then(continuation::Queue::dispatch);
-        if dispatch.is_none() {
-            self.bind(pass);
+        let keep_scene = dispatch.is_some_and(continuation::Dispatch::keeps_scene);
+        if keep_scene {
+            pass.set_bind_group(layout::group::SCENE as u32, self.scene, &[]);
+        } else if dispatch.is_none() {
+            self.bind(pass, false);
         }
         for frame in frames {
             if let Some(queue) = dispatch {
                 queue.reset(pass);
-                self.bind(pass);
+                self.bind(pass, keep_scene);
             }
             pass.set_bind_group(layout::group::FRAME as u32, frame, &[]);
             grid.dispatch(pass);
@@ -333,9 +350,13 @@ impl<'a> Trace<'a> {
                 let waves = queue.waves(graphs.len());
                 for _ in 0..waves {
                     queue.prepare(pass);
-                    // Prepare binds only group zero. The trace and material
-                    // stages use the same frame, texture and output groups.
-                    pass.set_bind_group(layout::group::SCENE as u32, self.scene, &[]);
+                    // Prepare borrows the texture slot for material compute
+                    // and the scene slot for the older volume controls.
+                    if !keep_scene {
+                        pass.set_bind_group(layout::group::SCENE as u32, self.scene, &[]);
+                    } else {
+                        pass.set_bind_group(layout::group::TEXTURES as u32, self.textures, &[]);
+                    }
                     for graph in graphs {
                         pass.set_pipeline(graph);
                         pass.dispatch_workgroups_indirect(&queue.args, 0);

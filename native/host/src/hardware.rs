@@ -723,7 +723,7 @@ impl Resources {
                         .is_some_and(|end| end <= offset + length as u64)
                 {
                     used_writes.insert(write_index);
-                    data = Some(payload);
+                    data = Some(payload.as_ref());
                 }
             }
             if geometry.procedural && data.is_none_or(|data| data.len() != length) {

@@ -1,4 +1,5 @@
-import {graphHeader, graphBlock} from '../../src/renderer/continuationLayout';
+import {dispatchQuery, queryTiles} from '../../src/renderer/traceAovs';
+import {graphHeader, graphBlock, QUERY_LAYERS} from '../../src/renderer/continuationLayout';
 import {compactRayTrace, gpu, rayTrace, tokens} from './shaderSourceFormattingFixture';
 import {afterEach, beforeEach, expect, it, vi} from 'vitest';
 import {makeShaderDataDefinitions} from 'webgpu-utils';
@@ -161,7 +162,7 @@ it('resizes material scratch by complete workgroups and the active record layout
   const {device, createBuffer} = mockDevice();
   const gpu = Object.assign(device, {limits});
   const resources = new ContinuationResources();
-  const plan = {stages: [], stride: 384, opaque: true, paired: false, alpha: false};
+  const plan = {controls: {index: 3, layout: {} as GPUPipelineLayout}, stages: [], stride: 384, opaque: true, paired: false, alpha: false};
   const use = (width: number, stride = plan.stride) => {
     resources.use(gpu, WORKGROUP_SIZE, {...plan, stride}, width, 15);
     return resources.current!.buffer;
@@ -169,8 +170,45 @@ it('resizes material scratch by complete workgroups and the active record layout
   const first = use(9);
   expect(first.size).toBe(graphHeader + 4 * graphBlock * plan.stride);
   expect(use(16)).toBe(first);
+  const previous = resources.current!;
+  plan.controls = {index: 3, layout: {} as GPUPipelineLayout};
+  expect(use(16)).toBe(first);
+  expect(resources.current!.controls?.layout).toBe(plan.controls.layout);
+  expect(resources.current!.prepare).not.toBe(previous.prepare);
   expect(use(17).size).toBe(graphHeader + 6 * graphBlock * plan.stride);
   expect(first.destroy).toHaveBeenCalledOnce();
   expect(use(17, 576).size).toBe(graphHeader + 6 * graphBlock * 576);
   expect(createBuffer).toHaveBeenCalledTimes(6);
+});
+
+it.each([2, 3])('retains the scene prefix across layered AOV waves at output group %i', index => {
+  const {device} = mockDevice();
+  const resources = new ContinuationResources();
+  const width = 1280, height = 720;
+  const material = {
+    controls: {index, layout: {} as GPUPipelineLayout}, stride: 384, paired: false,
+    stages: [{}, {}, {}] as GPUComputePipeline[]
+  };
+  const bytes = graphHeader + width * height * material.stride;
+  resources.use(Object.assign(device, {limits: {...limits, maxBufferSize: bytes * 2,
+    maxStorageBufferBindingSize: bytes * 2}}), WORKGROUP_SIZE, material, width, height);
+  const queue = resources.current!;
+  const groups = Array.from({length: index + 1}, () => ({} as GPUBindGroup));
+  const setBindGroup = vi.fn(), indirect = vi.fn();
+  const pass = {setPipeline: vi.fn(), setBindGroup, dispatchWorkgroups: vi.fn(),
+    dispatchWorkgroupsIndirect: indirect} as unknown as GPUComputePassEncoder;
+  const slots = (queue.buffer.size - graphHeader) / material.stride;
+  const tiles = queryTiles(width, height, slots);
+  expect(tiles).toHaveLength(1);
+  for (let sweep = 0; sweep < 2; sweep++) {
+    for (const {x, y} of tiles) {
+      dispatchQuery(pass, {} as GPUComputePipeline, groups, index, {} as GPUBindGroup, x, y,
+        {queue, material, layered: true});
+    }
+  }
+  expect(indirect).toHaveBeenCalledTimes(2 * QUERY_LAYERS * (material.stages.length + 1));
+  for (let i = 0; i < index; i++) {
+    expect(setBindGroup.mock.calls.filter(([slot]) => slot === i)).toEqual([[i, groups[i]], [i, groups[i]]]);
+  }
+  resources.dispose();
 });

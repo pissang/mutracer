@@ -3,6 +3,7 @@ use super::*;
 #[derive(Clone)]
 pub(super) struct Reservation {
     pub(super) controls: Option<Controls>,
+    pub(super) scene_layout: Option<wgpu::BindGroupLayout>,
     pub(super) device: wgpu::Device,
     pub(super) fragment: bool,
     pub(super) size: usize,
@@ -56,10 +57,15 @@ impl Request {
         previous: Option<&Queue>,
         limit: usize,
         available: usize,
+        scene_layout: &wgpu::BindGroupLayout,
     ) -> Self {
+        let scene_layout = (!fragment).then_some(scene_layout);
         let args = argument_bytes(fragment, wire::MATERIAL);
         let reuse = previous.filter(|q| {
-            q.mode == wire::MATERIAL && q.dispatch().is_some_and(|d| d.args.size() == args as u64)
+            q.mode == wire::MATERIAL
+                && q.dispatch().is_some_and(|d| {
+                    d.args.size() == args as u64 && d.scene_layout.as_ref() == scene_layout
+                })
         });
         let budget = (limit.min(wire::GRAPH_MAX_MIB) * MIB).saturating_sub(args);
         let [width, height] = if fragment {
@@ -76,6 +82,7 @@ impl Request {
             reserve: Some(Reservation {
                 device: device.clone(),
                 controls: None,
+                scene_layout: scene_layout.cloned(),
                 fragment,
                 size: budget.min(available.saturating_sub(args)),
                 reuse: reuse.filter(|q| q.paths.size() <= budget as u64).cloned(),

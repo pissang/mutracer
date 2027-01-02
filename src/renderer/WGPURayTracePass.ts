@@ -1020,7 +1020,7 @@ class WGPURayTracePass {
         throw new RangeError('Reflection motion exceeds the device storage-buffer binding limit.');
       }
       const deferred = materialHooks.deferred;
-      const layout = tracePipelineLayout(this._shaderCache, !!continuation || !!deferred, !!bindless, photonMapping, captureReflections, splitGuide);
+      const {layout, materialControls} = tracePipelineLayout(this._shaderCache, !!continuation || !!deferred, !!bindless, photonMapping, captureReflections, splitGuide);
       const pipelineConstants = !bake
         ? pipelineConstantsKeys.reduce(
             (obj, key) => {
@@ -1051,7 +1051,7 @@ class WGPURayTracePass {
       try {
         const [[main, guide], stages] = await Promise.all([request, graphRequest]);
         pipeline = main;
-        if (stages) variant.material = materialStages(stages, materialHooks, guide);
+        if (stages) variant.material = materialStages(stages, materialHooks, materialControls(), guide);
         else variant.guidePipeline = guide;
         // Calibrates this device's compile speed (cache hits and queueing are detected there).
         const {ms, overlapMs} = clock.end(timing, shaderCompilationNow());

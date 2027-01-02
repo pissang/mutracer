@@ -90,8 +90,8 @@ export class WGPUShaderCache {
   }
 
   createComputePipeline(descriptor: GPUComputePipelineDescriptor) {
-    const { label: _label, compute, ...options } = descriptor;
-    const key = JSON.stringify([options, { ...compute, module: this.id(compute.module) }]);
+    const { label: _label, compute, layout, ...options } = descriptor;
+    const key = JSON.stringify([options, layout === 'auto' ? layout : this.id(layout), { ...compute, module: this.id(compute.module) }]);
     return this.remember(this.computePipelines, key,
       this.computePipelines.get(key) ?? this.device.createComputePipeline(descriptor), 128);
   }

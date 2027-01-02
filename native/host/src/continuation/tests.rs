@@ -603,13 +603,9 @@ fn bounded_target(
         .try_packet(
             |_| Ok(packet.borrow_mut().take().unwrap()),
             |plan, mode| {
-                Queue::new(
-                    &plan.device,
-                    mode,
-                    wire::HEADER + TEST_SLOTS * wire::STRIDE,
-                    plan.controls.as_ref(),
-                    plan.fragment,
-                )
+                let mut bounded = plan.clone();
+                bounded.size = wire::HEADER + TEST_SLOTS * wire::STRIDE;
+                Queue::new(&bounded, mode)
             },
         )
         .unwrap();

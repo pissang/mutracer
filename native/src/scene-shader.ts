@@ -47,12 +47,12 @@ export function targetGraphHooks(scene: SceneShader, queue?: MaterialQueueOption
 export function nativeGraphFeatures(features: Parameters<typeof wgpuShaderSource>[1], plan: NativeGraphPlan | undefined, queue?: MaterialQueueOptions): Parameters<typeof wgpuShaderSource>[1] {
   const caustics = !!features.lightTracing || !!features.photonMapping;
   const deferred = plan?.deferred ? queue : undefined;
-  // Native AOVs, picking and retry share an inline module with independent
-  // bindings. Keep its surface decoder stable across compatible graph edits.
+  // Picking and retries retain the inline decoder. Queued AOVs run the
+  // same graph stages as beauty, with independent hits and output bindings.
   const interpreter = plan?.deferred && !deferred && !caustics && plan.interpreter
     ? {...plan.interpreter, families: ALL_FAMILIES, directOperands: false}
     : plan?.interpreter;
   const hooks = materialGraphShaderIR(plan?.specialized ?? [], features.hasAnisotropyDirections || features.hasCoatNormals,
     interpreter, true, !caustics, features.world, deferred);
-  return {...features, materialHooks: {...hooks, causticGraphFlags: caustics && !!plan?.key}};
+  return {...features, materialHooks: {...hooks, queuedQueries: !!hooks.deferred, causticGraphFlags: caustics && !!plan?.key}};
 }

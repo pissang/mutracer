@@ -56,8 +56,8 @@ fn stationary_instance_words_match_full_reprojection() {
     frame_a.copy_within(20..36, 0);
 
     let full = metadata::reproject_metadata(&frame_b, Some(&frame_a));
-    let header_a = metadata::BodyCache::header_from_slice(&frame_a);
-    let header_b = metadata::BodyCache::header_from_slice(&frame_b);
+    let header_a = frame_a[..metadata::HEADER_WORDS].try_into().unwrap();
+    let header_b = frame_b[..metadata::HEADER_WORDS].try_into().unwrap();
     let header = metadata::reprojected_header(&header_b, &header_a);
     let instances = metadata::stationary_instance_words(&frame_b);
 
@@ -84,6 +84,7 @@ fn stationary_instance_words_match_full_reprojection() {
 
 #[test]
 fn aov_packet_header_only_roundtrip_and_counter_accounting() {
+    let _lock = crate::abi_test_lock();
     let mut raw = vec![0u32; 4 + metadata::HEADER_WORDS];
     raw[0] = 1;
     raw[1] = metadata::HEADER_WORDS as u32;
@@ -106,7 +107,7 @@ fn aov_packet_header_only_roundtrip_and_counter_accounting() {
             assert_eq!(header[0], 0x100);
             assert_eq!(header[metadata::HEADER_WORDS - 1], 0x100 + 51);
         }
-        metadata::Packet::Full { .. } => panic!("expected compact HeaderOnly packet"),
+        _ => panic!("expected compact HeaderOnly packet"),
     }
 
     // Reject a compact packet with zero revision or wrong length.
@@ -166,7 +167,11 @@ fn scene_revisions_fast_hash_detects_single_byte_change_and_skips_unreferenced()
 }
 
 fn procedural_multi_mesh_scene(mesh_count: usize, shift_x: f32) -> Vec<u8> {
-    use crate::scene_api::{Geometry, Light, Mesh, OpenPbrMaterial, Scene, Texture};
+    multi_mesh_scene(mesh_count, shift_x, false)
+}
+
+fn multi_mesh_scene(mesh_count: usize, shift_x: f32, packed: bool) -> Vec<u8> {
+    use crate::scene_api::{Geometry, Instances, Light, Mesh, OpenPbrMaterial, Scene, Texture};
     let mut scene = Scene::new();
     let mut geo = Geometry::new(
         vec![
@@ -175,6 +180,7 @@ fn procedural_multi_mesh_scene(mesh_count: usize, shift_x: f32) -> Vec<u8> {
         vec![0u32, 1, 2, 0, 2, 3],
     );
     geo.uv[0] = vec![0.0f32, 0.0, 1.0, 0.0, 1.0, 1.0, 0.0, 1.0].into();
+    let foreground = scene.add_geometry(geo.clone()).unwrap();
     let g = scene.add_geometry(geo).unwrap();
 
     let tex = scene
@@ -185,11 +191,24 @@ fn procedural_multi_mesh_scene(mesh_count: usize, shift_x: f32) -> Vec<u8> {
     let mat_id = scene.add_material(mat).unwrap();
 
     let side = (mesh_count as f32).sqrt().ceil() as usize;
+    let mut matrices = Vec::new();
     for idx in 0..mesh_count {
-        let mut mesh = Mesh::new(g, mat_id);
+        let mut mesh = Mesh::new(if idx == 0 { foreground } else { g }, mat_id);
         let x = (idx % side) as f32 - side as f32 * 0.5 + if idx == 0 { shift_x } else { 0.0 };
         let y = (idx / side) as f32 - side as f32 * 0.5;
         mesh.transform = glam::Mat4::from_translation(glam::Vec3::new(x * 0.8, y * 0.8, 0.0));
+        if packed && idx > 0 {
+            matrices.push(mesh.transform);
+        } else {
+            scene.add_mesh(mesh).unwrap();
+        }
+    }
+    if packed {
+        let mut mesh = Mesh::new(g, mat_id);
+        mesh.instances = Some(Instances {
+            transforms: matrices.into(),
+            colors: None,
+        });
         scene.add_mesh(mesh).unwrap();
     }
     scene
@@ -407,4 +426,413 @@ fn unrendered_aov_frames_never_become_motion_history() {
         unsafe { crate::context::mt_context_destroy(handle, error.as_mut_ptr(), error.len()) },
         0
     );
+}
+
+#[test]
+fn retained_aov_animation_cost() {
+    let _lock = crate::abi_test_lock();
+    for hardware in [false, true] {
+        for count in [8, 2048] {
+            for packed in [false, true] {
+                animation(hardware, count, packed, None);
+            }
+        }
+    }
+}
+
+#[test]
+#[ignore = "requires a real GPU with ray queries"]
+fn incremental_aov_upload_matches_full_motion_history() {
+    let _lock = crate::abi_test_lock();
+    for hardware in [false, true] {
+        let gpu = crate::GpuDevice::with_backend(u32::from(hardware)).unwrap();
+        for count in [8, 2048] {
+            animation(hardware, count, true, Some(&gpu));
+        }
+    }
+}
+
+// Compare against another retained scene that never receives a known revision.
+// The GPU comparison includes previous position snapshots after deformation.
+fn animation(hardware: bool, count: usize, packed: bool, gpu: Option<&crate::GpuDevice>) {
+    let source = multi_mesh_scene(count, 0., packed);
+    let (_, _, scene) = crate::scene::prepare_retained(&source, hardware).unwrap();
+    let (_, _, reference) = crate::scene::prepare_retained(&source, hardware).unwrap();
+    let mut last: Option<metadata::Frame> = None;
+    let mut resident: Option<metadata::Resident> = None;
+    let mut accepted: Option<metadata::Frame> = None;
+    let mut revision = 1;
+    for (i, (rigid, deform)) in [
+        (0, false),
+        (0, false),
+        (0, false),
+        (1, false),
+        (1, false),
+        (4, false),
+        (0, false),
+        (0, true),
+        (1, true),
+        (0, false),
+        (0, false),
+        (0, false),
+        (0, false),
+        (1, true), // Prepared but not accepted. The next pose must skip this one.
+        (1, true),
+        (0, false),
+        (0, false),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let now = std::time::Instant::now();
+        let mut upload = 0;
+        let mut transform = None;
+        let mut geometry = None;
+        if rigid > 0 {
+            let mut x = vec![2, rigid, 0, 0];
+            for j in 1..=rigid {
+                x.extend(if packed { [1, j, 0, 0] } else { [j, 0, 0, 0] });
+                x.extend(
+                    glam::Mat4::from_rotation_translation(
+                        glam::Quat::from_rotation_y(i as f32 * 0.1),
+                        glam::vec3(j as f32, 0., i as f32 * 0.1),
+                    )
+                    .to_cols_array()
+                    .map(f32::to_bits),
+                );
+            }
+            let writes = scene.transform(bytemuck::cast_slice(&x)).unwrap();
+            upload += writes.iter().map(|w| w.4.len()).sum::<usize>();
+            scene.accept_transform().unwrap();
+            transform = Some(x);
+        }
+        if deform {
+            let mut x = vec![1, 0, 4, 0];
+            x.extend(
+                [
+                    -0.3f32,
+                    -0.3,
+                    0.,
+                    0.3,
+                    -0.3,
+                    0.,
+                    0.3,
+                    0.3,
+                    i as f32 * 0.01,
+                    -0.3,
+                    0.3,
+                    0.,
+                ]
+                .map(f32::to_bits),
+            );
+            let writes = scene.geometry(bytemuck::cast_slice(&x)).unwrap();
+            upload += writes.iter().map(|w| w.4.len()).sum::<usize>();
+            scene.accept_geometry(&writes).unwrap();
+            geometry = Some(x);
+        }
+        if rigid > 0 || deform {
+            revision += 1;
+        }
+        let update = now.elapsed();
+        let camera = orbit_camera(i as f32 * 0.05).to_bytes();
+        let query = |body| {
+            scene
+                .aov_metadata_for(
+                    &camera,
+                    [128, 96],
+                    true,
+                    None,
+                    metadata::Known {
+                        body,
+                        scene: revision,
+                    },
+                )
+                .unwrap()
+        };
+        let before = counters::snapshot();
+        let packet = query(last.as_ref().map_or(0, |f| f.revision));
+        let current = packet.resolve(last.as_ref()).unwrap();
+        let delta = counters::snapshot().since(before);
+        let elapsed = now.elapsed() - update;
+        let label = format!(
+            "hwrt={hardware} packed={packed} instances={count} frame={i} rigid={rigid} deform={deform}"
+        );
+        println!(
+            "ANIM {label} updateBytes={upload} ffi={} copy={} allocations={} updateUs={} aovUs={}",
+            delta.aov_ffi_bytes,
+            delta.aov_body_copy_bytes,
+            delta.aov_body_allocations,
+            update.as_micros(),
+            elapsed.as_micros()
+        );
+        assert_eq!(delta.aov_calls, 1);
+        if i == 0 {
+            assert_eq!(delta.aov_body_copy_bytes, delta.aov_ffi_bytes - 16);
+            assert_eq!(delta.aov_body_allocations, 1);
+        } else if rigid == 0 && !deform {
+            assert_eq!(delta.aov_ffi_bytes, 224, "{label}");
+            assert_eq!(delta.aov_body_copy_bytes, 0);
+            assert_eq!(delta.aov_body_allocations, 0);
+            assert!(current.same_body(last.as_ref().unwrap()));
+        } else {
+            let records = u64::from(rigid) + u64::from(deform);
+            assert_eq!(
+                delta.aov_ffi_bytes,
+                228 + records * 104 + u64::from(deform) * 56,
+                "{label}"
+            );
+            assert_eq!(
+                delta.aov_body_copy_bytes,
+                records * 96 + u64::from(deform) * 48
+            );
+            assert!(upload < 4096, "{label}");
+        }
+        if let Some(x) = transform {
+            reference.transform(bytemuck::cast_slice(&x)).unwrap();
+            reference.accept_transform().unwrap();
+        }
+        if let Some(x) = geometry {
+            let writes = reference.geometry(bytemuck::cast_slice(&x)).unwrap();
+            reference.accept_geometry(&writes).unwrap();
+        }
+        // Change the capture layout to force a fresh pack, even on a cache hit.
+        let fresh = |capture| {
+            reference
+                .aov_metadata_for(&camera, [128, 96], capture, None, Default::default())
+                .unwrap()
+        };
+        drop(fresh(false));
+        let full = fresh(true).into_full_words().unwrap();
+        let actual = current.materialize();
+        assert_eq!(actual.len(), full.len());
+        assert_eq!(
+            actual.iter().zip(&full).position(|(a, b)| a != b),
+            None,
+            "{label}"
+        );
+        if i == 11 {
+            accepted = None;
+        }
+        if let Some(gpu) = gpu {
+            let before = counters::snapshot();
+            let next = metadata::Resident::sync(
+                gpu,
+                resident.as_ref(),
+                current.clone(),
+                accepted.as_ref(),
+                false,
+                |_| {},
+            )
+            .unwrap();
+            let delta = counters::snapshot().since(before);
+            println!(
+                "GPU {label} visits={} upload={}",
+                delta.aov_instance_visits, delta.aov_upload_bytes
+            );
+            if (2..=10).contains(&i) {
+                assert!(
+                    delta.aov_instance_visits <= 5 && delta.aov_upload_bytes <= 208 + 5 * 96 + 48,
+                    "{label} {delta:?}"
+                );
+                if i == 2 || i == 10 {
+                    assert_eq!(delta.aov_upload_bytes, 208);
+                    assert_eq!(delta.aov_instance_visits, 0);
+                }
+            }
+            if i == 11 || i == 12 {
+                assert_eq!(delta.aov_upload_bytes, 208 + count as u64 * 96);
+            }
+            if i == 16 {
+                assert_eq!(delta.aov_upload_bytes, 208);
+            }
+            let old = accepted.as_ref().map(metadata::Frame::materialize);
+            let projected = metadata::reproject_metadata(&full, old.as_deref());
+            let bytes = gpu
+                .queue
+                .read_buffer(
+                    &gpu.device,
+                    next.buffer.slice(..(projected.len() * 4) as u64),
+                )
+                .unwrap();
+            assert_eq!(
+                bytes
+                    .iter()
+                    .zip(bytemuck::cast_slice::<u32, u8>(&projected))
+                    .position(|(a, b)| a != b),
+                None,
+                "{label}"
+            );
+            resident = Some(next);
+        }
+        if i != 13 {
+            accepted = Some(current.clone());
+        }
+        last = Some(current);
+    }
+}
+
+#[test]
+fn full_aov_packet_keeps_one_owned_copy_across_history_and_unaligned_reads() {
+    let _lock = crate::abi_test_lock();
+    let raw = synthetic_aov_packet(4096, false);
+    let envelope = [1u32, raw.len() as u32, 7, 0];
+    for pad in [0, 1] {
+        let mut bytes = vec![0; pad];
+        bytes.extend_from_slice(bytemuck::cast_slice(&envelope));
+        bytes.extend_from_slice(bytemuck::cast_slice(&raw));
+        let before = counters::snapshot();
+        let current = metadata::parse_packet(&bytes[pad..])
+            .unwrap()
+            .resolve(None)
+            .unwrap();
+        bytes.fill(0);
+        let history = current.clone();
+        let delta = counters::snapshot().since(before);
+        assert_eq!(delta.aov_calls, 1);
+        assert_eq!(delta.aov_body_allocations, 1);
+        assert_eq!(delta.aov_body_copy_bytes, (raw.len() * 4) as u64);
+        assert_eq!(delta.aov_ffi_bytes, delta.aov_body_copy_bytes + 16);
+        assert!(history.same_body(&current));
+        assert_eq!(history.materialize(), raw);
+        let mismatch = metadata::Packet::HeaderOnly {
+            body_revision: 8,
+            header: history.header,
+        };
+        assert!(mismatch.resolve(Some(&history)).is_err());
+    }
+}
+
+#[test]
+#[ignore = "requires a real GPU with ray queries and OIDN 3"]
+fn oidn3_sequence_reuses_aov_body_for_camera_and_batched_frames() {
+    let _lock = crate::abi_test_lock();
+    for backend in [Backend::Software, Backend::Hardware] {
+        let engine = aov_tests::aov_engine(backend);
+        engine.display().set_size(32, 24).unwrap();
+        for count in [8, 2048] {
+            engine
+                .set_scene(&multi_mesh_scene(count, 0., true))
+                .unwrap();
+            engine.set_camera(Some(orbit_camera(0.))).unwrap();
+            engine.update().unwrap();
+            let render = Render::new(
+                &engine,
+                RenderSettings {
+                    max_samples: 4,
+                    ..RenderSettings::fixed(32, 24)
+                },
+            )
+            .unwrap();
+            let mut sequence = Oidn3TemporalOptions::default()
+                .begin_with_warmup(&render, 0)
+                .unwrap();
+            for i in 0..6 {
+                let mut options = ConvergeOptions::new(if i % 2 == 0 { 1 } else { 4 });
+                options.camera = Some(orbit_camera(i as f32 * 0.03));
+                let before = counters::snapshot();
+                sequence.render_frame(options).unwrap();
+                let delta = counters::snapshot().since(before);
+                assert_eq!(render.backend().unwrap().0, backend);
+                if i >= 2 {
+                    assert_eq!(
+                        delta,
+                        counters::Snapshot {
+                            aov_calls: 1,
+                            aov_ffi_bytes: 224,
+                            aov_upload_bytes: 208,
+                            ..Default::default()
+                        },
+                        "{backend:?} count={count} frame={i}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[test]
+#[ignore = "requires a real GPU with ray queries and OIDN 3"]
+fn export_profile_tracks_in_flight_oidn3_frames_and_warmup() {
+    use crate::profiling::frame::capture_frame;
+    let _lock = crate::abi_test_lock();
+    for backend in [Backend::Hardware, Backend::Software] {
+        let engine = aov_tests::aov_engine(backend);
+        engine.display().set_size(128, 72).unwrap();
+        engine.set_scene(&multi_mesh_scene(8, 0., true)).unwrap();
+        engine.set_camera(Some(orbit_camera(0.))).unwrap();
+        engine.update().unwrap();
+        let render = Render::new(
+            &engine,
+            RenderSettings {
+                max_samples: 4,
+                ..RenderSettings::fixed(128, 72)
+            },
+        )
+        .unwrap();
+        let mut sequence = Oidn3TemporalOptions::default()
+            .begin_with_warmup(&render, 2)
+            .unwrap();
+        let mut jobs = Vec::new();
+        for (index, samples) in [1, 1, 4].into_iter().enumerate() {
+            let mut options = ConvergeOptions::new(samples);
+            options.camera = Some(orbit_camera(index as f32 * 0.03));
+            let ((frame, job), profile) = capture_frame(&engine, || {
+                sequence.render_frame_png(options, PngCompression::Fast)
+            })
+            .unwrap();
+            assert_eq!(frame, index as u32);
+            assert_eq!(render.backend().unwrap().0, backend);
+            jobs.push((job, profile));
+        }
+        // Deliberately consume the frames out of submission order.
+        let supported = profile_device(&engine)
+            .device
+            .features()
+            .contains(wgpu::Features::TIMESTAMP_QUERY);
+        let mut passes = Vec::new();
+        for (job, profile) in jobs.into_iter().rev() {
+            assert!(!job.wait().unwrap().is_empty());
+            let timing = profile.finish();
+            println!("{backend:?} {timing}");
+            if !supported {
+                assert_eq!(timing["status"], "unsupported");
+                assert!(timing["gpuRenderMs"].is_null());
+                continue;
+            }
+            assert_eq!(timing["status"], "ok", "{timing}");
+            for key in [
+                "gpuRenderMs",
+                "gpuAovMs",
+                "gpuDenoiseMs",
+                "gpuTemporalMs",
+                "gpuDisplayMs",
+            ] {
+                assert!(timing[key].as_f64().unwrap() > 0., "{key}: {timing}");
+            }
+            let waits: f64 = timing["cpuWait"]
+                .as_object()
+                .unwrap()
+                .values()
+                .map(|v| v.as_f64().unwrap())
+                .sum();
+            assert!((timing["cpuWaitMs"].as_f64().unwrap() - waits).abs() < 1e-6);
+            passes.push(timing["passes"].as_u64().unwrap());
+        }
+        if supported {
+            assert!(passes[0] > passes[1] && passes[2] > passes[1], "{passes:?}");
+            drop(sequence);
+            let (_, plain) =
+                capture_frame(&engine, || render.converge(ConvergeOptions::new(1))).unwrap();
+            let timing = plain.finish();
+            assert_eq!(timing["status"], "ok", "{timing}");
+            assert!(timing["samplingBatches"].as_u64().unwrap() > 0);
+            assert!(timing["gpuRenderMs"].as_f64().unwrap() > 0.);
+            assert_eq!(timing["gpuDenoiseMs"], 0.);
+            assert_eq!(timing["gpuTemporalMs"], 0.);
+            let (_, empty) = capture_frame(&engine, || Ok::<_, ()>(())).unwrap();
+            let timing = empty.finish();
+            assert_eq!(timing["status"], "noPasses");
+            assert!(timing["gpuRenderMs"].is_null());
+        }
+    }
 }

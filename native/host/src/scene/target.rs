@@ -12,6 +12,7 @@ pub(crate) struct TargetPacket {
     pub volume: usize,
     pub graph_stride: usize,
     pub graph_waves: usize,
+    pub query_waves: usize,
     pub(crate) scratch: Option<continuation::Queue>,
 }
 
@@ -119,20 +120,45 @@ impl PreparedState {
             input.extend_from_slice(bytemuck::cast_slice(&window.raster));
         }
         let state = self.clone();
-        let packet = runtime::call_with_loss(loss, move || {
-            native_step(mt_core_scene_target, &input, state.token)
+        let finish = runtime::call_with_loss(loss, move || {
+            with_native_step(mt_core_scene_target, &input, state.token, |packet| {
+                Self::decode_target(
+                    packet,
+                    volume_request,
+                    hardware,
+                    window.is_some(),
+                    capture_reflections,
+                )
+            })
         })?;
+        // The sample template is a separate, device-loss-aware AOT request.
+        // Release the target packet and the runtime worker before queueing it.
+        finish(loss)
+    }
+
+    fn decode_target(
+        packet: &[u8],
+        volume_request: usize,
+        hardware: bool,
+        windowed: bool,
+        capture_reflections: bool,
+    ) -> Result<impl FnOnce(&crate::device_loss::DeviceLossNotifier) -> Result<TargetPacket> + use<>>
+    {
         if packet.len() < 16 {
             return Err("Invalid native render target header".into());
         }
-        let w = Words(&packet);
+        let w = Words(packet);
         let (shader, camera, trace) = (w.u(1), w.u(2), w.u(3));
         let extended = w.u(0) == crate::layout::version::TARGET_PACKET;
         let specialized = w.u(0) == layout::continuation::TARGET_PACKET;
         let header = if extended {
             32
         } else if specialized {
-            28
+            if volume_request == layout::continuation::MATERIAL {
+                32
+            } else {
+                28
+            }
         } else if w.u(0) == 1 {
             16
         } else {
@@ -155,7 +181,15 @@ impl PreparedState {
         };
         let graph_stride = if specialized { w.u(5) } else { 0 };
         let graph_waves = if specialized { w.u(6) } else { 0 };
+        let query_waves = if volume == layout::continuation::MATERIAL {
+            w.u(7)
+        } else {
+            0
+        };
         if volume == layout::continuation::MATERIAL {
+            if !matches!(query_waves, 1 | layout::continuation::QUERY_LAYERS) {
+                return Err("Invalid AOV query wave limit".into());
+            }
             use layout::continuation::{GRAPH_MIN_STRIDE, GRAPH_STRIDE};
             if !(1..=layout::continuation::GRAPH_WAVES).contains(&graph_waves) {
                 return Err("Invalid material wave limit".into());
@@ -173,7 +207,7 @@ impl PreparedState {
         } else {
             0
         };
-        if camera != if window.is_some() { 160 } else { 144 }
+        if camera != if windowed { 160 } else { 144 }
             || !valid_trace_size(trace)
             || packet.len() != header + camera + trace + shader + extra
         {
@@ -210,27 +244,54 @@ impl PreparedState {
             return Err("Camera produces non-finite GPU parameters".into());
         }
         let trace_bytes = packet[header + camera..header + camera + trace].to_vec();
-        let word = |at: usize| -> [u8; 4] { trace_bytes[at..at + 4].try_into().unwrap() };
-        let seed = u32::from_le_bytes(word(layout::ray_uniform::SEQUENCE_SEED));
-        let bounces = i32::from_le_bytes(word(layout::ray_uniform::BOUNCES)) as f32;
-        let frame = runtime::FrameTemplate::new(Some(loss), bounces, seed)?;
-        Ok(TargetPacket {
-            scratch: None,
-            volume,
-            graph_stride,
-            graph_waves,
-            caustics,
-            capture_reflections,
-            camera: camera_bytes,
-            trace: trace_bytes,
-            frame,
-            shader: (shader > 0)
-                .then(|| {
-                    String::from_utf8(
-                        packet[header + camera + trace..header + camera + trace + shader].to_vec(),
-                    )
-                })
-                .transpose()?,
+        let shader = (shader > 0)
+            .then(|| {
+                String::from_utf8(
+                    packet[header + camera + trace..header + camera + trace + shader].to_vec(),
+                )
+            })
+            .transpose()?;
+        Ok(move |loss: &crate::device_loss::DeviceLossNotifier| {
+            let word = |at: usize| -> [u8; 4] { trace_bytes[at..at + 4].try_into().unwrap() };
+            let seed = u32::from_le_bytes(word(layout::ray_uniform::SEQUENCE_SEED));
+            let bounces = i32::from_le_bytes(word(layout::ray_uniform::BOUNCES)) as f32;
+            let frame = runtime::FrameTemplate::new(Some(loss), bounces, seed)?;
+            Ok(TargetPacket {
+                scratch: None,
+                volume,
+                graph_stride,
+                graph_waves,
+                query_waves,
+                caustics,
+                capture_reflections,
+                camera: camera_bytes,
+                trace: trace_bytes,
+                frame,
+                shader,
+            })
+        })
+    }
+}
+
+impl PreparedState {
+    pub(crate) fn aov_metadata_for(
+        &self,
+        camera: &[u8],
+        size: [u32; 2],
+        capture_positions: bool,
+        window: Option<crate::api::RenderWindow>,
+        known: crate::aov::metadata::Known,
+    ) -> Result<crate::aov::metadata::Packet> {
+        let input =
+            crate::aov::metadata::build_request(camera, size, capture_positions, window, known);
+        let token = self.token;
+        runtime::call(move || {
+            with_native_step(
+                mt_core_scene_aov,
+                &input,
+                token,
+                crate::aov::metadata::parse_packet,
+            )
         })
     }
 }

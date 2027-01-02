@@ -1,14 +1,14 @@
-import {graphSlot} from '../continuationLayout.js';
-
-export const QUERY_LAYERS = 32;
+import {graphSlot, resumeWidth, QUERY_LAYERS} from '../continuationLayout.js';
 
 // A query traces its own camera ray. Recreate that ray from the original
 // pixel on resume, including the AOV sample's jitter and lens coordinates.
-export function queryCoordinates(width: string, offset = '') {
+export function queryCoordinates(width: string, offset = '', native = false) {
+  // Metal resumes an indirect draw in a fixed-width viewport. Compute
+  // dispatches use the material queue's workgroup lane order.
   return /* wgsl */ `
   var coord = id.xy${offset};
   if (graphQ.resume != 0u) {
-    let ticket = graphQ.first + graphLane(id);
+    let ticket = graphQ.first + ${native ? `select(graphLane(id), id.x + id.y * ${resumeWidth}u, graphQ.resume >= ${resumeWidth}u)` : 'graphLane(id)'};
     if (ticket >= graphQ.attempted) { return; }
     let slot = graphIndex(ticket);
     let linear = ${graphSlot('slot')}.pixel;

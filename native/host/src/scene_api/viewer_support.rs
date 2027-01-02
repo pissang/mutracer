@@ -2,6 +2,7 @@
 pub use super::descriptor::Descriptor;
 pub use super::encoder::{Environment, Material, Mesh, SceneData, Texture, material_values};
 pub use super::gltf::{Animation, Clip, Model};
+pub use crate::profiling::frame::{PendingFrame, profile_frame};
 pub use crate::profiling::viewer::{Capture, Pending, Times};
 
 pub fn scene_from_gltf_model(model: &Model) -> crate::api::Result<super::ImportedScene> {

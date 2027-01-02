@@ -19,7 +19,7 @@ fn guide_module(
         || {
             let internal = device.push_error_scope(wgpu::ErrorFilter::Internal);
             let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-                label: Some("Inline guide queries"),
+                label: Some("Viewport guide queries"),
                 source: wgpu::ShaderSource::Wgsl(shader),
             });
             if let Some(error) = pollster::block_on(internal.pop()) {
@@ -27,7 +27,7 @@ fn guide_module(
             }
             Ok(module)
         },
-        |error| format!("Inline guide module creation failed: {error}").into(),
+        |error| format!("Viewport guide module creation failed: {error}").into(),
     )
 }
 
@@ -37,6 +37,7 @@ pub(crate) fn create_pipelines(
     module: &wgpu::ShaderModule,
     checked: bool,
     fragment: bool,
+    queued: bool,
     constants: &[(&str, f64)],
 ) -> Result<Pipelines> {
     let device = &gpu.device;
@@ -56,6 +57,12 @@ pub(crate) fn create_pipelines(
             count: None,
         })
         .to_vec();
+    if queued {
+        entries.push(crate::storage_layout(
+            crate::layout::continuation::BINDING as u32,
+            false,
+        ));
+    }
     if checked {
         entries.extend(crate::probe::layout_entries());
     }
@@ -108,43 +115,32 @@ pub(crate) fn create_pipelines(
     })
 }
 
-/// A viewport may restart many times on the same scene. Retain only the
-/// last inline query variant and compile outside the cache lock.
+/// The trace module owns its guide entry points. Graph-only edits can
+/// reuse these pipelines and bind the current frame's evaluator at dispatch.
 pub(crate) fn viewport_guides(
     gpu: &GpuDevice,
     trace: &crate::CachedPipeline,
-    inline: Option<String>,
+    queued: bool,
     checked: bool,
 ) -> Result<std::sync::Arc<Pipelines>> {
     let fragment = trace.pipeline.fragment();
     let original = {
         let state = trace.aov_pipelines.lock().unwrap();
-        if let Some((source, pipelines)) = &state.viewport
-            && *source == inline
-        {
+        if let Some(pipelines) = &state.viewport {
             return Ok(pipelines.clone());
         }
         state.source.clone()
     };
     // Checked raster entries reference the beauty canary. The guide pass
     // has its own output layout and uses the unchecked AOV entries.
-    let source = inline
-        .as_deref()
-        .or_else(|| (checked && fragment).then_some(original.as_ref()));
-    let query = source
-        .map(|source| {
-            let shader = if fragment {
-                crate::fragment_hwrt::augment_wgsl(
-                    source,
-                    &["aovTrace", "aovTraceCenter"],
-                    crate::fragment_hwrt::Launch::Raster { checked: false },
-                )
-                .0
-                .into()
-            } else {
-                source.into()
-            };
-            guide_module(&gpu.device, shader)
+    let query = (checked && fragment)
+        .then(|| {
+            let (source, _) = crate::fragment_hwrt::augment_wgsl(
+                &original,
+                &["aovTrace", "aovTraceCenter"],
+                crate::fragment_hwrt::Launch::Raster { checked: false },
+            );
+            guide_module(&gpu.device, source.into())
         })
         .transpose()?;
     let pipelines = std::sync::Arc::new(create_pipelines(
@@ -153,13 +149,14 @@ pub(crate) fn viewport_guides(
         query.as_ref().unwrap_or(&trace._shader),
         false,
         fragment,
+        queued,
         &[
             ("DEPTH_QUERY_MODE", 1.),
             ("AOV_PRIMARY", 1.),
             ("AOV_TILE_OFFSET", 1.),
         ],
     )?);
-    trace.aov_pipelines.lock().unwrap().viewport = Some((inline, pipelines.clone()));
+    trace.aov_pipelines.lock().unwrap().viewport = Some(pipelines.clone());
     Ok(pipelines)
 }
 
@@ -204,17 +201,23 @@ pub(super) fn display_source(source: &str) -> Result<String> {
 }
 
 impl super::Output {
-    pub(super) fn outputs(&self, query: &super::Query, params: &wgpu::Buffer) -> wgpu::BindGroup {
+    pub(super) fn outputs(
+        &self,
+        query: &super::Query,
+        words: [u32; 4],
+        params: &wgpu::Buffer,
+    ) -> super::queue::Groups {
         let buffers = [
             &self.accumulated,
             &self.center,
-            &self.scene,
+            &self.body.buffer,
             params,
             &self.previous_center,
         ];
         let mut entries: Vec<_> = buffers
             .iter()
             .zip(OUTPUT_BINDINGS)
+            .filter(|(_, (binding, _))| *binding != 8)
             .map(|(b, (binding, _))| wgpu::BindGroupEntry {
                 binding,
                 resource: b.as_entire_binding(),
@@ -223,19 +226,20 @@ impl super::Output {
         if let Some(probe) = &query.probe {
             entries.extend(probe.entries());
         }
-        self.gpu
-            .device
-            .create_bind_group(&wgpu::BindGroupDescriptor {
-                label: None,
-                layout: &self.pipelines.layout,
-                entries: &entries,
-            })
+        super::queue::Groups::new(
+            &self.gpu.device,
+            &self.pipelines.layout,
+            query.material.as_ref(),
+            words,
+            params,
+            &entries,
+        )
     }
 }
 
 #[test]
 #[ignore = "requires a GPU"]
-fn invalid_inline_guide_module_returns_a_scoped_error() {
+fn invalid_viewport_guide_module_returns_a_scoped_error() {
     let gpu = GpuDevice::with_fragment_request(1, false).unwrap();
     let outer = gpu.device.push_error_scope(wgpu::ErrorFilter::Validation);
     let result = guide_module(&gpu.device, "fn broken(".into());

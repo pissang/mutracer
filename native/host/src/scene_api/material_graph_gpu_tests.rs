@@ -711,3 +711,138 @@ fn material_graph_gpu_pipeline_failure_keeps_installed_graph_or_first_constants(
 include!("material_graph_surfaces.rs");
 #[path = "material_graph_texture_tests.rs"]
 mod textures;
+
+#[test]
+#[ignore = "requires real GPU, ray queries and OIDN 3"]
+fn queued_aov_graph_hits_resume_through_cutouts_and_fog() {
+    use crate::aov::queue::{QUERY_PASSES, QUERY_SCENE_BINDS};
+    use crate::api::{
+        AovResolution, Backend, Camera, ConvergeOptions, Engine, EngineOptions,
+        Oidn3TemporalOptions, PixelKind, Render, RenderSettings, RenderSize,
+    };
+    use crate::scene_api::{SceneVolume, VolumeBounds};
+    let _lock = crate::abi_test_lock();
+    let binds = || QUERY_SCENE_BINDS.load(std::sync::atomic::Ordering::Relaxed);
+    let count = || QUERY_PASSES.load(std::sync::atomic::Ordering::Relaxed);
+    for backend in [Backend::Software, Backend::Hardware] {
+        let engine = Engine::new(EngineOptions { backend }).unwrap();
+        let mut camera = Camera::default();
+        camera.world_matrix[14] = 3.;
+        engine.set_camera(Some(camera)).unwrap();
+        engine.display().set_size(71, 39).unwrap();
+        let mut scene = Scene::new();
+        let geometry = scene.add_geometry(graph_plane(1, true)).unwrap();
+        for front in [true, false] {
+            let mut material = OpenPbrMaterial::default();
+            let mut graph = large_graph();
+            if front {
+                material.values.alpha_mode = 2;
+                material.values.alpha_cutoff = 0.5;
+            } else {
+                graph.terminals[1].port = terminal::SPECULAR_ROUGHNESS;
+                material.values.emission_strength = 1.;
+                material.values.emission = [0.25; 3];
+            }
+            material.graph = Some(graph);
+            let material = scene.add_material(material).unwrap();
+            let mut mesh = Mesh::new(geometry, material);
+            mesh.transform = glam::Mat4::from_scale_rotation_translation(
+                glam::Vec3::splat(8.),
+                glam::Quat::IDENTITY,
+                glam::Vec3::new(0., 0., if front { 1. } else { 0. }),
+            );
+            scene.add_mesh(mesh).unwrap();
+        }
+        engine.set_scene_object(&scene).unwrap();
+        engine.update().unwrap();
+        // Odd dimensions and a smaller beauty target exercise partial queue tiles.
+        for (resolution, scale, samples) in [
+            (AovResolution::Render, 1., 1),
+            (AovResolution::Display, 0.25, 4),
+        ] {
+            let render = Render::new(
+                &engine,
+                RenderSettings {
+                    max_samples: samples,
+                    batch_samples: true,
+                    size: RenderSize::Scale(scale),
+                    aov_resolution: resolution,
+                    aovs: PixelKind::CenterDepth.aov_mask()
+                        | PixelKind::Depth.aov_mask()
+                        | PixelKind::Roughness.aov_mask(),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+            let before = count();
+            render.converge(ConvergeOptions::new(samples)).unwrap();
+            for (kind, expected) in [
+                (PixelKind::CenterDepth, 3.),
+                (PixelKind::Depth, 3.),
+                (PixelKind::Roughness, 0.37),
+            ] {
+                let image = render.read_pixels(kind).unwrap();
+                assert_eq!([image.width, image.height], [71, 39]);
+                for (i, p) in image.data.chunks_exact(4).enumerate() {
+                    assert!(
+                        (p[0] - expected).abs() < 1e-3,
+                        "{backend:?} {resolution:?} {kind:?} {i} {p:?}"
+                    );
+                }
+            }
+            let waves = count() - before;
+            assert!(
+                waves >= 2 * crate::layout::continuation::QUERY_LAYERS,
+                "{backend:?} {resolution:?} skipped layered graph evaluation"
+            );
+        }
+        scene
+            .set_volumes(&[SceneVolume::new(
+                VolumeBounds {
+                    min: [-1., -1., 0.2],
+                    max: [1., 1., 0.8],
+                },
+                0.12,
+            )])
+            .unwrap();
+        engine.set_scene_object(&scene).unwrap();
+        engine.update().unwrap();
+        let render = Render::new(
+            &engine,
+            RenderSettings {
+                max_samples: 4,
+                ..RenderSettings::fixed(320, 184)
+            },
+        )
+        .unwrap();
+        let mut sequence = Oidn3TemporalOptions::default()
+            .begin_with_warmup(&render, 0)
+            .unwrap();
+        for (index, samples) in [1, 4, 1].into_iter().enumerate() {
+            let before = count();
+            let scene_binds = binds();
+            let mut options = ConvergeOptions::new(samples);
+            camera.world_matrix[12] += 0.01;
+            options.camera = Some(camera);
+            sequence.render_frame(options).unwrap();
+            assert_eq!(render.backend().unwrap().0, backend);
+            assert!(
+                count() >= before + 2,
+                "{backend:?} temporal guides skipped the queue"
+            );
+            let bound = binds() - scene_binds;
+            if backend == Backend::Software && index == 0 {
+                // Two primary sweeps, each with all 32 alpha layers. The cold
+                // 20K guide budget would encode three chains per sweep.
+                assert_eq!(bound, 2);
+                assert_eq!(
+                    count() - before,
+                    2 * crate::layout::continuation::QUERY_LAYERS
+                );
+            }
+            let pixels = render.read_pixels(PixelKind::Denoised).unwrap();
+            assert!(pixels.data.iter().all(|v| v.is_finite()));
+            assert!(pixels.data.chunks_exact(4).any(|p| p[0] > 0.));
+        }
+    }
+}

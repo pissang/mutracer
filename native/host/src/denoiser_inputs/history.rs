@@ -5,7 +5,7 @@ use std::sync::Arc;
 /// Stable IDs refer to scene objects, never to reordered BVH node/leaf indices.
 #[derive(Clone, Default)]
 pub(crate) struct GeometrySnapshot {
-    pub aov_words: Vec<u32>,
+    pub aov: Option<crate::aov::metadata::Frame>,
     pub instances: Vec<InstanceSnapshot>,
     pub deformations: Vec<DeformationSnapshot>,
     /// Retains the exact publication without copying an entire scene every frame.
@@ -63,6 +63,9 @@ pub(crate) struct FrameHistory<R> {
     reset_reasons: Vec<ResetReason>,
     /// The filter accepts valid reprojections across lens and local geometry edits.
     pub reproject_edits: bool,
+    // This cache follows producer submissions, independently of acceptance.
+    // Only previous_snapshot() may supply motion history.
+    pub(crate) correspondence: Option<crate::aov::metadata::Resident>,
     lost: bool,
 }
 impl<R> FrameHistory<R> {
@@ -77,6 +80,7 @@ impl<R> FrameHistory<R> {
             previous: None,
             reset_reasons: vec![ResetReason::FirstFrame],
             reproject_edits: false,
+            correspondence: None,
             lost: false,
         }
     }

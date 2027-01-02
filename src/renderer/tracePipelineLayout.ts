@@ -57,7 +57,19 @@ export function tracePipelineLayout(cache: WGPUShaderCache, continuation: boolea
       }
     )
   };
-  return cache.createPipelineLayout(
-    bindless ? resourceTableLayout(descriptor) : descriptor
-  );
+  const makeLayout = (bindGroupLayouts: GPUBindGroupLayout[]) => {
+    const desc = {...descriptor, bindGroupLayouts};
+    return cache.createPipelineLayout(bindless ? resourceTableLayout(desc) : desc);
+  };
+  const layout = makeLayout(descriptor.bindGroupLayouts);
+  // Preserve the complete scene prefix for queued compute. A control
+  // dispatch temporarily borrows only the trace output slot.
+  const materialControls = () => {
+    const prefix = descriptor.bindGroupLayouts.slice(0, -1);
+    const buffers = cache.createBindGroupLayout({entries: [0, 1].map(binding => ({
+      binding, visibility: GPUShaderStage.COMPUTE, buffer: {type: 'storage' as const}
+    }))});
+    return {index: prefix.length, layout: makeLayout([...prefix, buffers])};
+  };
+  return {layout, materialControls};
 }

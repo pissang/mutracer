@@ -1,8 +1,7 @@
 import type {WGPUShaderCache} from './WGPUShaderCache.js';
-import {CONTINUATION_BINDING, graphBlock, graphSlotsForStride, WORKGROUP_SIZE} from './continuationLayout.js';
+import {queryWaves, CONTINUATION_BINDING, graphBlock, graphSlotsForStride, WORKGROUP_SIZE} from './continuationLayout.js';
 import type {ContinuationResources, MaterialStages} from './volumeContinuation.js';
 import type {WGPUAov} from './WGPUAov.js';
-import {QUERY_LAYERS} from './wgsl/queuedQuery.wgsl.js';
 import {setResourceTable, resourceTableLayout, type ResourceTable} from './wgpuBindless.js';
 
 export async function compileTraceAovs(device: GPUDevice, cache: WGPUShaderCache, trace: GPUComputePipeline,
@@ -43,18 +42,17 @@ export function queryBinding(queued?: QueryQueue): GPUBindGroupEntry[] {
 
 export function dispatchQuery(pass: GPUComputePassEncoder, pipeline: GPUComputePipeline, groups: GPUBindGroup[],
   groupIndex: number, output: GPUBindGroup, x: number, y: number, queued?: QueryQueue) {
+  for (let i = 0; i < groupIndex; i++) pass.setBindGroup(i, groups[i]);
   queued?.queue.reset(pass);
   pass.setPipeline(pipeline);
-  for (let i = 0; i < groupIndex; i++) pass.setBindGroup(i, groups[i]);
   pass.setBindGroup(groupIndex, output);
   pass.dispatchWorkgroups(x, y);
   if (!queued) return;
   const {queue, material, layered} = queued;
   // Beauty and queries run serially. Each uses its own output group but
   // evaluates the same hit records with the installed beauty graph pipelines.
-  for (let wave = 0; wave < (layered ? QUERY_LAYERS : 1); wave++) {
+  for (let wave = 0; wave < queryWaves(layered); wave++) {
     queue.prepare(pass);
-    pass.setBindGroup(0, groups[0]);
     pass.setBindGroup(groupIndex, groups[groupIndex]);
     for (const evaluator of material.stages) {
       pass.setPipeline(evaluator);

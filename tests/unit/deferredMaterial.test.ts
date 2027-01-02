@@ -107,7 +107,7 @@ it('uses the same compact range for each material evaluation and its resume', ()
   const trace = {label: 'trace'} as GPUComputePipeline;
   const material = ['count', 'order', 'evaluate'].map(label => ({label} as GPUComputePipeline));
   const queue = {
-    reset: () => calls.push('reset'), prepare: () => calls.push('prepare'), args: {}
+    controls: {index: 3}, reset: () => calls.push('reset'), prepare: () => calls.push('prepare'), args: {}
   } as unknown as NonNullable<Parameters<typeof dispatchTrace>[6]>;
   const pass = {
     setBindGroup: (slot: number, group: GPUBindGroup) => {
@@ -124,7 +124,7 @@ it('uses the same compact range for each material evaluation and its resume', ()
   const dispatch = (stages: GPUComputePipeline[], bounces: number, volume = false, waveBudget = 0, opaque = false) =>
     dispatchTrace(pass, trace, groups, 16, 16, WORKGROUP_SIZE, queue, undefined, {stages, bounces, volume, waveBudget, opaque});
   dispatch(material, materialWaves);
-  expect(binds).toEqual([0, 1, 2, 3, ...Array(MAX_PATH_EVENTS_WGPU + 1).fill(0)]);
+  expect(binds).toEqual([0, 1, 2, 3, ...Array(MAX_PATH_EVENTS_WGPU + 1).fill(3)]);
   expect(calls).toEqual(['reset', 'trace', 'direct',
     ...Array.from({length: MAX_PATH_EVENTS_WGPU + 1}, () => ['prepare', 'count', 'order', 'evaluate', 'trace']).flat()]);
   calls.length = 0;

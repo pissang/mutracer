@@ -312,7 +312,7 @@ impl RayPipeline {
     }
 }
 
-enum Draw<'a> {
+pub(crate) enum Draw<'a> {
     Rows(std::ops::Range<u32>),
     Resume(&'a wgpu::Buffer),
 }
@@ -456,7 +456,7 @@ impl Fragment {
         }
     }
 
-    fn pass(
+    pub(crate) fn pass(
         &self,
         encoder: &mut wgpu::CommandEncoder,
         groups: [&wgpu::BindGroup; 4],

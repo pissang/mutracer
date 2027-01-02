@@ -840,20 +840,20 @@ pub(super) use target::{TargetInputs, TargetPacket};
 // Buffer records have zero dimensions; texture records carry their exact extent.
 #[derive(Clone)]
 pub(super) struct LightingUpdates {
-    resources: Vec<(usize, u64, u32, u32, Vec<u8>)>,
+    resources: Vec<(usize, u64, u32, u32, Arc<Vec<u8>>)>,
     pub native_layout: Option<hardware::NativeLayout>,
-    pub hardware_writes: Vec<(usize, u64, Vec<u8>)>,
+    pub hardware_writes: Vec<(usize, u64, Arc<Vec<u8>>)>,
     pub changed_blases: Option<Vec<usize>>,
 }
 impl std::ops::Deref for LightingUpdates {
-    type Target = [(usize, u64, u32, u32, Vec<u8>)];
+    type Target = [(usize, u64, u32, u32, Arc<Vec<u8>>)];
     fn deref(&self) -> &Self::Target {
         &self.resources
     }
 }
 impl<'a> IntoIterator for &'a LightingUpdates {
-    type Item = &'a (usize, u64, u32, u32, Vec<u8>);
-    type IntoIter = std::slice::Iter<'a, (usize, u64, u32, u32, Vec<u8>)>;
+    type Item = &'a (usize, u64, u32, u32, Arc<Vec<u8>>);
+    type IntoIter = std::slice::Iter<'a, (usize, u64, u32, u32, Arc<Vec<u8>>)>;
     fn into_iter(self) -> Self::IntoIter {
         self.resources.iter()
     }
@@ -1045,7 +1045,20 @@ impl PreparedState {
             None
         };
         let started = std::time::Instant::now();
-        let mut requests = native_step(begin, bytes, self.token)?;
+        // Consume final writes while the AOT arena is borrowed. Only intermediate
+        // TinyBVH jobs need to survive until the next call into the runtime.
+        enum Response {
+            Writes(LightingUpdates),
+            Jobs(Vec<u8>),
+        }
+        let read = |packet: &[u8]| -> Result<_> {
+            if Words(packet).u(ph::VERSION) == crate::layout::version::RESOURCE_WRITES {
+                lighting_packet(packet, ids).map(Response::Writes)
+            } else {
+                Ok(Response::Jobs(packet.to_vec()))
+            }
+        };
+        let mut response = with_native_step(begin, bytes, self.token, read)?;
         let mut geometry_jobs = !self.indexed && Words(bytes).u(0) == 5;
         if crate::profiling::enabled() {
             native_log!(
@@ -1054,35 +1067,20 @@ impl PreparedState {
             );
         }
         for phase in 0..4 {
-            let version = Words(&requests).u(ph::VERSION);
-            if version == crate::layout::version::RESOURCE_WRITES || version == 2 {
-                return lighting_packet(&requests, ids);
-            }
+            let requests = match response {
+                Response::Writes(writes) => return Ok(writes),
+                Response::Jobs(jobs) => jobs,
+            };
             let started = std::time::Instant::now();
             let instances = !geometry_jobs;
             let tlas = if self.indexed {
-                requests.clone()
+                requests
             } else {
                 geometry_jobs = false;
                 tinybvh::jobs(&requests, instances)?
             };
             let built = started.elapsed();
-            let mut pointer = std::ptr::null();
-            let mut size = 0;
-            unsafe {
-                finish(
-                    tlas.as_ptr(),
-                    tlas.len(),
-                    self.token,
-                    &mut pointer,
-                    &mut size,
-                );
-            }
-            requests = unsafe {
-                let result = copy_core_result(pointer, size, size);
-                mt_core_collect();
-                result?
-            };
+            response = with_native_step(finish, &tlas, self.token, read)?;
             if crate::profiling::enabled() {
                 native_log!(
                     "{}",
@@ -1169,7 +1167,7 @@ impl PreparedState {
     ) -> Result<(hardware::Capture, Assets)> {
         let mut assets: HashMap<_, _> = updates
             .iter()
-            .map(|(id, _, _, _, data)| (AssetId::Packet(*id), data.clone()))
+            .map(|(id, _, _, _, data)| (AssetId::Packet(*id), data.as_ref().clone()))
             .collect();
         assets.insert(AssetId::Packet(33), self.authoritative_shader.clone());
         let layout = updates
@@ -1509,20 +1507,6 @@ impl PreparedState {
             _ => Err("Invalid surface identity result".into()),
         }
     }
-    pub(crate) fn aov_metadata_for(
-        &self,
-        camera: &[u8],
-        size: [u32; 2],
-        capture_positions: bool,
-        window: Option<crate::api::RenderWindow>,
-        known: crate::aov::metadata::Known,
-    ) -> Result<crate::aov::metadata::Packet> {
-        let input =
-            crate::aov::metadata::build_request(camera, size, capture_positions, window, known);
-        let token = self.token;
-        let packet = runtime::call(move || native_step(mt_core_scene_aov, &input, token))?;
-        crate::aov::metadata::parse_packet(&packet)
-    }
     pub(super) fn accept_lighting(&self) -> Result<()> {
         let state = self.clone();
         runtime::call(move || state.accept_lighting_inner())
@@ -1659,15 +1643,13 @@ fn exception_packet(packet: &[u8]) -> Result<()> {
 }
 
 fn lighting_result(pointer: *const u8, size: usize, ids: &[usize]) -> Result<LightingUpdates> {
+    let _output = NativeOutput;
     if pointer.is_null() || size < 16 || size > MAX_PREPARED_BYTES || size % 4 != 0 {
         return Err("Invalid AOT scene write command".into());
     }
-    let packet = unsafe {
-        let result = copy_core_result(pointer, size, size);
-        mt_core_collect();
-        result?
-    };
-    lighting_packet(&packet, ids)
+    // The caller just obtained this output on the runtime thread. Parse
+    // directly into the owned resources before releasing the arena.
+    lighting_packet(unsafe { std::slice::from_raw_parts(pointer, size) }, ids)
 }
 fn lighting_packet(packet: &[u8], ids: &[usize]) -> Result<LightingUpdates> {
     use crate::layout::write_entry as we;
@@ -1741,20 +1723,14 @@ fn lighting_packet(packet: &[u8], ids: &[usize]) -> Result<LightingUpdates> {
             );
             continue;
         }
-        if id == 38 {
-            w.finite(offset / WORD_BYTES, length / WORD_BYTES)?;
+        if id == 38 || id == 35 {
+            if id == 38 {
+                w.finite(offset / WORD_BYTES, length / WORD_BYTES)?;
+            }
             hardware_writes.push((
                 id,
                 destination as u64,
-                packet[offset..offset + length].to_vec(),
-            ));
-            continue;
-        }
-        if id == 35 {
-            hardware_writes.push((
-                id,
-                destination as u64,
-                packet[offset..offset + length].to_vec(),
+                Arc::new(packet[offset..offset + length].to_vec()),
             ));
             continue;
         }
@@ -1778,19 +1754,17 @@ fn lighting_packet(packet: &[u8], ids: &[usize]) -> Result<LightingUpdates> {
                 w.finite(at + 3, 37)?;
             }
         }
+        // The AS build and shading consume the very same compact attributes.
+        let data = Arc::new(packet[offset..offset + length].to_vec());
         if id == 3 {
-            hardware_writes.push((
-                id,
-                destination as u64,
-                packet[offset..offset + length].to_vec(),
-            ));
+            hardware_writes.push((id, destination as u64, data.clone()));
         }
         updates.push((
             id,
             destination as u64,
             w.u(o + we::WIDTH) as u32,
             w.u(o + we::HEIGHT) as u32,
-            packet[offset..offset + length].to_vec(),
+            data,
         ));
     }
     // Full replacements still validate the TLAS graph. Dirty refits preserve its
@@ -2005,6 +1979,15 @@ pub(super) fn prepare_frame_inputs(
     prepare_impl(bytes, 0, false, false, settings, 17)
 }
 type NativeStep = unsafe extern "C" fn(*const u8, usize, u32, *mut *const u8, *mut usize);
+struct NativeOutput;
+impl Drop for NativeOutput {
+    fn drop(&mut self) {
+        unsafe {
+            mt_core_reset();
+            mt_core_collect();
+        }
+    }
+}
 // The callback runs on the sole runtime owner, before any further AOT call.
 // Only Rust-owned results may leave it. Reset/collection also runs on errors.
 fn with_native_step<T>(
@@ -2013,21 +1996,13 @@ fn with_native_step<T>(
     token: u32,
     read: impl FnOnce(&[u8]) -> Result<T>,
 ) -> Result<T> {
-    struct Output;
-    impl Drop for Output {
-        fn drop(&mut self) {
-            unsafe {
-                mt_core_reset();
-                mt_core_collect();
-            }
-        }
-    }
     let mut pointer = std::ptr::null();
     let mut size = 0;
+    let step_started = crate::profiling::enabled().then(Instant::now);
     unsafe {
         step(bytes.as_ptr(), bytes.len(), token, &mut pointer, &mut size);
     }
-    let _output = Output;
+    let _output = NativeOutput;
     if pointer.is_null() || size < 16 || size > MAX_PREPARED_BYTES {
         return Err("Invalid native scene construction result".into());
     }
@@ -2046,13 +2021,15 @@ fn with_native_step<T>(
         }
         .into());
     }
-    let started = crate::profiling::enabled().then(Instant::now);
+    let started = step_started.map(|_| Instant::now());
     let result = read(packet);
-    if let Some(started) = started {
+    if let (Some(step), Some(started)) = (step_started, started) {
+        let done = Instant::now();
+        drop(_output);
         native_log!(
             "{}",
-            json!({"nativeCoreReadProfile":{"bytes":size,
-            "readMs":started.elapsed().as_secs_f64()*1000.,
+            json!({"nativeCoreReadProfile":{"bytes":size,"stepMs":(started-step).as_secs_f64()*1000.,
+            "readMs":(done-started).as_secs_f64()*1000., "releaseMs":done.elapsed().as_secs_f64()*1000.,
             "epochMs":std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs_f64()*1000.}})
         );
     }

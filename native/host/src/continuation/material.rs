@@ -312,24 +312,6 @@ impl Queue {
         })
     }
 
-    // Guide rays have no saved beauty hit. Compile their entry points from
-    // the existing inline retry source, without compiling inline beauty.
-    pub(crate) fn guide_source(&self) -> Result<Option<String>> {
-        let Some(guard) = &self.guard else {
-            return Ok(None);
-        };
-        let packet = guard
-            .retry
-            .lock()
-            .map_err(|_| "Material retry lock failed")?;
-        // An ordinary target may use the scene's default inline shader.
-        Ok(packet
-            .as_ref()
-            .ok_or("Missing material retry")?
-            .shader
-            .clone())
-    }
-
     pub(crate) fn discard_material(&mut self, gpu: &GpuDevice) -> Result<()> {
         if let Some(guard) = &mut self.guard {
             if guard.pending.load(Ordering::Acquire) != 0 {

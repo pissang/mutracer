@@ -4,6 +4,7 @@ use super::*;
 use layout::continuation as wire;
 
 mod adaptive;
+mod controls;
 mod material;
 pub(crate) use material::MaterialReadbacks;
 #[cfg(test)]
@@ -158,13 +159,7 @@ impl Request {
                     }
                     let mut queue = match &plan.reuse {
                         Some(queue) => queue.clone(),
-                        None => Queue::new(
-                            device,
-                            mode,
-                            plan.size,
-                            plan.controls.as_ref(),
-                            plan.fragment,
-                        )?,
+                        None => Queue::new(plan, mode)?,
                     };
                     queue.probe = check.map(|h| Arc::new(h.probe(device)));
                     Ok(queue)
@@ -179,6 +174,7 @@ impl Request {
                 dispatch.slots =
                     material::capacity(queue.paths.size() as usize, packet.graph_stride);
                 dispatch.wave_limit = packet.graph_waves;
+                dispatch.query_waves = packet.query_waves;
             }
             queue.start_material(build(0)?);
         }
@@ -264,6 +260,7 @@ fn plan(
     scene.continuation.reserve(
         config,
         &scene.gpu,
+        &scene.layouts[layout::group::SCENE],
         previous.and_then(|t| t.continuation.as_ref()),
         adaptive::View::new(
             size,
@@ -292,6 +289,7 @@ impl Cache {
         &self,
         config: Config,
         gpu: &GpuDevice,
+        scene_layout: &wgpu::BindGroupLayout,
         previous: Option<&Queue>,
         view: adaptive::View,
         strips: bool,
@@ -312,7 +310,15 @@ impl Cache {
             return Request::default();
         };
         if config.mode == wire::MATERIAL {
-            return Request::material(device, size, fragment, previous, limit, available);
+            return Request::material(
+                device,
+                size,
+                fragment,
+                previous,
+                limit,
+                available,
+                scene_layout,
+            );
         }
         let limits = device.limits();
         let reuse = |mode, bytes: usize| {
@@ -425,6 +431,7 @@ impl Cache {
             pixels: 0,
             reserve: Some(Reservation {
                 controls: self.controls.clone(),
+                scene_layout: None,
                 device: device.clone(),
                 fragment,
                 size: bytes,
@@ -459,8 +466,14 @@ impl Viewport {
             };
         }
         let view = adaptive::View::new(size, camera, gpu.fragment_trace(snapshot.hardware));
-        self.cache
-            .reserve(config, gpu, self.scratch.as_ref(), view, true)
+        self.cache.reserve(
+            config,
+            gpu,
+            &snapshot.scene_layout,
+            self.scratch.as_ref(),
+            view,
+            true,
+        )
     }
 
     pub(crate) fn submitted(&mut self, request: Request, queue: Option<Queue>) {
@@ -538,18 +551,19 @@ pub(super) fn extend(scene: &mut Scene, volume: usize) {
 struct Stage {
     pipeline: wgpu::ComputePipeline,
     group: wgpu::BindGroup,
+    index: u32,
 }
 impl Stage {
     fn run(&self, pass: &mut wgpu::ComputePass<'_>) {
         pass.set_pipeline(&self.pipeline);
-        pass.set_bind_group(0, &self.group, &[]);
+        pass.set_bind_group(self.index, &self.group, &[]);
         pass.dispatch_workgroups(1, 1, 1);
     }
 }
 
 #[derive(Clone)]
 pub(super) struct Queue {
-    paths: wgpu::Buffer,
+    pub(crate) paths: wgpu::Buffer,
     mode: usize,
     dispatch: Option<Dispatch>,
     probe: Option<Arc<adaptive::Probe>>,
@@ -561,6 +575,8 @@ pub(super) struct Dispatch {
     pub(super) args: wgpu::Buffer,
     pub(super) height: u32,
     pub(super) slots: u32,
+    pub(crate) query_waves: usize,
+    scene_layout: Option<wgpu::BindGroupLayout>,
     wave_limit: usize,
     wave_budget: usize,
     sparse_limit: u32,
@@ -604,13 +620,11 @@ impl Queue {
             p.credit();
         }
     }
-    fn new(
-        device: &wgpu::Device,
-        mode: usize,
-        size: usize,
-        controls: Option<&Controls>,
-        fragment: bool,
-    ) -> Result<Self> {
+    fn new(plan: &Reservation, mode: usize) -> Result<Self> {
+        let device = &plan.device;
+        let size = plan.size;
+        let fragment = plan.fragment;
+        let controls = plan.controls.as_ref();
         let buffer = |label, bytes, extra| {
             let mut usage = wgpu::BufferUsages::STORAGE | extra;
             if mode == wire::COUNT
@@ -646,26 +660,9 @@ impl Queue {
         };
         let controls = match controls.filter(|_| !material) {
             Some(cached) => cached.clone(),
-            None => Controls::new(device, fragment, material)?,
+            None => Controls::new(device, fragment, material, plan.scene_layout.as_ref())?,
         };
-        let stage = |pipeline: wgpu::ComputePipeline, buffers: &[&wgpu::Buffer]| {
-            let entries = buffers
-                .iter()
-                .enumerate()
-                .map(|(binding, buffer)| wgpu::BindGroupEntry {
-                    binding: binding as u32,
-                    resource: buffer.as_entire_binding(),
-                })
-                .collect::<Vec<_>>();
-            let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-                label: Some("Continuation dispatch"),
-                layout: &pipeline.get_bind_group_layout(0),
-                entries: &entries,
-            });
-            Stage { pipeline, group }
-        };
-        let reset = stage(controls.reset, &[&paths]);
-        let prepare = stage(controls.prepare, &[&paths, &args]);
+        let (reset, prepare) = controls.bind(device, &paths, &args, plan.scene_layout.is_some());
         Ok(Self {
             guard: None,
             paths,
@@ -675,6 +672,8 @@ impl Queue {
                 args,
                 height: slots.div_ceil(wire::RESUME_WIDTH) as u32,
                 slots: capacity as u32,
+                query_waves: 1,
+                scene_layout: plan.scene_layout.clone(),
                 wave_limit: 1,
                 wave_budget: 0,
                 sparse_limit: 0,
@@ -696,36 +695,10 @@ fn argument_bytes(fragment: bool, mode: usize) -> usize {
 // All argument layouts fit in the slack after the aligned allocation.
 const _: () = assert!(wire::HEADER + wire::DRAW_ARGS + wire::ARGS < wire::STRIDE);
 
-impl Controls {
-    fn new(device: &wgpu::Device, fragment: bool, material: bool) -> Result<Self> {
-        let source = if material {
-            include_str!("material_dispatch.wgsl")
-        } else {
-            include_str!("continuation.wgsl")
-        };
-        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("Volume queue dispatch"),
-            source: wgpu::ShaderSource::Wgsl(source.into()),
-        });
-        let pipeline = |name| {
-            device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
-                label: Some(name),
-                layout: None,
-                module: &module,
-                entry_point: Some(name),
-                compilation_options: Default::default(),
-                cache: None,
-            })
-        };
-        let (reset, prepare) = compilation::pair(
-            device,
-            || Ok(pipeline("reset")),
-            || Ok(pipeline(if fragment { "prepareDraw" } else { "prepare" })),
-        )?;
-        Ok(Self { reset, prepare })
-    }
-}
 impl Dispatch {
+    pub(super) fn keeps_scene(&self) -> bool {
+        self.scene_layout.is_some()
+    }
     pub(super) fn reset(&self, pass: &mut wgpu::ComputePass<'_>) {
         self.reset.run(pass);
     }

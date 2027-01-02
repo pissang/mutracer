@@ -713,11 +713,7 @@ pub fn sequence(args: Sequence, preview: bool, worker: bool) -> Result<()> {
             let job = if settings.format == Format::Png {
                 renderer.render_png_frame(settings, frame, args.png_compression)?
             } else {
-                renderer.converge(settings, frame)?;
-                let image = renderer.encode(settings)?;
-                lifetime::publish(|| encode::atomic_bytes(&exr, |file| file.write_all(&image))
-                    .map_err(|e| encode::failure(e.to_string())))?;
-                renderer.engine.display().encode_png_async(&renderer.render, args.png_compression).map_err(crate::temporal::gpu)?
+                png_frames::with_exr(renderer, settings, frame, &exr, args.png_compression)?
             };
             warnings::emit_file(renderer.graph_warnings(&graph_targets), &mut seen_warnings);
             if settings.aovs {

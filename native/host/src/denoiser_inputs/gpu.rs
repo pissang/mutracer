@@ -260,6 +260,58 @@ fn check_device(gpu: &GpuDevice, frame: &GpuFrame) -> Result<()> {
 }
 
 impl GpuFrameHistory {
+    pub(super) fn correspondence_buffer(
+        &mut self,
+        gpu: &GpuDevice,
+        geometry: &GeometrySnapshot,
+        metadata: &FrameMetadata,
+        previous: Option<&Snapshot<GpuFrameResources>>,
+        viewport: bool,
+    ) -> crate::Result<wgpu::Buffer> {
+        use wgpu::util::DeviceExt;
+        let size = metadata.input_extent;
+        // The independent resolve reads only offsets and instance records.
+        // The viewport additionally reads jittered camera matrices.
+        let correspondence = if let Some(frame) = &geometry.aov {
+            let prior = previous.and_then(|p| p.geometry.aov.as_ref());
+            let next = crate::aov::metadata::Resident::sync(
+                gpu,
+                self.correspondence.as_ref(),
+                frame.clone(),
+                prior,
+                false,
+                |header| {
+                    if viewport {
+                        super::viewport::shift_projection(
+                            &mut header[20..36],
+                            metadata.jitter_pixels,
+                            size,
+                        );
+                        if let Some(old) = previous {
+                            super::viewport::shift_projection(
+                                &mut header[..16],
+                                old.metadata.jitter_pixels,
+                                size,
+                            );
+                        }
+                    }
+                },
+            )?;
+            let buffer = next.buffer.clone();
+            self.correspondence = Some(next);
+            buffer
+        } else {
+            gpu.device
+                .create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                    label: Some("Frame without AOV identities"),
+                    contents: &[0; crate::aov::metadata::HEADER_WORDS * 4],
+                    usage: wgpu::BufferUsages::STORAGE,
+                })
+        };
+
+        Ok(correspondence)
+    }
+
     /// Accept a pending GPU frame while compacting its retained history snapshot
     /// to only the buffers needed for next-frame reprojection.
     pub fn accept_gpu(&mut self, receipt: &FrameSubmission<GpuFrameResources>) -> Result<()> {

@@ -169,13 +169,23 @@ impl Profile {
 
     // Avoid paying for another chain on a mostly empty tail. Leave the
     // normal backoff in control after a slow observation or device hang.
-    fn material_rays(&self, recovering: bool) -> u32 {
+    fn material_rays(&self, kind: WorkloadKind, recovering: bool) -> u32 {
         let base = self.effective_rays(recovering);
-        if recovering || self.hangs != 0 || base < FINE_RAYS {
-            base
-        } else {
-            MATERIAL_RAYS
+        if recovering || self.hangs != 0 {
+            return base;
         }
+        if kind == WorkloadKind::Beauty {
+            return if base < FINE_RAYS {
+                base
+            } else {
+                MATERIAL_RAYS
+            };
+        }
+        // Surface guides start below FINE_RAYS. A cold or fast measurement
+        // must not multiply chains. Limit measured work by the time target.
+        self.ms_per_mray.map_or(MATERIAL_RAYS, |ms| {
+            ((STRIP_GROWTH_MS * 1e6 / ms) as u32).clamp(base, MATERIAL_RAYS)
+        })
     }
 
     fn effective_rays(&self, recovering: bool) -> u32 {
@@ -282,6 +292,7 @@ impl Governor {
 
     pub(crate) fn material_budget(
         &self,
+        kind: WorkloadKind,
         scene_id: u64,
         recovering: bool,
         pressure: Option<&StripPressure>,
@@ -289,8 +300,8 @@ impl Governor {
         if pressure.is_some_and(|p| p.contended) {
             return MIN_RAYS;
         }
-        self.profile_copy(WorkloadKind::Beauty, scene_id)
-            .material_rays(recovering)
+        self.profile_copy(kind, scene_id)
+            .material_rays(kind, recovering)
     }
 
     pub(crate) fn temporal_budget(

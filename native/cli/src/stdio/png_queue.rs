@@ -1,12 +1,12 @@
 use super::*;
-use mutracer_native::api::PngEncoding;
+use crate::frame_timing::TimedPng;
 use std::collections::VecDeque;
 
 use crate::frame_timing::MAX_PENDING_PNG_FRAMES;
 
 #[derive(Default)]
 pub(super) struct PngQueue {
-    frames: VecDeque<(PngEncoding, Value)>,
+    frames: VecDeque<(TimedPng, Value)>,
 }
 
 impl PngQueue {
@@ -14,8 +14,8 @@ impl PngQueue {
         self.frames.is_empty()
     }
 
-    pub fn enqueue(&mut self, job: PngEncoding, frame: Value) {
-        self.frames.push_back((job, frame));
+    pub fn enqueue(&mut self, job: impl Into<TimedPng>, frame: Value) {
+        self.frames.push_back((job.into(), frame));
     }
 
     pub fn respond(
@@ -32,10 +32,7 @@ impl PngQueue {
                 .is_some_and(|(job, _)| job.is_finished());
         if ready {
             if let Some((job, mut frame)) = self.frames.pop_front() {
-                let result = job.wait_with_timing().map_err(crate::temporal::gpu)?;
-                let bytes = result.bytes;
-                frame["timing"]["gpuWaitMs"] = json!(result.gpu_wait_ms);
-                frame["timing"]["encodeMs"] = json!(result.encode_ms);
+                let bytes = job.finish(&mut frame["timing"])?;
                 if bytes.len() > MAX_PAYLOAD {
                     return Err(Error::budget("PNG frame exceeds the stdio payload limit"));
                 }

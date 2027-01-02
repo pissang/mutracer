@@ -3,17 +3,23 @@ use super::*;
 #[test]
 fn measured_material_budget_honors_slow_observations_and_recovery() {
     let mut profile = Profile::cold(WorkloadKind::Beauty);
-    assert_eq!(profile.material_rays(false), MATERIAL_RAYS);
+    assert_eq!(
+        profile.material_rays(WorkloadKind::Beauty, false),
+        MATERIAL_RAYS
+    );
     profile.observe(u64::from(FINE_RAYS), 0.2);
-    assert!(profile.material_rays(false) > BEAUTY_RAYS);
-    assert_eq!(profile.material_rays(true), REPLAY_RAYS);
+    assert!(profile.material_rays(WorkloadKind::Beauty, false) > BEAUTY_RAYS);
+    assert_eq!(
+        profile.material_rays(WorkloadKind::Beauty, true),
+        REPLAY_RAYS
+    );
     profile.observe(u64::from(FINE_RAYS), COMPUTE_TARGET_MS * 2.);
-    assert!(profile.material_rays(false) < FINE_RAYS);
+    assert!(profile.material_rays(WorkloadKind::Beauty, false) < FINE_RAYS);
     profile.record_hang(FINE_RAYS);
     for _ in 0..64 {
         profile.observe(u64::from(FINE_RAYS), 0.2);
     }
-    assert!(profile.material_rays(false) <= REPLAY_RAYS);
+    assert!(profile.material_rays(WorkloadKind::Beauty, false) <= REPLAY_RAYS);
 }
 
 #[test]
@@ -320,4 +326,40 @@ fn cold_start_sample_budget_bounds_total_rays() {
     assert_eq!(Governor::cold_start_samples(256 * 256, 4), 1);
     assert_eq!(Governor::cold_start_samples(640 * 360, 4), 1);
     assert_eq!(Governor::cold_start_samples(1920 * 1080, 4), 1);
+}
+
+#[test]
+fn queued_aovs_pay_for_one_chain_per_capacity_tile_and_keep_recovery() {
+    use sampling_batch::dispatch::{Raster, Sweep};
+    let kind = WorkloadKind::SurfaceAov;
+    let mut profile = Profile::cold(kind);
+    let edge = crate::layout::continuation::EDGE as u32;
+    for [w, h] in [[320u32, 184], [1280, 720], [1920, 1080], [1919, 1079]] {
+        let slots = w.next_multiple_of(edge) * h.next_multiple_of(edge);
+        for capacity in [slots, 64 * w.next_multiple_of(edge)] {
+            let raster = Raster::new([w, h], edge).with_query_slots(Some(capacity));
+            assert!(raster.queued_sweep(kind));
+            let budget = profile.material_rays(kind, false);
+            let mut row = 0;
+            let strips: Vec<_> = raster.strips(Sweep::Rays(budget)).collect();
+            assert_eq!(strips.len(), slots.div_ceil(capacity) as usize);
+            for (start, grid) in strips {
+                let (stream_start, streamed, _) = raster.next_strip(&mut row, budget).unwrap();
+                assert_eq!((start, grid), (stream_start, streamed));
+                assert!(
+                    grid.extent[0].next_multiple_of(edge) * grid.extent[1].next_multiple_of(edge)
+                        <= capacity
+                );
+            }
+            assert_eq!(row, h);
+        }
+        assert!(!Raster::new([w, h], edge).queued_sweep(kind));
+    }
+    profile.observe(1280 * 720, 15.);
+    assert!(profile.material_rays(kind, false) >= 1280 * 720);
+    assert!(profile.material_rays(kind, true) <= REPLAY_RAYS);
+    profile.observe(u64::from(VIEWPORT_RAYS), COMPUTE_TARGET_MS * 2.);
+    assert!(profile.material_rays(kind, false) < VIEWPORT_RAYS);
+    profile.record_hang(VIEWPORT_RAYS);
+    assert!(profile.material_rays(kind, false) <= REPLAY_RAYS);
 }

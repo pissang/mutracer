@@ -72,6 +72,7 @@ pub(super) struct FrameStrips<'a> {
     group: &'a mut dyn FnMut(u32) -> wgpu::BindGroup,
     pressure: StripPressure,
     pub dispatch: Dispatch,
+    pub material_query: Option<crate::aov::queue::MaterialQuery>,
     kind: WorkloadKind,
 }
 
@@ -89,8 +90,17 @@ impl<'a> FrameStrips<'a> {
             group,
             pressure: StripPressure::default(),
             dispatch: Dispatch::default(),
+            material_query: None,
             kind: WorkloadKind::Beauty,
         }
+    }
+
+    pub fn begin_queries(&mut self) -> Option<crate::aov::queue::MaterialQuery> {
+        let query = self.material_query.take();
+        self.raster = self
+            .raster
+            .with_query_slots(query.as_ref().map(|q| q.slots()));
+        query
     }
 
     pub fn streaming(&self) -> bool {
@@ -164,9 +174,13 @@ impl<'a> FrameStrips<'a> {
             {
                 return true;
             }
-            let budget = if self.raster.material_queue() && kind == WorkloadKind::Beauty {
-                gpu.schedule
-                    .material_budget(scene.scene_id, scene.recovering, Some(&self.pressure))
+            let budget = if self.raster.queued_sweep(kind) {
+                gpu.schedule.material_budget(
+                    kind,
+                    scene.scene_id,
+                    scene.recovering,
+                    Some(&self.pressure),
+                )
             } else if self.raster.fragment {
                 gpu.schedule
                     .fragment_budget(kind, scene.scene_id, scene.recovering)
@@ -185,7 +199,10 @@ impl<'a> FrameStrips<'a> {
             if !self.raster.fragment
                 && let Some(interval) = self.pressure.yield_interval()
             {
-                std::thread::sleep(interval);
+                crate::profiling::frame::sleep(
+                    crate::profiling::frame::Reason::Completion,
+                    interval,
+                );
             }
             let Some(command) = encode(&(self.group)(row), grid) else {
                 // This pass was appended to the caller's resolve encoder.
