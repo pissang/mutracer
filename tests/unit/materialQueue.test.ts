@@ -160,7 +160,9 @@ it.each([true, false])('shares a trace across color and roughness edits with vol
   for (const materials of [[color], [color, rough], [rough], [color]]) {
     await compile(materials, {volume, coatFrames: true});
   }
-  expect(created).toEqual(['main', 'graphPass', 'graphPass', 'graphPass']);
+  // `[color]` uses a specialized evaluator; `[color, rough]` and `[rough]` share
+  // one dense interpreter `graphPass` because `color` only adds a folded Store.
+  expect(created).toEqual(['main', 'graphPass', 'graphPass']);
 });
 
 it('reuses main across wide and narrow surface edits with a small compatible neighbour', async () => {

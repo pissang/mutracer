@@ -29,6 +29,12 @@ fn center(render: &crate::api::Render) -> f32 {
 #[test]
 #[ignore = "requires a real GPU; run separately"]
 fn material_graph_queued_edit_reuses_queries() {
+    for graph in [large_graph(), scaled_graph(360)] {
+        check_queued_edit(&graph);
+    }
+}
+
+fn check_queued_edit(source_graph: &MaterialGraph) {
     use crate::api::{
         Backend, Camera, ConvergeOptions, Engine, EngineOptions, PixelKind, Render, RenderSettings,
     };
@@ -38,7 +44,7 @@ fn material_graph_queued_edit_reuses_queries() {
         let geometry = scene.add_geometry(graph_plane(1, true)).unwrap();
         let material = scene.add_material(OpenPbrMaterial::default()).unwrap();
         scene.add_mesh(Mesh::new(geometry, material)).unwrap();
-        let mut graph = large_graph();
+        let mut graph = source_graph.clone();
         graph.terminals[1].port = terminal::SPECULAR_ROUGHNESS;
         let original = graph.clone();
         // A new opcode family must change roughness without invalidating the query pipelines.

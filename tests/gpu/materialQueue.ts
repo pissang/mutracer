@@ -4,9 +4,9 @@ import {materialGraphShader} from '../../src/renderer/materialGraph/shader.js';
 import {MaterialGraphState} from '../../src/renderer/materialGraph/state.js';
 import {universalEditingConstants} from '../../src/renderer/wgpuEditingVariant.js';
 import {materialQueueOptions, wgpuShaderSource} from '../../src/renderer/wgpuShaderSource.js';
+import {checkDenseGraphs} from './denseGraph.js';
 
-// Web cameras normally include a raster window. The queued guide entry
-// also has to compile with the smaller full-frame camera layout.
+// Compile the queued guide entry with the smaller full-frame camera layout.
 async function checkFullFrameGuide(device: GPUDevice, material: OpenPBRMaterial) {
   const state = new MaterialGraphState();
   state.request([material]);
@@ -25,6 +25,7 @@ async function checkFullFrameGuide(device: GPUDevice, material: OpenPBRMaterial)
 }
 
 export async function run() {
+  await checkDenseGraphs();
   const editing = await checkEditingGraphs();
   const inline = await checkPipelines(checkInlineEdits, {mains: 1, graphs: 0, guides: 0, orders: 0});
   const surface = await checkPipelines(() => checkTransmission(false), {mains: 1, graphs: 0, guides: 1, orders: 0});
@@ -47,8 +48,7 @@ export async function run() {
   return {editing, inline, surface, viewport, volume, emission, edits, outputs, region, replay, layers, framedLayers, coincident, tangents, coatNormal, normalEdit, targetSwitch, guides, sortedGuides};
 }
 
-// A second program keeps queue-specific tests on the deferred path without
-// changing the visible material, its graph edits or the expected pipeline counts.
+// A second, offscreen program keeps queue-specific tests on the deferred path.
 function includeSecondGraph(engine: Engine) {
   const graph = new MaterialGraph({
     nodes: [{id: 'color', category: 'constant', type: 'color3', inputs: {value: {value: [.2, .3, .4]}}}],

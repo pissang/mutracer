@@ -17,6 +17,7 @@ export function generateGraphIR(graph: GraphIR, name = 'mx_eval', directional = 
     if(diagnostics.length) throw new Error(diagnostics.map(d=>`${d.code} node=${d.node} port=${d.port}: ${d.message}`).join('\n'));
     const parameters = graph.parameters.slice();
     const vec = (n: number, x: string) => `vec${n}f(${x})`;
+    const splat = (n: number, scalar: string) => n === 1 ? scalar : vec(n, scalar);
     const cast = (x: string, from: Type, to: Type) => width(from) === width(to) ? x : width(from) === 1 ? vec(width(to), x) : width(to) < width(from) ? `(${x}).${'xyzw'.slice(0, width(to))}` : vec(width(to), [x, ...Array.from({ length: width(to) - width(from) }, (_, i) => i + width(from) === 3 ? '1.0' : '0.0')].join(', '));
     const refs: string[] = [], uniform = foldGraphNodes(graph), lines: string[] = [], keys: string[] = [], expressions: string[] = [];
     let foldedNodes = 0, commonExpressions = 0;
@@ -60,7 +61,9 @@ export function generateGraphIR(graph: GraphIR, name = 'mx_eval', directional = 
                 else if(c.startsWith('worley'))expr=`mx_worley(${p},${dim},${n},${a.jitter},i32(${a.style}))${swizzle(3)}`;
                 else {
                     const value=c==='fractal3d'?`mx_fractal(${p},${n},i32(${a.octaves}),${a.lacunarity},${a.diminish})`:`mx_noise(${p},${dim},${n},false)`;
-                    expr=`(${value}${swizzle(4)} * ${fit('amplitude')}${c==='fractal3d'?'':` + ${width(node.type)===1?a.pivot:vec(n,a.pivot)}`})`;
+                    expr = c === 'fractal3d'
+                        ? `fma(${value}${swizzle(4)}, ${fit('amplitude')}, ${splat(n, '0.0')})`
+                        : `(${value}${swizzle(4)} * ${fit('amplitude')} + ${splat(n, a.pivot)})`;
                 }
                 break;
             }
@@ -149,10 +152,16 @@ export function generateGraphIR(graph: GraphIR, name = 'mx_eval', directional = 
                 expr = node.type === 'boolean' ? select(`${a.in} != 0.0`, '1.0', '0.0') : node.type === 'integer' ? `trunc(${a.in})` : cast(a.in, node.inputs.in.type, node.type);
                 break;
             case 'add':
+                expr = `fma(${fit('in1')}, ${splat(width(node.type), '1.0')}, ${fit('in2')})`;
+                break;
             case 'subtract':
+                expr = `fma(${fit('in1')}, ${splat(width(node.type), '1.0')}, -(${fit('in2')}))`;
+                break;
             case 'multiply':
+                expr = `fma(${fit('in1')}, ${fit('in2')}, ${splat(width(node.type), '0.0')})`;
+                break;
             case 'divide':
-                expr = `(${fit('in1')} ${{ add: '+', subtract: '-', multiply: '*', divide: '/' }[c]} ${fit('in2')})`;
+                expr = `(${fit('in1')} / ${fit('in2')})`;
                 break;
             case 'modulo':
                 expr = `(${fit('in1')} - ${fit('in2')} * floor(${fit('in1')} / ${fit('in2')}))`;

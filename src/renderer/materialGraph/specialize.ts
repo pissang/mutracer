@@ -1,12 +1,14 @@
 import {graphRecordBytes, graphSlot} from '../continuationLayout.js';
 import {mapBindings, mapSampling} from '../wgsl/chunks/mapSampling.wgsl.js';
-import {extendedProgram} from './fixed.js';
+import {fixedGraphLayout} from './fixed.js';
 import {graphId, deferredModule, deferredTrace, graphOrdering} from './deferred.js';
-import {LANES} from './bytecode.js';
+import {denseGraphInterpreterModule} from './denseGraph.js';
+import {LANES, registerCapacity} from './bytecode.js';
 import type {MaterialQueueOptions, MaterialShaderHooks} from '../wgsl/materialShaderHooks.js';
 // MaterialX 1.39.4 operator semantics: https://github.com/AcademySoftwareFoundation/MaterialX/tree/v1.39.4/libraries/stdlib
 // See THIRD_PARTY_NOTICES.md and LICENSES/MaterialX-*.txt.
-import {noiseShader, type PerlinMode} from './noiseShader.js';
+import {graphMathHelpers} from './mathShader.js';
+import type {PerlinMode} from './noiseShader.js';
 import { INSTANCE_VEC4_STRIDE } from '../bvhAccel.js';
 import { terminalTypes, width } from './nodes.js';
 import {surfaceScalarShader} from './surfaceParameters.js';
@@ -37,7 +39,8 @@ export interface GraphInterpreterOptions { terminals: readonly string[]; /** Ine
     /** Universal browser result slots. Default false retains named fields. */ indexedResults?: boolean;
     /** Seed browser-only geometry registers before interpreting. Default false. */ geometryRegisters?: boolean;
     /** Share cellular hash channels in D3D12 universal kernels. Default false. */ vectorCells?: boolean;
-    /** Flatten Perlin corners. Defaults to false except in fixed deferred tracing kernels. */ flatPerlin?: boolean }
+    /** Flatten Perlin corners. Defaults to false except in fixed deferred tracing kernels. */ flatPerlin?: boolean;
+}
 /** Pure shared graph fragments; templates own signatures, call sites and layout.
  * Specialized structures get IDs 1..N; with `interpreter`, negative IDs address a
  * program header record in `materialsBuffer` (see `graphInterpreterShader`).
@@ -50,7 +53,7 @@ export function materialGraphShaderIR(structures: GraphIR[], frames = true, inte
     // shadow queries. Only a closed set can be dispatched by program ID.
     const programs = interpreter?.fixedPrograms;
     const open = !!interpreter?.openQueue;
-    const closed = !!programs?.length && programs.every(p => !!p?.queuedSurface);
+    const {closed, dense, maxRegisters, registerBudget} = fixedGraphLayout(programs);
     const useQueue = !!queue && (!interpreter || closed || open);
     const inlineFixed = !queue && closed && !!interpreter?.inlineFixed;
     const programOffset = structures.length;
@@ -91,7 +94,7 @@ export function materialGraphShaderIR(structures: GraphIR[], frames = true, inte
 }
 `;
     declarations += image;
-    const extended = !!interpreter?.extendedRegisters || !!programs?.some(extendedProgram);
+    const registers = registerCapacity(maxRegisters, interpreter?.extendedRegisters);
     const sharedSite = shareInterpreter && !useQueue;
     const layout = useQueue && queue ? {
         ...queue, frames,
@@ -110,9 +113,11 @@ export function materialGraphShaderIR(structures: GraphIR[], frames = true, inte
     const queryGraph = (g: GraphIR) => ['opacity','shadowOpacity', ...emission].some(field => hasTerminal(g,field));
     const inline = useQueue ? structures.slice(0, programOffset).filter(queryGraph) : structures;
     declarations += graphMath(perlin, inline, useQueue ? queries : inlineFixed ? undefined : interpreter?.families);
+    const useDenseInterpreter = useQueue && !open && dense;
     let functions = '';
     const evaluator = (i: number) => `mx_eval_${i+1}`;
     structures.forEach((g, index) => {
+        if (useDenseInterpreter && index >= programOffset) return;
         const source = generateGraphIR(g, evaluator(index), false, index >= programOffset).source + '\n';
         if (useQueue) functions += source;
         if (!useQueue || index < programOffset && queryGraph(g)) declarations += source;
@@ -135,7 +140,7 @@ export function materialGraphShaderIR(structures: GraphIR[], frames = true, inte
         if (interpreter.emission && !shareInterpreter && !useQueue) runners.emission = {fields: emission.filter(field => used.includes(field)), families: interpreter.emission};
         if (interpreter.opacity && used.includes('opacity')) runners.opacity = {fields: used.filter(t => t === 'opacity' || t === 'shadowOpacity'), families: interpreter.opacity};
         const options = {
-            extended, operandLoop: interpreter.operandLoop, sharedOpacity, indexedResults,
+            registers, operandLoop: interpreter.operandLoop, sharedOpacity, indexedResults,
             geometryRegisters: interpreter.geometryRegisters, directOperands: interpreter.directOperands
         };
         if (useQueue) {
@@ -421,14 +426,30 @@ fn mx_nee_random(candidate:u32) -> vec3f {
             : `const NUM_MAPS = ${maps.count}; const USE_UDIM_MAPS = ${maps.udim};\n` +
               mapBindings(maps.independent) + mapSampling(maps.independent) + image;
         const enable = sample && maps?.independent ? 'enable wgpu_binding_array;\n' : '';
-        const math = open ? graphMath(perlin, [], interpreter?.families) : graphMathShaderIR(structures, false, undefined, false, perlin);
-        if (open && interpreter) {
-            functions = graphInterpreterShader(used, interpreter.salt, interpreter.families, {}, {
-                extended, sharedOpacity: true, operandLoop: interpreter.operandLoop, geometryRegisters: interpreter.geometryRegisters
+        if (useDenseInterpreter && programs) {
+            hooks.deferred = enable + denseGraphInterpreterModule({
+                programs, registerBudget, structures, programOffset,
+                specializedFunctions: functions,
+                recordDecl: record,
+                sampleCode: sample,
+                matrices,
+                layout,
+                direct: directGraph,
+                directOperands: !!interpreter?.directOperands,
+                salt: interpreter?.salt ?? 0,
+                vectorCells: !!interpreter?.vectorCells,
+                perlin,
             });
+        } else {
+            const math = open ? graphMath(perlin, [], interpreter?.families) : graphMathShaderIR(structures, false, undefined, false, perlin);
+            if (open && interpreter) {
+                functions = graphInterpreterShader(used, interpreter.salt, interpreter.families, {}, {
+                    registers, sharedOpacity: true, operandLoop: interpreter.operandLoop, geometryRegisters: interpreter.geometryRegisters
+                });
+            }
+            hooks.deferred = enable + deferredModule(sample + graphId(programOffset) + parameter + (programs ? surfaceScalarShader : '') +
+                matrices + record + math, functions, structures, layout, directGraph, open);
         }
-        hooks.deferred = enable + deferredModule(sample + graphId(programOffset) + parameter + (programs ? surfaceScalarShader : '') +
-            matrices + record + math, functions, structures, layout, directGraph, open);
     }
     return hooks;
 }
@@ -449,41 +470,10 @@ function worldShader(world: GraphIR[]) {
     return source;
 }
 export function graphMathShaderIR(structures:readonly GraphIR[], all = false, extra?: {noise: boolean; hsv: boolean; rotate3d: boolean}, vectorCells = false, perlin: PerlinMode = 'nested') {
-    let declarations=`fn mx_rotate(p: vec2f, degrees: f32) -> vec2f { let a=degrees*0.017453292519943295; return vec2f(cos(a)*p.x-sin(a)*p.y,sin(a)*p.x+cos(a)*p.y); }
-fn mx_place2d(uv:vec2f,pivot:vec2f,scale:vec2f,angle:f32,offset:vec2f,order:f32) -> vec2f {
-  if(order<0.5) { return mx_rotate((uv-pivot)/scale,angle)-offset+pivot; }
-  return mx_rotate(uv-pivot-offset,angle)/scale+pivot;
-}
-fn mx_normalmap(value:vec3f,scale:vec2f,n:vec3f,t:vec3f,b:vec3f) -> vec3f {
-  var d=value*2.0-1.0; if(dot(value,value)==0.0){d=vec3f(0.0,0.0,1.0);}
-  return normalize(t*d.x*scale.x+b*d.y*scale.y+n*d.z);
-}
-`;
-    // HSV thresholds follow MaterialX 1.39.4's OSL-derived operators. See
-    // LICENSES/MaterialX-OSL-BSD-3-Clause.txt and THIRD_PARTY_NOTICES.md.
-    if (all || extra?.hsv || structures.some(g => hasCategory(g, ['rgbtohsv','hsvtorgb','hsvadjust']))) {
-        declarations += `fn mx_hsvtorgb(value:vec3f) -> vec3f {
-  if(value.y<0.0001){return vec3f(value.z);}
-  let h=fract(value.x)*6.0;
-  let wave=abs((vec3f(h)+vec3f(0.0,4.0,2.0))-6.0*floor((vec3f(h)+vec3f(0.0,4.0,2.0))/6.0)-3.0)-1.0;
-  return value.z*mix(vec3f(1.0),clamp(wave,vec3f(0.0),vec3f(1.0)),vec3f(value.y));
-}
-fn mx_rgbtohsv(value:vec3f) -> vec3f {
-  let high=max(value.x,max(value.y,value.z));let low=min(value.x,min(value.y,value.z));let delta=high-low;
-  var saturation=0.0;if(high>0.0){saturation=delta/high;}if(saturation<=0.0){return vec3f(0.0,saturation,high);}
-  var hue=(value.y-value.z)/delta;
-  if(value.x<high){if(value.y>=high){hue=2.0+(value.z-value.x)/delta;}else{hue=4.0+(value.x-value.y)/delta;}}
-  hue/=6.0;if(hue<0.0){hue+=1.0;}return vec3f(hue,saturation,high);
-}
-`;
-    }
-    if(all || extra?.noise || structures.some(g=>hasCategory(g, ['noise2d','noise3d','fractal3d','cellnoise2d','cellnoise3d','worleynoise2d','worleynoise3d']))) declarations += noiseShader(vectorCells, perlin);
-    if(all || extra?.rotate3d || structures.some(g => hasCategory(g, ['rotate3d']))) {
-        declarations += `fn mx_rotate3d(p:vec3f,degrees:f32,axis:vec3f) -> vec3f {
-  let n=normalize(axis);let a=degrees*0.017453292519943295;let c=cos(a);let s=sin(a);
-  return p*c-cross(n,p)*s+n*dot(n,p)*(1.0-c);
-}
-`;
-    }
-    return declarations;
+    return graphMathHelpers({
+        rotate2d: true, place2d: true, normalmap: true,
+        hsv: all || !!extra?.hsv || structures.some(g => hasCategory(g, ['rgbtohsv','hsvtorgb','hsvadjust'])),
+        noise: all || !!extra?.noise || structures.some(g => hasCategory(g, ['noise2d','noise3d','fractal3d','cellnoise2d','cellnoise3d','worleynoise2d','worleynoise3d'])),
+        rotate3d: all || !!extra?.rotate3d || structures.some(g => hasCategory(g, ['rotate3d']))
+    }, vectorCells, perlin);
 }

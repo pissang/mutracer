@@ -1,4 +1,4 @@
-import {LANES, PREFIX, OP_BITS, SUB_BITS, DEST_SHIFT, DEFAULT_REGISTERS, EXTENDED_REGISTERS, typeShift, RAMP_SHARED, SWIZZLE, RAMP_LINEAR, RAMP_EASE, SCALE_CHAIN, SLOPE} from './bytecode.js';
+import {LANES, PREFIX, OP_BITS, SUB_BITS, DEST_SHIFT, DEFAULT_REGISTERS, typeShift, RAMP_SHARED, SWIZZLE, RAMP_LINEAR, RAMP_EASE, SCALE_CHAIN, SLOPE, MUL_ADD} from './bytecode.js';
 // MaterialX 1.39.4 stdlib semantics; see THIRD_PARTY_NOTICES.md and LICENSES/MaterialX-*.txt.
 import {varyingCategory} from './fold.js';
 import {width} from './types.js';
@@ -108,6 +108,9 @@ export interface GraphProgram {
     parameterWidths: number[];
     /** Highest register count over the three entries. */
     registers: number;
+    /** Counts for estimating specialized code size, before splitting entry points. */
+    dynamicNodes: number;
+    noiseNodes: number;
 }
 const emissionTerminals = ['emissionColor', 'emissionLuminance', 'coatWeight', 'coatColor'];
 /** Why a structure cannot use the interpreter, or undefined when it can. */
@@ -119,7 +122,7 @@ export type GraphProgramResult = {program: GraphProgram; reason?: undefined} | {
 export function buildGraphProgram(graph: GraphIR, maxRegisters = GRAPH_INTERPRETER_REGISTERS): GraphProgramResult {
     const count = graph.nodes.length / 5, base = graph.parameters.length / 4;
     const folded: number[] = [];
-    let foldedCount = 0;
+    let foldedCount = 0, noiseNodes = 0;
     for (let i = 0; i < count; i++) {
         const category = graphCategories[graph.nodes[i * 5]];
         if (!graphInstructions[category]) return {reason: `unsupported category ${category}`};
@@ -128,6 +131,7 @@ export function buildGraphProgram(graph: GraphIR, maxRegisters = GRAPH_INTERPRET
             const kind = graph.inputs[j * 5 + 2];
             if (kind === GraphSource.Geometry || kind === GraphSource.Node && folded[graph.inputs[j * 5 + 3]] < 0) uniform = false;
         }
+        if (!uniform && graphInstructions[category].op === GraphOp.Noise) noiseNodes++;
         folded.push(uniform ? base + foldedCount++ : -1);
     }
     const terminals: {name: string; node: number; output: string}[] = [];
@@ -142,6 +146,7 @@ export function buildGraphProgram(graph: GraphIR, maxRegisters = GRAPH_INTERPRET
         parameterWidths[slot] = w;
         return operandCode(OperandKind.Parameter, slot, component, w);
     };
+    let registers = 0;
     const entry = (names: (name: string) => boolean): GraphProgramEntry | string => {
         const roots = terminals.filter(t => names(t.name));
         const reachable = new Array<boolean>(count).fill(false);
@@ -210,18 +215,14 @@ export function buildGraphProgram(graph: GraphIR, maxRegisters = GRAPH_INTERPRET
             // A value nobody reads (terminal only) frees its register immediately.
             if (lastUse[n] < 0) free.push(dest);
         }
+        registers = Math.max(registers, used);
         return {instructions, terminals: roots.map(t => t.name)};
     };
     const coverage = (name: string) => name === 'opacity' || name === 'shadowOpacity';
     const surface = entry(name => !coverage(name)), opacity = entry(coverage), emission = entry(name => emissionTerminals.includes(name));
     for (const e of [surface, opacity, emission]) if (typeof e === 'string') return {reason: e};
     const programs = [surface, opacity, emission] as GraphProgramEntry[];
-    const registers = Math.max(0, ...programs.flatMap(p => {
-        const r: number[] = [];
-        for (let i = 0; i < p.instructions.length; i += GRAPH_INSTRUCTION_FLOATS) if (p.instructions[i] !== GraphOp.Store) r.push(p.instructions[i + 2] + 1);
-        return r;
-    }));
-    return {program: {surface: programs[0], opacity: programs[1], emission: programs[2], directOperands, parameterWidths, registers}};
+    return {program: {surface: programs[0], opacity: programs[1], emission: programs[2], directOperands, parameterWidths, registers, dynamicNodes: count - foldedCount, noiseNodes}};
 }
 
 /** Terminal presence mask, split into two exactly representable floats. */
@@ -264,15 +265,13 @@ export function runGraphProgram(entry: GraphProgramEntry, parameter: (slot: numb
     return result;
 }
 
-type Operations = ReadonlyMap<GraphOp, ReadonlySet<number>>;
+export type Operations = ReadonlyMap<GraphOp, ReadonlySet<number>>;
 
 /** Exact operations for a closed entry. Fused instructions added during
  * packing must stay unconditional within their original opcode families. */
-export function graphEntryOperations(programs: readonly (GraphProgram | undefined)[], entry: 'emission' | 'opacity'): Operations {
+export function graphEntryOperations(programs: readonly (GraphProgram | undefined)[], entry: 'emission' | 'opacity' | 'queued'): Operations {
     const ops = new Map<GraphOp, Set<number>>();
-    for (const program of programs) {
-        if (!program) continue;
-        const code = (entry === 'emission' ? program.emission : program.opacity).instructions;
+    const collect = (code: number[]) => {
         for (let i = 0; i < code.length; i += GRAPH_INSTRUCTION_FLOATS) {
             const op = code[i];
             if (op === GraphOp.Store) continue;
@@ -283,8 +282,216 @@ export function graphEntryOperations(programs: readonly (GraphProgram | undefine
             }
             subs.add(code[i + 1]);
         }
+    };
+    for (const program of programs) {
+        if (!program) continue;
+        if (entry === 'queued') collect(program.surface.instructions);
+        collect((entry === 'emission' ? program.emission : program.opacity).instructions);
     }
     return ops;
+}
+
+export type OperationFilter = (op: GraphOp, ...subs: number[]) => boolean;
+
+export function operationFilter(ops?: Operations, families?: ReadonlySet<GraphOp>): OperationFilter {
+    return (op: GraphOp, ...subs: number[]) => {
+        if (families && !families.has(op)) return false;
+        if (!ops) return true;
+        const set = ops.get(op);
+        if (!set) return false;
+        // Keep the basic arithmetic family stable across shadow/light query edits.
+        return !subs.length || subs.some(s => (families && op === GraphOp.Binary && s < 4) || set.has(s));
+    };
+}
+
+interface OperationInputs {
+    uses: OperationFilter;
+    operand: (k: number) => string;
+    ctx: string;
+    code0: string;
+    hasFactor: string;
+    inlineHotAlu?: boolean;
+    salt: number;
+}
+
+// Packed rewrites are selected by the original operation families. Only read
+// operands present in the current variant: dense instructions have no padding.
+export function graphOperationSwitch(inputs: OperationInputs) {
+    const {uses, operand: a, ctx, code0, hasFactor, inlineHotAlu, salt} = inputs;
+    const hasCopy = uses(GraphOp.Copy);
+    const hasGltfImage = uses(GraphOp.Image, 2, 3, 4);
+    const only3dNoise = !uses(GraphOp.Noise, 0, 3, 5);
+    const cases = (op: GraphOp, values: readonly string[]) => values
+        .map((v, i) => uses(op, i) ? `        case ${i}: { return ${v}; }` : '')
+        .filter(Boolean).join('\n');
+    // The dense hot path handles MUL_ADD directly. Legacy and query
+    // decoders dispatch it here, alongside the other packed binary ops.
+    const binaryCases = [
+        !inlineHotAlu && uses(GraphOp.Binary, 0) ? '        case 0: { return fma(x, vec4f(1.0), y); }' : '',
+        !inlineHotAlu && uses(GraphOp.Binary, 1) ? '        case 1: { return fma(x, vec4f(1.0), -y); }' : '',
+        !inlineHotAlu && uses(GraphOp.Binary, 2) ? '        case 2: { return fma(x, y, vec4f(0.0)); }' : '',
+        ...['x / y', 'x - y * floor(x / y)', 'pow(x, y)', 'min(x, y)', 'max(x, y)', 'vec4f(dot(x, y))', 'vec4f(cross(x.xyz, y.xyz), 0.0)', 'atan2(x, y)']
+            .map((expr, idx) => uses(GraphOp.Binary, idx + 3) ? `        case ${idx + 3}: { return ${expr}; }` : ''),
+        uses(GraphOp.Binary, 2) ? `        case ${SCALE_CHAIN}: { return fma(fma(x, y, vec4f(0.0)), ${a(2)}, vec4f(0.0)); }` : '',
+        uses(GraphOp.Binary, 2) && uses(GraphOp.Binary, 1) ? `        case ${SLOPE}: { return fma(x, vec4f(fma(y.x, 1.0, -${a(2)}.x)), vec4f(0.0)); }` : '',
+        !inlineHotAlu && uses(GraphOp.Binary, 2) && uses(GraphOp.Binary, 0) ? `        case ${MUL_ADD}: { return fma(fma(x, y, vec4f(0.0)), vec4f(1.0), ${a(2)}); }` : '',
+    ].filter(Boolean).join('\n');
+    const unaryCases = cases(GraphOp.Unary, graphUnary.map(name =>
+        name === 'normalize' ? 'select(normalize(x),sign(x),w==1)' : `${name === 'ln' ? 'log' : name}(x)`));
+    return /* wgsl */ `  switch op {
+${uses(GraphOp.Unary) ? `    case ${GraphOp.Unary}: {
+      let x = ${a(0)};
+      switch sub {
+${unaryCases}
+        default: { return x; }
+      }
+    }` : ''}
+${uses(GraphOp.Binary) ? `    case ${GraphOp.Binary}: {
+      let x = ${a(0)}; let y = ${a(1)};
+      switch sub {
+${binaryCases}
+        default: { return x; }
+      }
+    }` : ''}
+${!inlineHotAlu && uses(GraphOp.Mix) ? `    case ${GraphOp.Mix}: { return mix(${a(0)}, ${a(1)}, ${a(2)}); }` : ''}
+${!inlineHotAlu && uses(GraphOp.Clamp) ? `    case ${GraphOp.Clamp}: { return clamp(${a(0)}, ${a(1)}, ${a(2)}); }` : ''}
+${hasCopy ? `    case ${GraphOp.Copy}: {
+      var x = ${a(0)};
+      let fw = ${code0} & 7;
+      if (sub == 0 && fw > 1 && fw < 4 && w == 4) { x.w = 1.0; }
+      return x;
+    }` : ''}
+${uses(GraphOp.Combine) ? `    case ${GraphOp.Combine}: {
+      if (sub >= ${SWIZZLE}) {
+        let k = sub - ${SWIZZLE}; let src = ${a(0)};
+        var mid = src[(k / 3) % 3];
+        if (k >= 27) { mid *= ${a(1)}.x; }
+        return vec4f(src[k % 3], mid, src[(k / 9) % 3], 0.0);
+      }
+${uses(GraphOp.Combine, 2) ? `      if (sub == 2) { return vec4f(${a(0)}.x, ${a(1)}.x, ${a(2)}.x, ${a(3)}.x); }
+` : ''}      return vec4f(${a(0)}.x, ${a(1)}.x, ${a(2)}.x, 0.0);
+    }` : ''}
+${uses(GraphOp.Extract) ? `    case ${GraphOp.Extract}: { return vec4f(${a(0)}[clamp(i32(${a(1)}.x), 0, 3)]); }` : ''}
+${uses(GraphOp.If) ? `    case ${GraphOp.If}: { return select(${a(3)}, ${a(2)}, select(${a(0)}.x == ${a(1)}.x, ${a(0)}.x > ${a(1)}.x, sub == 0)); }` : ''}
+${uses(GraphOp.Remap) ? `    case ${GraphOp.Remap}: {
+      let lo = ${a(3)}; let hi = ${a(4)};
+      var v = (${a(0)} - ${a(1)}) / (${a(2)} - ${a(1)});
+${uses(GraphOp.Remap, 1) ? `      if (sub == 1) { v = sign(v) * pow(abs(v), vec4f(1.0) / ${a(5)}); }` : ''}
+      v = lo + v * (hi - lo);
+      if (sub >= ${RAMP_LINEAR}) {
+        if (sub == ${RAMP_SHARED}) { return mix(${a(5)}, ${a(6)}, vec4f(clamp(v.x, lo.x, hi.x))); }
+        let l = ${a(5)}; let h = ${a(6)};
+        if (sub == ${RAMP_EASE}) { v = select(select(smoothstep(l, h, v), vec4f(0.0), v <= l), vec4f(1.0), v >= h); }
+        else { v = clamp(v, l, h); }
+        return mix(${a(7)}, ${a(8)}, vec4f(v.x));
+      }
+${uses(GraphOp.Remap, 1) ? `      if (sub == 1 && ${a(6)}.x > 0.5) { v = clamp(v, lo, hi); }` : ''}
+      return v;
+    }` : ''}
+${uses(GraphOp.Smoothstep) ? `    case ${GraphOp.Smoothstep}: { return select(select(smoothstep(${a(1)}, ${a(2)}, ${a(0)}), vec4f(0.0), ${a(0)} <= ${a(1)}), vec4f(1.0), ${a(0)} >= ${a(2)}); }` : ''}
+${uses(GraphOp.Affine) ? `    case ${GraphOp.Affine}: {
+      if (sub == 1) { return ${a(1)} - ${a(0)}; }
+      return (${a(0)} - ${a(2)}) * ${a(1)} + ${a(2)};
+    }` : ''}
+${uses(GraphOp.Luminance) ? `    case ${GraphOp.Luminance}: {
+      let l = dot(${a(0)}.xyz, ${a(1)}.xyz);
+      return select(vec4f(vec3f(l), 0.0), vec4f(vec3f(l), ${a(0)}.w), w == 4);
+    }` : ''}
+${uses(GraphOp.Blend) ? `    case ${GraphOp.Blend}: {
+      let f = ${a(0)}; let b = ${a(1)}; let m = ${a(2)}.x;
+      var blended: vec4f;
+      switch sub {
+        case 0: { blended = 1.0 - (1.0 - b) / f; } case 1: { blended = b / (1.0 - f); }
+        case 2: { blended = 1.0 - (1.0 - f) * (1.0 - b); }
+        case 3: { blended = select(2.0 * f * b, 1.0 - 2.0 * (1.0 - f) * (1.0 - b), b >= vec4f(0.5)); }
+        case 4: { blended = abs(b - f); } case 5: { blended = b + f; } default: { blended = b - f; }
+      }
+      let value = m * blended + (1.0 - m) * b;
+      if (sub == 0) { return select(value, vec4f(0.0), abs(f) < vec4f(1e-8)); }
+      if (sub == 1) { return select(value, vec4f(0.0), abs(1.0 - f) < vec4f(1e-8)); }
+      return value;
+    }` : ''}
+${uses(GraphOp.Ramp) ? `    case ${GraphOp.Ramp}: {
+      let t = ${a(0)}; let x = clamp(t.x, 0.0, 1.0); let y = clamp(t.y, 0.0, 1.0);
+      switch sub {
+        case 0: { return select(${a(2)}, ${a(3)}, t.x >= ${a(1)}.x); }
+        case 1: { return select(${a(2)}, ${a(3)}, t.y >= ${a(1)}.x); }
+        case 2: { return mix(${a(2)}, ${a(3)}, x); }
+        case 3: { return mix(${a(2)}, ${a(3)}, y); }
+        default: { return mix(mix(${a(2)}, ${a(3)}, x), mix(${a(4)}, ${a(5)}, x), y); }
+      }
+    }` : ''}
+${uses(GraphOp.Place2d) ? `    case ${GraphOp.Place2d}: { return vec4f(mx_place2d(${a(0)}.xy, ${a(1)}.xy, ${a(2)}.xy, ${a(3)}.x, ${a(4)}.xy, ${a(5)}.x), 0.0, 0.0); }` : ''}
+${uses(GraphOp.Rotate) ? `    case ${GraphOp.Rotate}: {
+${uses(GraphOp.Rotate, 0) ? `      if (sub == 0) { return vec4f(mx_rotate(${a(0)}.xy, -${a(1)}.x), 0.0, 0.0); }\n` : ''}${uses(GraphOp.Rotate, 1) ? `      return vec4f(mx_rotate3d(${a(0)}.xyz, ${a(1)}.x, ${a(2)}.xyz), 0.0);` : '      return vec4f(0.0);'}
+    }` : ''}
+${uses(GraphOp.Hsv) ? `    case ${GraphOp.Hsv}: {
+      var h: vec3f;
+      if (sub == 0) { h = mx_rgbtohsv(${a(0)}.xyz); }
+      else if (sub == 1) { h = mx_hsvtorgb(${a(0)}.xyz); }
+      else { h = mx_hsvtorgb((mx_rgbtohsv(${a(0)}.xyz) + vec3f(${a(1)}.x, 0.0, 0.0)) * vec3f(1.0, ${a(1)}.y, ${a(1)}.z)); }
+      return vec4f(h, ${a(0)}.w);
+    }` : ''}
+${uses(GraphOp.Noise) ? `    case ${GraphOp.Noise}: {
+      let planar = ${only3dNoise ? 'false' : 'sub == 0 || sub == 3 || sub == 5'};
+      let dim = ${only3dNoise ? '3' : 'select(3, 2, planar)'};
+      let p = ${only3dNoise ? `${a(0)}.xyz` : `select(${a(0)}.xyz, vec3f(${a(0)}.xy, 0.0), planar)`};
+      switch sub {
+${uses(GraphOp.Noise, 0, 1, 2) ? `        case 0, 1, 2: {
+          let fractal = sub == 2;
+          var oct = 1; var lac = 1.0; var dimi = 1.0;
+${uses(GraphOp.Noise, 2) ? `          if (fractal) {
+            oct = i32(${a(3)}.x); lac = ${a(4)}.x; dimi = ${a(5)}.x;
+          }` : ''}
+          let raw = mx_noise_octaves(p, dim, w, fractal, oct, lac, dimi);
+          if (fractal) { return fma(fma(raw, ${a(1)}, vec4f(0.0)), vec4f(1.0), vec4f(${a(2)}.x)); }
+          return raw * ${a(1)} + vec4f(${a(2)}.x);
+        }` : ''}
+${uses(GraphOp.Noise, 3, 4) ? `        case 3, 4: { return vec4f(mx_cell(p, dim, -1)); }` : ''}
+${uses(GraphOp.Noise, 5, 6) ? `        case 5, 6: { return vec4f(mx_worley(p, dim, w, ${a(6)}.x, i32(${a(7)}.x)), 0.0); }` : ''}
+        default: { return vec4f(0.0); }
+      }
+    }` : ''}
+${uses(GraphOp.Image) ? `    case ${GraphOp.Image}: {
+      var uv = ${a(2)}.xy;
+${uses(GraphOp.Image, 1) ? `      if (sub == 1) { uv = (uv * ${a(3)}.xy - ${a(4)}.xy) / ${a(5)}.xy * ${a(6)}.xy; }` : ''}
+${hasGltfImage ? `      if (sub >= 2) { uv = mx_place2d(uv, ${a(3)}.xy, vec2f(1.0) / ${a(4)}.xy, -${a(5)}.x, ${a(6)}.xy * vec2f(-1.0, 1.0), select(${a(7)}.x, 0.0, sub == 3)); }` : ''}
+      var v = mx_image(i32(${a(0)}.x), uv, ${a(1)}, color);
+${uses(GraphOp.Image, 3) ? `      if (sub == 3) { v = v * ${a(8)} * ${a(9)}; }` : ''}
+${hasGltfImage ? `      if (sub >= 2 && ${hasFactor}) { v = v * ${a(10)}; }` : ''}
+${uses(GraphOp.Image, 4) ? `      if (sub == 4) { v = vec4f(mx_normalmap(v.xyz, vec2f(1.0), ${ctx}.normal, ${ctx}.tangent, ${ctx}.bitangent), 0.0); }` : ''}
+      return v;
+    }` : ''}
+${uses(GraphOp.Geometry) ? `    case ${GraphOp.Geometry}: {
+      let s = ${a(0)}.x;
+${uses(GraphOp.Geometry, 0) ? `      if (sub == 0) { return vec4f(select(${ctx}.uv, ${ctx}.uv1, s > 0.5), 0.0, 0.0); }` : ''}
+${uses(GraphOp.Geometry, 1, 2, 3, 4) ? `      var v = vec4f(${ctx}.position, 1.0);
+      if (sub == 2) { v = vec4f(${ctx}.normal, 0.0); }
+      else if (sub == 3) { v = vec4f(${ctx}.tangent, 0.0); }
+      else if (sub == 4) { v = vec4f(${ctx}.bitangent, 0.0); }
+      if (s > 0.5) { return vec4f(v.xyz, 0.0); }
+      var m = mx_w2l(${ctx}.instance);
+      if (sub == 2) { m = transpose(mx_l2w(${ctx}.instance)); }
+      var r = (m * v).xyz;
+      if (sub != 1) { r = normalize(r); }
+      return vec4f(r, 0.0);` : '      return vec4f(0.0);'}
+    }` : ''}
+${uses(GraphOp.Transform) ? `    case ${GraphOp.Transform}: {
+      let x = ${a(0)}.xyz; let src = ${a(1)}.x; let dst = ${a(2)}.x;
+      let h = select(0.0, 1.0, sub == 0);
+      var r = x;
+      if (src != dst && (src == 0.0 || src == 1.0) && (dst == 0.0 || dst == 1.0)) {
+        var m = mx_w2l(${ctx}.instance);
+        if (src == 0.0) { m = mx_l2w(${ctx}.instance); if (sub == 2) { m = transpose(mx_w2l(${ctx}.instance)); } }
+        else if (sub == 2) { m = transpose(mx_l2w(${ctx}.instance)); }
+        r = (m * vec4f(x, h)).xyz;
+      }
+      if (sub == 2) { r = normalize(r); }
+      return vec4f(r, 0.0);
+    }` : ''}
+${uses(GraphOp.Normalmap) ? `    case ${GraphOp.Normalmap}: { return vec4f(mx_normalmap(${a(0)}.xyz, ${a(1)}.xy, ${a(2)}.xyz, ${a(3)}.xyz, ${a(4)}.xyz), 0.0); }` : ''}
+    default: { return vec4f(${salt}.0); }
+  }`;
 }
 
 export interface GraphInterpreterRunner {
@@ -294,7 +501,7 @@ export interface GraphInterpreterRunner {
     operandLoop?: boolean;
 }
 interface DecoderOptions {
-    extended?: boolean;
+    registers?: number;
     operations?: Operations;
     operandLoop?: boolean;
     sharedOpacity?: boolean;
@@ -317,7 +524,7 @@ export function graphInterpreterShader(fields: readonly string[], salt = 0, fami
     runners: Readonly<Record<string, GraphInterpreterRunner>> = {}, options: DecoderOptions = {}) {
     const {operandLoop, sharedOpacity, indexedResults, directOperands} = options;
     const geometryRegisters = options.geometryRegisters && operandLoop;
-    const registers = options.extended ? EXTENDED_REGISTERS : DEFAULT_REGISTERS;
+    const registers = options.registers ?? DEFAULT_REGISTERS;
     const R = registers + (geometryRegisters ? graphGeometry.length : 0);
     const operandCounts = Array<number>(GraphOp.Normalmap + 1).fill(1);
     for (const instruction of Object.values(graphInstructions))
@@ -333,15 +540,11 @@ export function graphInterpreterShader(fields: readonly string[], salt = 0, fami
         // Decode the operand prefix once per instruction when repeated inlining
         // dominates. Otherwise share four loads and read later operands on demand.
         const a = (k: number) => decodePrefix ? `(*args)[${k}]` : k < 4 ? `x${k}` : `mx_arg(rec,${k},base,ctx,regs)`;
-        const kase = (family: GraphOp, code: string) => !families || families.has(family) ? code : '';
-        // Keep the common arithmetic cases together. Changing an operator
-        // in a shadow or light query should not evict the tracing pipeline.
         const scalar = ['x + y', 'x - y', 'x * y', 'x / y'];
-        const uses = (op: GraphOp, ...subs: number[]) => !ops ||
-            subs.some(sub => op === GraphOp.Binary && sub < scalar.length || ops.get(op)?.has(sub));
-        const cases = (op: GraphOp, values: string[]) => values.map((value, i) =>
-            uses(op, i) ? `        case ${i}: { return ${value}; }` : '').join('\n');
-        const unary = cases(GraphOp.Unary, graphUnary.map(name => name === 'normalize' ? 'select(normalize(x),sign(x),w==1)' : `${name === 'ln' ? 'log' : name}(x)`));
+        const operations = graphOperationSwitch({
+            uses: operationFilter(ops, families), operand: a, ctx: 'ctx',
+            code0: 'mx_code(rec, 0)', hasFactor: 'mx_code(rec, 10) >= 0', salt,
+        });
         const store = storeFor(fields);
         // The editable decoder accepts arbitrary selectors and geometry. Folded
         // stores and scalar arithmetic need neither the general operand decoder
@@ -349,161 +552,7 @@ export function graphInterpreterShader(fields: readonly string[], salt = 0, fami
         const editable = !s && !directOperands && !sharedOpacity && !ops && !!families?.has(GraphOp.Binary);
         const operandMask = operandCode(OperandKind.Parameter, 1, 0, 0) - 1;
         return /* wgsl */`fn mx_exec${s}(rec: i32, op: i32, sub: i32, w: i32, color: bool, ${decodePrefix ? `args: ptr<function, array<vec4f, ${GRAPH_INTERPRETER_OPERANDS}>>, ctx: MXContext` : `x0: vec4f, x1: vec4f, x2: vec4f, x3: vec4f, base: i32, ctx: MXContext, regs: ptr<function, array<vec4f, ${R}>>`}) -> vec4f {
-  switch op {
-${kase(GraphOp.Unary, `    case ${GraphOp.Unary}: {
-      let x = ${a(0)};
-      switch sub {
-${unary}
-        default: { return x; }
-      }
-    }`)}
-${kase(GraphOp.Binary, `    case ${GraphOp.Binary}: {
-      let x = ${a(0)}; let y = ${a(1)};
-      switch sub {
-${cases(GraphOp.Binary, [...scalar, 'x - y * floor(x / y)', 'pow(x, y)', 'min(x, y)', 'max(x, y)', 'vec4f(dot(x, y))', 'vec4f(cross(x.xyz, y.xyz), 0.0)', 'atan2(x, y)'])}
-        case ${SCALE_CHAIN}: { let scaled = x * y; return scaled * ${a(2)}; }
-        case ${SLOPE}: { let delta = y.x - ${a(2)}.x; return x * delta; }
-        default: { return x; }
-      }
-    }`)}
-${kase(GraphOp.Mix, `    case ${GraphOp.Mix}: { return mix(${a(0)}, ${a(1)}, ${a(2)}); }`)}
-${kase(GraphOp.Clamp, `    case ${GraphOp.Clamp}: { return clamp(${a(0)}, ${a(1)}, ${a(2)}); }`)}
-${kase(GraphOp.Copy, `    case ${GraphOp.Copy}: {
-      var x = ${a(0)};
-      // Widening a vector pads MaterialX-style (w = 1); scalars splat, narrowing truncates.
-      let fw = mx_code(rec, 0) & 7;
-      if(sub == 0 && fw > 1 && fw < 4 && w == 4) { x.w = 1.0; }
-      return x;
-    }`)}
-${kase(GraphOp.Combine, `    case ${GraphOp.Combine}: {
-      if(sub >= ${SWIZZLE}) {
-        let k = sub - ${SWIZZLE}; let src = ${a(0)};
-        var mid = src[(k / 3) % 3];
-        if(k >= 27) { mid *= ${a(1)}.x; }
-        return vec4f(src[k % 3], mid, src[(k / 9) % 3], 0.0);
-      }
-      return vec4f(${a(0)}.x, ${a(1)}.x, ${a(2)}.x, ${a(3)}.x); }`)}
-${kase(GraphOp.Extract, `    case ${GraphOp.Extract}: { let x = ${a(0)}; return vec4f(x[clamp(i32(${a(1)}.x), 0, 3)]); }`)}
-${kase(GraphOp.If, `    case ${GraphOp.If}: {
-      let c = ${a(0)}.x; let d = ${a(1)}.x;
-      return select(${a(3)}, ${a(2)}, select(c == d, c > d, sub == 0));
-    }`)}
-${kase(GraphOp.Remap, `    case ${GraphOp.Remap}: {
-      let lo = ${a(3)}; let hi = ${a(4)};
-      var v = (${a(0)} - ${a(1)}) / (${a(2)} - ${a(1)});
-${uses(GraphOp.Remap, 1) ? `      if(sub == 1) { v = sign(v) * pow(abs(v), vec4f(1.0) / ${a(5)}); }` : ''}
-      v = lo + v * (hi - lo);
-      if(sub >= ${RAMP_LINEAR}) {
-        if(sub == ${RAMP_SHARED}) { return mix(${a(5)}, ${a(6)}, vec4f(clamp(v.x, lo.x, hi.x))); }
-        let l = ${a(5)}; let h = ${a(6)};
-        if(sub == ${RAMP_EASE}) { v = select(select(smoothstep(l, h, v), vec4f(0.0), v <= l), vec4f(1.0), v >= h); }
-        else { v = clamp(v, l, h); }
-        return mix(${a(7)}, ${a(8)}, vec4f(v.x));
-      }
-${uses(GraphOp.Remap, 1) ? `      if(sub == 1 && ${a(6)}.x > 0.5) { v = clamp(v, lo, hi); }` : ''}
-      return v;
-    }`)}
-${kase(GraphOp.Smoothstep, `    case ${GraphOp.Smoothstep}: {
-      let x = ${a(0)}; let lo = ${a(1)}; let hi = ${a(2)};
-      return select(select(smoothstep(lo, hi, x), vec4f(0.0), x <= lo), vec4f(1.0), x >= hi);
-    }`)}
-${kase(GraphOp.Affine, `    case ${GraphOp.Affine}: {
-      let x = ${a(0)}; let amount = ${a(1)};
-      if(sub == 1) { return amount - x; }
-      let pivot = ${a(2)}; return (x - pivot) * amount + pivot;
-    }`)}
-${kase(GraphOp.Luminance, `    case ${GraphOp.Luminance}: {
-      let x = ${a(0)}; let l = dot(x.xyz, ${a(1)}.xyz);
-      return select(vec4f(vec3f(l), 0.0), vec4f(vec3f(l), x.w), w == 4);
-    }`)}
-${kase(GraphOp.Blend, `    case ${GraphOp.Blend}: {
-      let f = ${a(0)}; let b = ${a(1)}; let m = ${a(2)}.x;
-      var blended: vec4f;
-      switch sub {
-        case 0: { blended = 1.0 - (1.0 - b) / f; } case 1: { blended = b / (1.0 - f); }
-        case 2: { blended = 1.0 - (1.0 - f) * (1.0 - b); }
-        case 3: { blended = select(2.0 * f * b, 1.0 - 2.0 * (1.0 - f) * (1.0 - b), b >= vec4f(0.5)); }
-        case 4: { blended = abs(b - f); } case 5: { blended = b + f; } default: { blended = b - f; }
-      }
-      let value = m * blended + (1.0 - m) * b;
-      if(sub == 0) { return select(value, vec4f(0.0), abs(f) < vec4f(1e-8)); }
-      if(sub == 1) { return select(value, vec4f(0.0), abs(1.0 - f) < vec4f(1e-8)); }
-      return value;
-    }`)}
-${kase(GraphOp.Ramp, `    case ${GraphOp.Ramp}: {
-      let t = ${a(0)};
-      let x = clamp(t.x, 0.0, 1.0); let y = clamp(t.y, 0.0, 1.0);
-      switch sub {
-        case 0: { return select(${a(2)}, ${a(3)}, t.x >= ${a(1)}.x); }
-        case 1: { return select(${a(2)}, ${a(3)}, t.y >= ${a(1)}.x); }
-        case 2: { return mix(${a(2)}, ${a(3)}, x); }
-        case 3: { return mix(${a(2)}, ${a(3)}, y); }
-        default: { return mix(mix(${a(2)}, ${a(3)}, x), mix(${a(4)}, ${a(5)}, x), y); }
-      }
-    }`)}
-${kase(GraphOp.Place2d, `    case ${GraphOp.Place2d}: { return vec4f(mx_place2d(${a(0)}.xy, ${a(1)}.xy, ${a(2)}.xy, ${a(3)}.x, ${a(4)}.xy, ${a(5)}.x), 0.0, 0.0); }`)}
-${kase(GraphOp.Rotate, `    case ${GraphOp.Rotate}: {
-      if(sub == 0) { return vec4f(mx_rotate(${a(0)}.xy, -${a(1)}.x), 0.0, 0.0); }
-      return vec4f(mx_rotate3d(${a(0)}.xyz, ${a(1)}.x, ${a(2)}.xyz), 0.0);
-    }`)}
-${kase(GraphOp.Hsv, `    case ${GraphOp.Hsv}: {
-      let x = ${a(0)}; var h: vec3f;
-      if(sub == 0) { h = mx_rgbtohsv(x.xyz); }
-      else if(sub == 1) { h = mx_hsvtorgb(x.xyz); }
-      else { let amount = ${a(1)}; h = mx_hsvtorgb((mx_rgbtohsv(x.xyz) + vec3f(amount.x, 0.0, 0.0)) * vec3f(1.0, amount.y, amount.z)); }
-      return vec4f(h, x.w);
-    }`)}
-${kase(GraphOp.Noise, `    case ${GraphOp.Noise}: {
-      let planar = ${uses(GraphOp.Noise, 0, 3, 5) ? 'sub == 0 || sub == 3 || sub == 5' : 'false'};
-      let dim = select(3, 2, planar);
-      let q = ${a(0)}; let p = select(q.xyz, vec3f(q.xy, 0.0), planar);
-      switch sub {
-        // Noise and fractal share one mx_noise_octaves call (one inlined lattice loop).
-${uses(GraphOp.Noise, 0, 1, 2) ? `        case 0, 1, 2: {
-          let fractal = sub == 2;
-          return mx_noise_octaves(p, dim, w, fractal, select(1, i32(${a(3)}.x), fractal), select(1.0, ${a(4)}.x, fractal), select(1.0, ${a(5)}.x, fractal)) * ${a(1)} + select(vec4f(${a(2)}.x), vec4f(0.0), fractal);
-        }
-` : ''}${uses(GraphOp.Noise, 3, 4) ? `        case 3, 4: { return vec4f(mx_cell(p, dim, -1)); }
-` : ''}${uses(GraphOp.Noise, 5, 6) ? `        case 5, 6: { return vec4f(mx_worley(p, dim, w, ${a(6)}.x, i32(${a(7)}.x)), 0.0); }
-` : ''}        default: { return vec4f(0.0); }
-      }
-    }`)}
-${kase(GraphOp.Image, `    case ${GraphOp.Image}: {
-      var uv = ${a(2)}.xy;
-      if(sub == 1) { uv = (uv * ${a(3)}.xy - ${a(4)}.xy) / ${a(5)}.xy * ${a(6)}.xy; }
-      if(sub >= 2) { uv = mx_place2d(uv, ${a(3)}.xy, vec2f(1.0) / ${a(4)}.xy, -${a(5)}.x, ${a(6)}.xy * vec2f(-1.0, 1.0), select(${a(7)}.x, 0.0, sub == 3)); }
-      var v = mx_image(i32(${a(0)}.x), uv, ${a(1)}, color);
-      if(sub == 3) { v = v * ${a(8)} * ${a(9)}; }
-      if(sub >= 2 && mx_code(rec, 10) >= 0) { v = v * ${a(10)}; }
-      if(sub == 4) { v = vec4f(mx_normalmap(v.xyz, vec2f(1.0), ctx.normal, ctx.tangent, ctx.bitangent), 0.0); }
-      return v;
-    }`)}
-${kase(GraphOp.Geometry, `    case ${GraphOp.Geometry}: {
-      let s = ${a(0)}.x;
-      switch sub {
-${cases(GraphOp.Geometry, [
-            'vec4f(select(ctx.uv, ctx.uv1, s > 0.5), 0.0, 0.0)',
-            'vec4f(select((mx_w2l(ctx.instance) * vec4f(ctx.position, 1.0)).xyz, ctx.position, s > 0.5), 0.0)',
-            'vec4f(select(normalize((transpose(mx_l2w(ctx.instance)) * vec4f(ctx.normal, 0.0)).xyz), ctx.normal, s > 0.5), 0.0)',
-            'vec4f(select(normalize((mx_w2l(ctx.instance) * vec4f(ctx.tangent, 0.0)).xyz), ctx.tangent, s > 0.5), 0.0)',
-            'vec4f(select(normalize((mx_w2l(ctx.instance) * vec4f(ctx.bitangent, 0.0)).xyz), ctx.bitangent, s > 0.5), 0.0)'
-        ])}
-        default: { return vec4f(0.0); }
-      }
-    }`)}
-${kase(GraphOp.Transform, `    case ${GraphOp.Transform}: {
-      let x = ${a(0)}.xyz; let src = ${a(1)}.x; let dst = ${a(2)}.x;
-      let l2w = mx_l2w(ctx.instance); let w2l = mx_w2l(ctx.instance);
-      let h = select(0.0, 1.0, sub == 0);
-      var r = x;
-      if(src == 0.0 && dst == 1.0) { r = select((l2w * vec4f(x, h)).xyz, (transpose(w2l) * vec4f(x, h)).xyz, sub == 2); }
-      else if(src == 1.0 && dst == 0.0) { r = select((w2l * vec4f(x, h)).xyz, (transpose(l2w) * vec4f(x, h)).xyz, sub == 2); }
-      if(sub == 2) { r = normalize(r); }
-      return vec4f(r, 0.0);
-    }`)}
-${kase(GraphOp.Normalmap, `    case ${GraphOp.Normalmap}: { return vec4f(mx_normalmap(${a(0)}.xyz, ${a(1)}.xy, ${a(2)}.xyz, ${a(3)}.xyz, ${a(4)}.xyz), 0.0); }`)}
-    default: { return vec4f(${salt}.0); }
-  }
+${operations}
 }
 fn mx_store${s}(terminal: i32, v: vec4f, result: ptr<function, MXResult>) {
 ${indexedResults ? `  if(${fields.length === graphTerminals.length ? `(terminal>=0)&(terminal<${graphTerminals.length})` : fields.map(field => `terminal==${graphTerminals.indexOf(field)}`).join('|') || 'false'}) { (*result).values[terminal]=v; }` : `  switch terminal {
@@ -532,7 +581,7 @@ ${sharedOpacity && !s ? `    if(pc == opacityStart) { ctx.normal = vec3f(0.0,0.0
     let rec = program + pc;
     let row = vec4i(mx_codes(rec));
     let bits = row.x;
-    let header = vec4i(bits & ${(1<<OP_BITS)-1}, (bits >> ${OP_BITS}u) & ${(1<<SUB_BITS)-1}, (bits >> ${DEST_SHIFT}u) & ${registers-1}, bits >> ${typeShift(!!options.extended)}u);
+    let header = vec4i(bits & ${(1<<OP_BITS)-1}, (bits >> ${OP_BITS}u) & ${(1<<SUB_BITS)-1}, (bits >> ${DEST_SHIFT}u) & ${registers-1}, bits >> ${typeShift(registers)}u);
 ${editable ? `    if (header.x == ${GraphOp.Binary} && header.y < ${scalar.length} && (header.w & 15) == 1 &&
         (row.y & ${operandMask}) == ${operandCode(OperandKind.Register,0,0,1)} && (row.z & ${operandMask}) == ${operandCode(OperandKind.Parameter,0,0,1)}) {
       let x = regs[row.y >> 8u].x;

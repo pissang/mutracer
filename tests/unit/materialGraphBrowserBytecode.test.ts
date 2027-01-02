@@ -5,7 +5,7 @@ import {afterEach, describe, expect, it, vi} from 'vitest';
 import MaterialGraph from '../../src/scene/MaterialGraph.js';
 import OpenPBRMaterial from '../../src/scene/OpenPBRMaterial.js';
 import {graphShaderKey} from '../../src/renderer/materialGraph/plan.js';
-import {EXTENDED_REGISTERS} from '../../src/renderer/materialGraph/bytecode.js';
+import {EXTENDED_REGISTERS, MAX_REGISTERS, DENSE_WIDTH_SHIFT, DEST_SHIFT} from '../../src/renderer/materialGraph/bytecode.js';
 import {decodeOperand, GRAPH_INSTRUCTION_FLOATS, GRAPH_INTERPRETER_REGISTERS, OperandKind} from '../../src/renderer/materialGraph/interpreter.js';
 import {MATERIAL_FLOAT_COUNT, materialLayoutFields} from '../../src/renderer/materialLayoutSchema.js';
 
@@ -64,7 +64,7 @@ describe('browser interpreter bytecode installation', () => {
 });
 
 describe('large surface graphs', () => {
-    const chain = (count: number, scale = 1) => new OpenPBRMaterial({graph: largeSurfaceGraph(count, scale)});
+    const chain = (count: number, scale = 1, length?: number) => new OpenPBRMaterial({graph: largeSurfaceGraph(count, scale, length)});
 
     it('reuses a warmed empty-scene shader for extended programs and rejects overflow', () => {
         const state = graphState('metal');
@@ -76,14 +76,37 @@ describe('large surface graphs', () => {
         expect(state.installShader(graphShaderKey(state.requested))).toBe(true);
         const reference = state.pack(base, []);
         expect(state.installShader(key)).toBe(true);
+        const editing = state.pack(base, []);
+        const header = -editing[materialLayoutFields().find(f => f.name === '_padding1')!.offset / 4];
+        expect(editing.length).toBeLessThan(reference.length);
+        expect(editing.slice(header * MATERIAL_FLOAT_COUNT, header * MATERIAL_FLOAT_COUNT + 8))
+            .toEqual(reference.slice(header * MATERIAL_FLOAT_COUNT, header * MATERIAL_FLOAT_COUNT + 8));
+        expect(editing.slice((header + 1) * MATERIAL_FLOAT_COUNT))
+            .toEqual(reference.slice((header + 1) * MATERIAL_FLOAT_COUNT, editing.length));
+        expect(state.installShader(graphShaderKey(state.requested))).toBe(true);
         expect(state.pack(base, [])).toEqual(reference);
         state.request([chain(34)]);
         expect(state.editingPlan(() => true)).toBeUndefined();
     });
 
-    it('retains high register bits, reuses parameter edits and falls back on overflow', () => {
+    it('keeps a wide ALU chain specialized until the scene justifies the wider interpreter', () => {
         const state = graphState();
-        state.request([chain(19)]);
+        const graph = chain(33);
+        const denseStart = (materials: OpenPBRMaterial[], changesShader: boolean) => {
+            state.request(materials);
+            expect(state.installShader(graphShaderKey(state.requested))).toBe(changesShader);
+            const buffer = state.pack(new Float32Array(materials.length * MATERIAL_FLOAT_COUNT), []);
+            const header = -buffer[materialLayoutFields().find(f => f.name === '_padding1')!.offset / 4];
+            return buffer[header * MATERIAL_FLOAT_COUNT + 8];
+        };
+        expect(denseStart([graph], true)).toBe(0);
+        expect(denseStart([graph, chain(33, 2)], false)).toBe(0);
+        expect(denseStart([graph, chain(3)], true)).toBeGreaterThan(0);
+    });
+
+    it.each([19, 33, MAX_REGISTERS - 1])('retains high register bits and parameter edits at width %i', width => {
+        const state = graphState();
+        state.request([chain(width, 1, 720)]);
         const key = graphShaderKey(state.requested);
         const [program] = state.requested.programs!.values();
         expect(program.registers).toBeGreaterThan(GRAPH_INTERPRETER_REGISTERS);
@@ -93,15 +116,24 @@ describe('large surface graphs', () => {
         const header = -buffer[materialLayoutFields().find(f => f.name === '_padding1')!.offset / 4];
         const code = program.surface.instructions;
         expect(buffer[header * MATERIAL_FLOAT_COUNT]).toBe(code.length / GRAPH_INSTRUCTION_FLOATS);
+        const capacity = width < EXTENDED_REGISTERS ? EXTENDED_REGISTERS : MAX_REGISTERS;
+        const dense = buffer[header * MATERIAL_FLOAT_COUNT + 8];
+        expect(dense).toBeGreaterThan(0);
         for (let pc = 0; pc < code.length / GRAPH_INSTRUCTION_FLOATS; pc++) {
             const offset = (header + 1 + Math.floor(pc / 2)) * MATERIAL_FLOAT_COUNT + (pc % 2) * 4;
             const bits = buffer[offset];
-            expect([bits >> 11 & 31, bits >> 16]).toEqual(code.slice(pc * GRAPH_INSTRUCTION_FLOATS + 2, pc * GRAPH_INSTRUCTION_FLOATS + 4));
+            const [, , dst, type] = code.slice(pc * GRAPH_INSTRUCTION_FLOATS, pc * GRAPH_INSTRUCTION_FLOATS + 4);
+            expect(bits >> DEST_SHIFT & (capacity - 1)).toBe(dst);
+            expect(bits >> (DEST_SHIFT + Math.log2(capacity))).toBe(type);
+            // This fixture only emits single-row instructions.
+            const packed = buffer[(dense + pc) * 4];
+            expect(packed >> DEST_SHIFT & (MAX_REGISTERS - 1)).toBe(dst);
+            expect(packed >> DENSE_WIDTH_SHIFT & 7).toBe(type & 15);
         }
-        state.request([chain(19, 2)]);
+        state.request([chain(width, 2, 720)]);
         expect(graphShaderKey(state.requested)).toBe(key);
         expect(state.pack(base, [])).not.toEqual(buffer);
-        state.request([chain(34)]);
+        state.request([chain(MAX_REGISTERS)]);
         expect(graphShaderKey(state.requested)).not.toBe(key);
         expect(state.requested.shape?.specialized).toHaveLength(1);
     });

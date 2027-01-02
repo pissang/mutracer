@@ -8,7 +8,7 @@ import {LANES} from './bytecode.js';
 import {type GraphIR} from './ir.js';
 
 // Both shaders address the same storage, including optional tangent frames.
-interface QueueLayout extends GraphStateLayout {
+export interface QueueLayout extends GraphStateLayout {
     splitPair?: boolean;
     compactVertex?: CompactVertexConfig;
     frames: boolean;
@@ -16,7 +16,7 @@ interface QueueLayout extends GraphStateLayout {
     fields: string[];
 }
 
-function queue(layout: QueueLayout) {
+export function queue(layout: QueueLayout) {
     const {frames, fields} = layout;
     const state = stateMembers(layout);
     return /* wgsl */ `
@@ -254,7 +254,14 @@ fn graphRequest(material: i32) -> u32 {
 `;
 }
 
-function storeResults(g: GraphIR) {
+export function queueGeometry(structures: readonly GraphIR[], layout: QueueLayout) {
+    const needs = layout.compactHit ? structures.map(g => graphGeometryNeeds(g, layout.frames)) : [];
+    const union = {uv: needs.some(n => n.uv), normal: needs.some(n => n.normal), frame: needs.some(n => n.frame)};
+    const compactDecls = compactGraphPassDecls(union, layout.compactVertex ?? {compactVertices: true}, layout.frames);
+    return {needs, union, compactDecls};
+}
+
+export function storeResults(g: GraphIR) {
     const output = graphSlot('index', 'outputs');
     return terminalNames(g).map(field => `${resultSlot(field, '(*h)', output)} = r.${field};`).join(' ');
 }
@@ -262,8 +269,7 @@ function storeResults(g: GraphIR) {
 export function deferredModule(helpers: string, functions: string, structures: GraphIR[], layout: QueueLayout, direct: boolean, open = false) {
     const {frames} = layout;
     const compact = !!layout.compactHit;
-    const needs = compact ? structures.map(graph => graphGeometryNeeds(graph, frames)) : [];
-    const compactDecls = compact ? compactGraphPassDecls(needs, layout.compactVertex ?? {compactVertices: true}, frames) : '';
+    const {needs, compactDecls} = queueGeometry(structures, layout);
     const position = compact
         ? '(mx_l2w_m * vec4f((*h).position, 1.0)).xyz' : '(*h).position';
     const tangents = compact ? 'mx_gt,mx_gb' : frames ? 'normalize((*h).geomT),normalize((*h).geomB)' : 'vec3f(1,0,0),vec3f(0,1,0)';

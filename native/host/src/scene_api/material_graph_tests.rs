@@ -312,9 +312,13 @@ fn validate_entry(source: &str, entry: &str) {
 }
 
 fn large_graph() -> MaterialGraph {
+    scaled_graph(17)
+}
+
+fn scaled_graph(nodes: u32) -> MaterialGraph {
     // Keep the UV dependency live beyond the small-graph limit.
     let mut large = coverage_graph();
-    for i in 3..17 {
+    for i in 3..nodes {
         large.nodes.push(GraphNode {
             category: category::MULTIPLY,
             implementation: 1,
@@ -353,6 +357,8 @@ fn software_and_hwrt_material_graph_sources_validate_through_aot() {
         (graph(), false),
         (coverage_graph(), false),
         (large_graph(), true),
+        // Exercise the dense interpreter as well as the specialized queue.
+        (scaled_graph(360), true),
     ] {
         scene.material_mut(material).unwrap().graph = Some(graph);
         let descriptor = scene.descriptor().unwrap();
