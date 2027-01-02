@@ -23,17 +23,21 @@ function run(command,args,options={}) {
 }
 const read=path=>readFileSync(resolve(root,path),'utf8');
 
-// The SDK version in host/Cargo.toml is the release version; the CLI packages follow it.
-const version=sdkVersion(read('native/host/Cargo.toml'));
-const versions={
-  'native/cli/Cargo.toml':sdkVersion(read('native/cli/Cargo.toml')),
-  'native/python/pyproject.toml':/^version\s*=\s*"([^"]+)"/m.exec(read('native/python/pyproject.toml'))?.[1],
-  'cli/package.json':JSON.parse(read('cli/package.json')).version
-};
-const stale=Object.entries(versions).filter(([,value])=>value!==version);
-if(stale.length)throw Error(`CLI versions must match the SDK version ${version}: ${stale.map(([file,value])=>`${file} has ${value}`).join(', ')}`);
+const nodeOnly=process.argv.includes('--node-only');
+const version=JSON.parse(read('cli/package.json')).version;
+if(!nodeOnly){
+  const versions={
+    'native/host/Cargo.toml':sdkVersion(read('native/host/Cargo.toml')),
+    'native/cli/Cargo.toml':sdkVersion(read('native/cli/Cargo.toml')),
+    'native/python/pyproject.toml':/^version\s*=\s*"([^"]+)"/m.exec(read('native/python/pyproject.toml'))?.[1]
+  };
+  const stale=Object.entries(versions).filter(([,value])=>value!==version);
+  if(stale.length)throw Error(`CLI versions must match ${version}: ${stale.map(([file,value])=>`${file} has ${value}`).join(', ')}`);
+}
 
 const env=nativeToolchainEnv({...process.env,MUTRACER_AOT_ARCHIVE:archive,CARGO_TARGET_DIR:target});
+if(nodeOnly)env.MUTRACER_CLI_VERSION=version;
+else delete env.MUTRACER_CLI_VERSION;
 // Select both packages in both commands so Cargo unifies the host's dependencies
 // identically. The viewer test suite already runs in native:ci.
 const selection=workspace?['--manifest-path','native/Cargo.toml','--workspace']:['--manifest-path','native/cli/Cargo.toml'];
@@ -44,6 +48,7 @@ run('npm',['--prefix','cli','run','build'],{shell:windows});
 const binary=resolve(target,'release',executable('mutracer'));
 const staging=mkdtempSync(resolve(out,'cli-package-'));
 const packArgs=['native/cli/pack.py',binary,'-o',staging];
+if(nodeOnly)packArgs.push('--node-only');
 if(windows) {
   const runtime=resolve(staging,'runtime');
   mkdirSync(resolve(runtime,'bin'),{recursive:true});
@@ -58,6 +63,7 @@ mkdirSync(candidates,{recursive:true});
 for(const name of readdirSync(staging).filter(name=>name.endsWith('.tgz'))) {
   copyFileSync(resolve(staging,name),resolve(candidates,name));
 }
+if(nodeOnly)process.exit(0);
 const files=readdirSync(staging).filter(name=>name.startsWith(`mutracer-cli-${version}-`)||name.endsWith('.whl'));
 if(files.length!==2)throw Error(`Expected one CLI archive and one wheel in ${staging}, found ${files.join(', ')}`);
 mkdirSync(dist,{recursive:true});

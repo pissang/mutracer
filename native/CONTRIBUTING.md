@@ -368,7 +368,7 @@ core archive.
 npm run native:cli:package
 ```
 
-The CLI, Python wheel and Node package must use the SDK version in `host/Cargo.toml`.
+In this combined build, the CLI, Python wheel and Node package use the SDK version in `host/Cargo.toml`.
 The command runs the Rust CLI tests, builds the executable and Node wrapper,
 then runs `native/cli/pack.py`. Set `MUTRACER_CLI_TARGET` to choose the Cargo
 target directory.
@@ -383,46 +383,46 @@ with unpublished archives, install both tarballs in one command, for example
 `npm install ./meimu-mutracer-node-0.1.0.tgz ./meimu-mutracer-node-darwin-arm64-0.1.0.tgz three@0.185`.
 Use the version and platform from the build.
 
-### Node release checks
+### Node Alpha releases
 
-1. Run the native release GPU gate and the full Node suite on a GPU host.
-   For the suite, set `MUTRACER_BIN` to the matching executable and run
-   `npm --prefix cli test`. Check the skipped count. For a single build, run
-   `python3 -B tests/scripts/check-node-packages.py "$MUTRACER_NATIVE_OUTPUT/npm-candidates" --gpu`.
-   The checker clears binary and weight overrides and uses a temporary registry.
-   It installs only the wrapper in an empty project, checks the lockfile,
-   reinstalls with `npm ci`, tests CLI, ESM, CommonJS and NodeNext types,
-   and simulates a missing native package. With one build, only foreign
-   platform metadata is simulated. The GPU option runs the installed guide's
-   PNG and MP4 example and verifies the media headers and frame count.
-2. Run the CI workflow with all native targets for the same commit. Download
-   the three `node-candidates-*` artifacts into one empty directory. Linux
-   supplies the only wrapper. Require all `node-packages` jobs to pass.
-   On clean GPU hosts for macOS arm64, Linux x64 and Windows x64, run
-   `python3 -B tests/scripts/check-node-packages.py DIR --all --gpu`
-   with those four tarballs. Use Python 3.11+, Node 22+ and root `npm ci`.
-   Check actual traversal, play the MP4, review warnings and retain the logs
-   and candidate hashes. Check the Linux binary's glibc requirements with
-   `readelf --version-info`, run `ldd` and test Vulkan and ffmpeg. On Windows
-   test D3D12 without developer tools or DXC on PATH. Verify macOS deployment
-   target and signing on the distributed executable.
-3. Before any upload, verify the intended registry, `npm whoami`, permission
-   to create public packages under `@meimu`, publishing authentication and
-   version availability for all four names. Review bundled notices. Use
-   `npm publish --dry-run --access public PATH.tgz` for each exact candidate.
-   Dry runs alone do not verify registry permissions or the private flag.
-4. Only after release approval, publish the three platform tarballs first
-   with public access. Run
-   `python3 -B tests/scripts/check-node-packages.py DIR --published platforms`
-   to compare their public registry integrity with the reviewed files. Stop
-   on any mismatch. Publishing the wrapper early can leave consumers with
-   an incomplete lockfile even when installation succeeds.
-5. Publish the single reviewed wrapper tarball with public access. On each
-   target run `python3 -B tests/scripts/check-node-packages.py DIR --published all --gpu`
-   to check all four hashes and repeat the consumer run from public npm.
-   If a consumer installed before the native package was available, refresh
-   its lockfile with `npm install --include=optional` before retrying `npm ci`.
-   CI and the checker never publish packages.
+Use the **Node Alpha** workflow in `.github/workflows/node-release.yml`.
+It builds the render core and CLI for macOS arm64, Linux x64 and Windows x64.
+It skips the SDK, viewer, Python wheel, standalone archives and container images.
+The workflow sets the wrapper, optional dependencies and worker to the same
+`X.Y.Z-alpha.N` version in a disposable checkout. Leave SDK versions unchanged.
+
+1. To rehearse without uploading to npm, push a branch named
+   `node-check/X.Y.Z-alpha.N` or use the workflow's manual version input.
+   For a release, push a new `node-vX.Y.Z-alpha.N` tag at the reviewed commit.
+   Both paths test the Rust CLI and install the same four tarballs on all
+   platforms. Linux supplies the wrapper and runs npm publish in dry-run mode.
+2. Before approving the tag run, download that run's three artifacts into
+   one empty directory. Review notices and hashes. In a disposable checkout
+   of the tag, run `npm ci`, then `npm pkg set --prefix cli version=X.Y.Z-alpha.N`.
+   Run the native GPU gate and `MUTRACER_BIN=/path/to/mutracer npm --prefix cli test`
+   with the matching worker. Check skipped tests. Run
+   `python3 -B tests/scripts/check-node-packages.py DIR --all --gpu` on clean
+   target hosts with Python 3.11+ and Node 22+. Review traversal, PNG and MP4
+   output and retain logs. Verify macOS deployment target and signing, Linux
+   glibc, Vulkan and ffmpeg, and Windows D3D12 without developer tools or DXC on PATH.
+3. Approve the `npm-node` environment only for the reviewed tag and artifacts.
+   Each package trusts GitHub Actions in `pissang/mutracer` with workflow
+   `node-release.yml` and environment `npm-node`. Only the publish job requests
+   an OIDC token. It publishes with `--tag alpha`, checks anonymous downloads
+   of all three platform packages before uploading the wrapper, and verifies
+   that `latest` stays unchanged. If interrupted, rerun failed jobs with the
+   original artifacts. An existing version with different bytes blocks publication.
+4. The public installation jobs check all four downloads and repeat the empty
+   project tests on each platform. Repeat the GPU check with `--published all --gpu`
+   in place of `--all --gpu`. If a consumer installed before a platform package
+   became available, run `npm install --include=optional` to refresh its lockfile.
+
+For a local Node-only build, prepare the pinned compiler, TinyBVH headers and
+`MUTRACER_NATIVE_OUTPUT` as in the workflow. Run
+`node native/scripts/ci.mjs --only compiler-version,windows-msvc-runtime,aot-build`,
+then `npm run native:cli:package -- --node-only`. Check the local pair with
+`python3 -B tests/scripts/check-node-packages.py "$MUTRACER_NATIVE_OUTPUT/npm-candidates" --gpu`.
+Only foreign platform metadata is simulated in this mode.
 
 ## Architecture
 
