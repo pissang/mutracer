@@ -618,6 +618,7 @@ impl Denoiser {
 // before wgpu can commit any of them. Retire preceding window and display
 // work with a bounded fence wait before allocating that batch.
 fn wait_for_temporal_inputs(gpu: &GpuDevice, timeout: std::time::Duration) -> Result<()> {
+    let _wait = crate::profiling::frame::wait();
     gpu.device
         .poll(wgpu::PollType::Wait {
             submission_index: None,

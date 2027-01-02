@@ -234,7 +234,7 @@ impl State {
         }
         self.history.resize(request.size);
         self.history.reproject_edits = request.reproject_edits;
-        let camera_values: Vec<_> = bytemuck::pod_collect_to_vec::<u8, f32>(&packet.camera);
+        let camera_values: [f32; 33] = bytemuck::pod_read_unaligned(&packet.camera[..132]);
         let raw = Camera::from_bytes(request.camera).ok_or("Invalid temporal camera")?;
         let world = glam::Mat4::from_cols_slice(&camera_values[16..32]);
         let view = world.inverse();
@@ -254,7 +254,7 @@ impl State {
         {
             let packed =
                 crate::scene::prepare_camera(&lens.to_bytes(), full_size[0], full_size[1])?;
-            let values: Vec<_> = bytemuck::pod_collect_to_vec::<u8, f32>(&packed[..64]);
+            let values: [f32; 16] = bytemuck::pod_read_unaligned(&packed[..64]);
             self.projection = Some((lens, full_size, glam::Mat4::from_cols_slice(&values)));
         }
         let mut projection_inverse = self.projection.as_ref().unwrap().2;
@@ -318,38 +318,29 @@ impl State {
             pre_exposure: 1.,
             capabilities: Default::default(),
         };
-        let words = retained
+        let cached = self.history.correspondence.as_ref().map(|c| &c.frame);
+        let known = crate::aov::metadata::Known {
+            body: cached.map_or(0, |f| f.revision),
+            scene: request.scene_revision.try_into().unwrap_or(0),
+        };
+        let current = retained
             .aov_metadata_for(
                 request.camera,
                 request.size,
-                // The OIDN viewport reprojects deformed triangles with the previous
-                // vertices. The independent custom filter path uses rigid motion.
                 request.viewport,
                 request.window,
-                Default::default(),
+                known,
             )?
-            .into_full_words()?;
-        // Reprojection already excludes objects whose topology no longer matches.
+            .resolve(cached)?;
         if !request.reproject_edits
             && let Some(previous) = self.history.previous_snapshot()
+            && let Some(old) = &previous.geometry.aov
+            && current.topology_changed(old)
         {
-            let old = &previous.geometry.aov_words;
-            let mut topology = std::collections::HashMap::new();
-            if old.len() >= 52 {
-                for o in (52..old[16] as usize).step_by(24) {
-                    topology.insert((old[o], old[o + 1]), (old[o + 20], old[o + 22]));
-                }
-            }
-            if (52..words[16] as usize).step_by(24).any(|o| {
-                topology
-                    .get(&(words[o], words[o + 1]))
-                    .is_some_and(|v| *v != (words[o + 20], words[o + 22]))
-            }) {
-                self.history.invalidate(frame::ResetReason::TopologyChanged);
-            }
+            self.history.invalidate(frame::ResetReason::TopologyChanged);
         }
         let geometry = frame::GeometrySnapshot {
-            aov_words: words,
+            aov: Some(current),
             ..Default::default()
         };
         let (frame, dependency, dispatch) = self.producer.as_ref().unwrap().produce_snapshot(

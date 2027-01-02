@@ -112,7 +112,7 @@ impl Render {
             });
             match done {
                 Ok(true) => return Ok(()),
-                Ok(false) => std::thread::sleep(Duration::from_millis(2)),
+                Ok(false) => frame::sleep(Reason::Filter, Duration::from_millis(2)),
                 Err(e) => {
                     let _ = self.with(|state, id| {
                         let r = state.renders.get_mut(&id).unwrap();

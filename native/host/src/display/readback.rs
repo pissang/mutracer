@@ -77,12 +77,14 @@ pub(crate) struct PendingReadback {
 
 impl PendingReadback {
     pub(crate) fn wait(self) -> Result<Vec<u8>> {
+        let wait = crate::profiling::frame::wait();
         self.gpu.device.poll(wgpu::PollType::Wait {
             submission_index: Some(self.submission.clone()),
             timeout: Some(std::time::Duration::from_secs(30)),
         })?;
         self.ready
             .recv_timeout(std::time::Duration::from_secs(5))??;
+        drop(wait);
         self.pixels()
     }
 

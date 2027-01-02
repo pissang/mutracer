@@ -3,7 +3,7 @@ import {aovCameraFrame, packAovScene, writeAovCamera, type AovSceneSource} from 
 import {AovPrimitiveCache} from '../../src/renderer/AovPrimitiveCache.js';
 import {AovHistory} from '../../src/renderer/aov.js';
 import type {BLASInstance, FlattendBVH} from '../../src/renderer/bvhAccel.js';
-import type {MeshInstances} from '../../src/renderer/packedMeshInstances.js';
+import {readMeshInstance, meshInstancesLength, type MeshInstances} from '../../src/renderer/packedMeshInstances.js';
 import type Camera from '../../src/scene/Camera.js';
 import type {Mat4} from '../../src/types.js';
 import type Geometry from '../../src/scene/Geometry.js';
@@ -32,10 +32,11 @@ interface PacketKey {
 // Per-retained-scene identity data; camera and rigid transforms do not change
 // primitive correspondence or geometry content signatures.
 interface AovCache {
+  compact: Uint32Array;
   primitives: AovPrimitiveCache;
   signatures: Map<Geometry, {version: number; topology: number; value: Uint32Array}>;
   hardware?: AovRetainedScene['hardware']; hardwareIds?: Uint32Array;
-  packet?: {key: PacketKey; revision: number; bytes: Uint8Array; sceneRevision: number};
+  packet?: {sourceSlots: Uint32Array; dirty: Map<number, boolean>; key: PacketKey; revision: number; bytes: Uint8Array; sceneRevision: number};
 }
 const aovCaches = new Map<number, AovCache>();
 let nextBodyRevision = 1;
@@ -82,6 +83,78 @@ function unchangedScene(cached: NonNullable<AovCache['packet']>, state: AovRetai
     && key.meshes === state.meshes && key.blases === state.blases && key.materials === state.prepared.materials && key.hardware === state.hardware;
 }
 
+// Refit preserves GPU slot order. Accumulate only accepted slots, including
+// multiple transforms/deformations between requests. Rebuilds replace the TLAS.
+export function acceptAovRefit(token: number, previous: FlattendBVH, state: AovRetainedScene, dirty: ReadonlySet<number>, deformed: boolean) {
+  const cache = aovCaches.get(token), packet = cache?.packet;
+  if (!packet || !cache || packet.key.tlas !== previous || packet.key.hardware !== state.hardware) return;
+  for (const slot of dirty) {
+    packet.dirty.set(slot, deformed || !!packet.dirty.get(slot));
+    if (deformed) {
+      const binding = Array.isArray(state.instances) ? slot : state.instances.bindingIndices[slot];
+      cache.signatures.delete(packet.key.bindings[binding].mesh.geometry);
+    }
+  }
+  const key = packet.key;
+  key.tlas = state.tlas; key.blases = state.blases; key.meshes = state.meshes;
+  key.bindings = state.prepared.instanceBindings;
+}
+
+function positionHash(position: Float32Array) {
+  let hash = 2166136261;
+  for (const value of new Uint32Array(position.buffer, position.byteOffset, position.length)) hash = Math.imul(hash ^ value, 16777619) >>> 0;
+  return hash;
+}
+
+function bodyRevision() {
+  const revision = nextBodyRevision;
+  // Never reuse a revision that might still be held by a different target.
+  if (revision) nextBodyRevision = (revision + 1) >>> 0;
+  return revision;
+}
+
+// Patch the retained full packet in place. Flag 2 carries the same camera
+// header, base revision and (word offset, length, words) for each changed
+// instance and shared vertex span. A stale consumer gets the full packet.
+function refitPacket(packet: NonNullable<AovCache['packet']>, state: AovRetainedScene, known: number) {
+  const result = new Uint32Array(packet.bytes.buffer), words = result.subarray(4);
+  const floats = new Float32Array(result.buffer,16);
+  const spans = new Map<number,number>(), hashes = new Map<Geometry,number>();
+  for (const [slot, deformed] of packet.dirty) {
+    const offset = 52 + packet.sourceSlots[slot] * 24;
+    floats.set(readMeshInstance(state.instances,slot).transform,offset+4);
+    spans.set(offset,24);
+    if (!deformed) continue;
+    const binding = Array.isArray(state.instances) ? slot : state.instances.bindingIndices[slot];
+    const geometry = state.prepared.instanceBindings[binding].mesh.geometry;
+    let hash = hashes.get(geometry);
+    if (hash === undefined) {
+      const positions = geometry.position.array;
+      hash = positionHash(positions);
+      hashes.set(geometry,hash);
+      const start = words[offset+23];
+      if (start) { floats.set(positions,start); spans.set(start,positions.length); }
+    }
+    words[offset+21] = hash;
+  }
+  packet.dirty.clear();
+  const base = packet.revision;
+  packet.revision = bodyRevision();
+  result[2] = packet.revision;
+  if (!packet.revision || !known || known !== base) return packet.bytes;
+  let length = 57;
+  for (const count of spans.values()) length += 2 + count;
+  if (length >= result.length) return packet.bytes;
+  const out = new Uint32Array(length);
+  out.set(result.subarray(0,56)); out[1] = length-4; out[3] = 2; out[56] = base;
+  let at = 57;
+  for (const [offset,count] of spans) {
+    out[at++] = offset; out[at++] = count;
+    out.set(words.subarray(offset,offset+count),at); at += count;
+  }
+  return new Uint8Array(out.buffer);
+}
+
 /**
  * Snapshots stable identities and transforms for an independent AOV target.
  * Only the header depends on the camera: while the retained scene is unchanged,
@@ -94,9 +167,11 @@ function unchangedScene(cached: NonNullable<AovCache['packet']>, state: AovRetai
 export function aovPacket(state: AovRetainedScene, token: number, camera: Camera, width: number, height: number,
   projection: Mat4, capturePositions: boolean, knownBodyRevision = 0, sceneRevision = 0): Uint8Array {
   let cache = aovCaches.get(token);
-  if (!cache) { cache = {primitives: new AovPrimitiveCache(), signatures: new Map()}; aovCaches.set(token, cache); }
+  if (!cache) { cache = {compact: new Uint32Array(56), primitives: new AovPrimitiveCache(), signatures: new Map()}; aovCaches.set(token, cache); }
   const cached = cache.packet;
-  const fast = cached ? unchangedScene(cached, state, capturePositions, sceneRevision) : false;
+  const refit = cached && cached.dirty.size > 0 && cached.key.capturePositions === capturePositions
+    && cached.key.tlas === state.tlas && cached.key.meshes === state.meshes && cached.key.materials === state.prepared.materials;
+  const fast = refit || (cached ? unchangedScene(cached, state, capturePositions, sceneRevision) : false);
   const primitiveIds = fast && cached ? cached.key.primitiveIds : primitiveIdsOf(state, cache);
   const key = fast && cached ? cached.key : packetKey(state, primitiveIds, capturePositions);
   if (cached && (fast || sameKey(cached.key, key))) {
@@ -105,64 +180,61 @@ export function aovPacket(state: AovRetainedScene, token: number, camera: Camera
     const frame = aovCameraFrame(camera, projection);
     writeAovCamera(header, frame, projection);
     new Float32Array(header.buffer, header.byteOffset, 16).set(frame.viewProjection);
+    if (refit) return refitPacket(cached, state, knownBodyRevision);
     if (knownBodyRevision !== 0 && knownBodyRevision === cached.revision) {
-      const compact = new Uint32Array(56);
+      const compact = cache.compact;
       compact.set([1, 52, cached.revision, 1]);
       compact.set(header, 4);
       return new Uint8Array(compact.buffer);
     }
     return cached.bytes;
   }
-  const packed = packAovScene({...state.prepared, instances: state.instances, blases: state.blases}, state.tlas, camera,
-    width, height, new AovHistory(), primitiveIds, true, projection);
-  const words = packed.words, floats = new Float32Array(words.buffer);
-  floats.set(packed.frame.viewProjection);
   // Content revisions survive full publications. Hash shared geometry once,
   // even when one mesh contributes many linear or packed instances.
   const geometrySignatures = cache.signatures;
   const currentGeometries = new Set(state.meshes.map(mesh => mesh.geometry));
   for (const geometry of geometrySignatures.keys()) if (!currentGeometries.has(geometry)) geometrySignatures.delete(geometry);
   const objectSignatures = new Map<number, Uint32Array>();
+  const geometryOffsets = new Map<Geometry, number>();
+  const objectOffsets = new Map<number, number>();
+  let positionWords = 0;
   for (const mesh of state.meshes) {
     let signature = geometrySignatures.get(mesh.geometry);
     if (!signature || signature.version !== mesh.geometry.version || signature.topology !== mesh.geometry.topologyVersion) {
-      let topology = 2166136261, vertices = 2166136261;
+      let topology = 2166136261;
       for (const value of mesh.geometry.indexArray) topology = Math.imul(topology ^ value, 16777619) >>> 0;
-      const position = new Float32Array(mesh.geometry.position.array);
-      for (const value of new Uint32Array(position.buffer)) vertices = Math.imul(vertices ^ value, 16777619) >>> 0;
+      const position = mesh.geometry.position.array;
+      const vertices = positionHash(position);
       signature = {version: mesh.geometry.version, topology: mesh.geometry.topologyVersion, value: new Uint32Array([topology, vertices, position.length])};
       geometrySignatures.set(mesh.geometry, signature);
     }
     objectSignatures.set(mesh.aovId, signature.value);
-  }
-  // Retain one local-space vertex snapshot per geometry for motion-enabled renders.
-  const positions = new Map<number, Float32Array>();
-  const geometryOffsets = new Map<Geometry, number>();
-  const objectOffsets = new Map<number, number>();
-  let packetWords = words.length;
-  if (capturePositions) for (const mesh of state.meshes) {
-    let offset = geometryOffsets.get(mesh.geometry);
-    if (offset === undefined) {
-      offset = packetWords;
-      const vertices = mesh.geometry.position.array;
-      positions.set(offset, new Float32Array(vertices));
-      packetWords += vertices.length;
-      geometryOffsets.set(mesh.geometry, offset);
+    if (capturePositions) {
+      let offset = geometryOffsets.get(mesh.geometry);
+      if (offset === undefined) {
+        offset = positionWords;
+        positionWords += mesh.geometry.position.array.length;
+        geometryOffsets.set(mesh.geometry, offset);
+      }
+      objectOffsets.set(mesh.aovId, offset);
     }
-    objectOffsets.set(mesh.aovId, offset);
   }
+  const sourceSlots = new Uint32Array(meshInstancesLength(state.instances));
+  const packed = packAovScene({...state.prepared, instances: state.instances, blases: state.blases}, state.tlas, camera,
+    width, height, new AovHistory(), primitiveIds, true, projection, {prefix: 4, suffix: positionWords, sourceSlots});
+  const words = packed.words, floats = new Float32Array(words.buffer, words.byteOffset);
+  floats.set(packed.frame.viewProjection);
+  for (const [geometry, offset] of geometryOffsets) floats.set(geometry.position.array, words.length + offset);
   words[19] = words.length;
   for (let i = 0; i < packed.frame.instances.length; i++) {
     const instance = packed.frame.instances[i], offset = 52 + i * 24;
     floats.set(instance.transform, offset + 4);
     words.set(objectSignatures.get(instance.object)!, offset + 20);
-    words[offset + 23] = objectOffsets.get(instance.object) ?? 0;
+    words[offset + 23] = capturePositions ? words.length + objectOffsets.get(instance.object)! : 0;
   }
-  const revision = nextBodyRevision;
-  nextBodyRevision = ((nextBodyRevision + 1) >>> 0) || 1;
-  const result = new Uint32Array(4 + packetWords); result.set([1, packetWords, revision, 0]); result.set(words, 4);
-  const data = new Float32Array(result.buffer);
-  for (const [offset, vertices] of positions) data.set(vertices, 4 + offset);
-  cache.packet = {key, revision, bytes: new Uint8Array(result.buffer), sceneRevision};
+  const revision = bodyRevision();
+  const result = new Uint32Array(words.buffer);
+  result.set([1, result.length - 4, revision, 0]);
+  cache.packet = {sourceSlots, dirty: new Map(), key, revision, bytes: new Uint8Array(result.buffer), sceneRevision};
   return cache.packet.bytes;
 }

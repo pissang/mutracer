@@ -256,6 +256,7 @@ impl RenderJob {
             .timer
             .and_then(|(timer, _)| timer.mapped_milliseconds(&gpu.queue))
             .or_else(|| flight.native.sampling_gpu_ms());
+        crate::profiling::frame::sampling(measured, flight.aov_merged);
         crate::sampling_batch::completed(
             gpu,
             target,

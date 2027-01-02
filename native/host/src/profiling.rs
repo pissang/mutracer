@@ -1,4 +1,5 @@
 //! Optional GPU timings for benchmarks and interactive rendering.
+pub(crate) mod frame;
 pub(crate) mod viewer;
 use super::{Duration, Result, mpsc};
 pub(super) fn enabled() -> bool {

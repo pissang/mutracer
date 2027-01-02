@@ -15,6 +15,10 @@
 //! uniforms and accumulation, so changing its size or settings, a converge
 //! camera or sequence offset never prepares the scene again.
 pub(crate) mod abi;
+#[cfg(any(test, feature = "viewer-support"))]
+pub(crate) fn profile_device(engine: &Engine) -> &crate::GpuDevice {
+    &engine.inner.gpu
+}
 mod aov_render;
 mod custom_denoise;
 mod interactive_preview;

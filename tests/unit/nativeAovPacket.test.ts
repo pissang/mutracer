@@ -1,6 +1,7 @@
 import {describe, expect, it, vi} from 'vitest';
+import Geometry from '../../src/scene/Geometry';
 import MeshState from '../../src/scene/MeshState';
-import {releaseSceneParameters, retainedSceneParameters, sceneAovParameters} from '../../native/src/scene-core';
+import {acceptSceneTransform, sceneTransformParameters, releaseSceneParameters, retainedSceneParameters, sceneAovParameters} from '../../native/src/scene-core';
 import {CAMERA as C, GEOMETRY as G, HEADER as H, MATERIAL as MAT, MESH as M, VERSION} from '../../native/src/layout';
 
 const identity = [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1];
@@ -75,6 +76,38 @@ describe('native AOV packet', () => {
         expect(compact.subarray(16)).toEqual(reference.subarray(16, 16 + 52 * 4));
       } finally { releaseSceneParameters(moving); releaseSceneParameters(fresh); }
     }
+  });
+
+  it('publishes only accepted refits and never rescans static geometry for motion', () => {
+    const token = 7307;
+    const indices = vi.spyOn(Geometry.prototype, 'indexArray', 'get');
+    const meshIds = vi.spyOn(MeshState.prototype, 'aovId', 'get');
+    try {
+      retainedSceneParameters(triangleScene(), token);
+      const first = envelope(aov(token, 0, true, 0, 1));
+      expect(indices).toHaveBeenCalled();
+      const transform = new Uint32Array(20);
+      transform[0] = 1;
+      const matrix = new Float32Array(transform.buffer, 16);
+      matrix.set(identity);
+      matrix[12] = 2;
+      sceneTransformParameters(new Uint8Array(transform.buffer), token);
+      // A pending candidate must not displace the published pose.
+      expect(envelope(aov(token, .2, true, first.revision, 1)).flags).toBe(1);
+      acceptSceneTransform(token);
+      indices.mockClear(); meshIds.mockClear();
+      const changed = aov(token, .3, true, first.revision, 2);
+      expect(envelope(changed).flags).toBe(2);
+      expect(changed.byteLength).toBe(332);
+      const latest = envelope(changed).revision;
+      expect(envelope(aov(token, .4, true, latest, 2)).flags).toBe(1);
+      const stale = aov(token, .4, true, first.revision, 2);
+      expect(envelope(stale).flags).toBe(0);
+      expect(new Float32Array(stale.buffer)[4 + 52 + 4 + 12]).toBe(2);
+      expect(indices).not.toHaveBeenCalled();
+      expect(meshIds).not.toHaveBeenCalled();
+      expect(envelope(aov(token, .4, false, latest, 2)).flags).toBe(0);
+    } finally { indices.mockRestore(); meshIds.mockRestore(); releaseSceneParameters(token); }
   });
 
   it('rebuilds the packet when the retained scene changes', () => {

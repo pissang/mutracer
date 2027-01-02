@@ -98,7 +98,7 @@ fn viewport_depth_of_field_keeps_center_correspondence_and_samples_aperture() {
             let words = retained
                 .aov_metadata_for(&camera_bytes, size, false, None, Default::default())
                 .unwrap()
-                .into_full_words()
+                .resolve(None)
                 .unwrap();
             let mut metadata = super::tests::metadata();
             metadata.input_extent = size;
@@ -123,7 +123,7 @@ fn viewport_depth_of_field_keeps_center_correspondence_and_samples_aperture() {
                     &mut history,
                     metadata,
                     GeometrySnapshot {
-                        aov_words: words,
+                        aov: Some(words),
                         ..Default::default()
                     },
                     &packet.camera,
@@ -338,7 +338,7 @@ fn viewport_guides_reproject_coated_surface_and_flat_mirror_receiver() {
                 let words = retained
                     .aov_metadata_for(&camera_bytes, size, false, None, Default::default())
                     .unwrap()
-                    .into_full_words()
+                    .resolve(None)
                     .unwrap();
                 let mut metadata = super::tests::metadata();
                 metadata.input_extent = size;
@@ -359,7 +359,7 @@ fn viewport_guides_reproject_coated_surface_and_flat_mirror_receiver() {
                     );
                 }
                 let frame_geometry = GeometrySnapshot {
-                    aov_words: words,
+                    aov: Some(words),
                     ..Default::default()
                 };
                 let (frame, dependency, _) = producer

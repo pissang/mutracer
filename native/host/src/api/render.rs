@@ -13,6 +13,7 @@ use super::temporal_handoff::HandoffInput;
 use super::{Result, Status, context_blocking, context_result, error};
 use crate::context::{self, CommitOutcome, CommitPath, JobMode};
 use crate::display::Display as Capture;
+use crate::profiling::frame::{self, Reason};
 use crate::settings::RenderSettings as L0Settings;
 pub use sequence::{DEFAULT_OIDN3_WARMUP_FRAMES, Oidn3Sequence, TemporalSequence};
 use std::path::PathBuf;
@@ -1378,11 +1379,8 @@ fn commit(state: &mut State, id: u64, key: TargetKey, mode: Commit) -> Result<bo
             }
             Step::Failed => return Ok(false),
             Step::Waiting if mode == Commit::Poll => return Ok(false),
-            Step::Waiting => {
-                if state.shared.pending.is_none() {
-                    std::thread::sleep(Duration::from_micros(200));
-                }
-            }
+            Step::Waiting if state.shared.pending.is_some() => continue,
+            Step::Waiting => frame::sleep(Reason::Scene, Duration::from_micros(200)),
         }
     }
 }
@@ -1409,6 +1407,7 @@ pub(super) fn scene_step(
             let _ = context_result(context::cancel_commit(context));
         }
         let received = if blocking {
+            let _wait = frame::waiting(Reason::Scene);
             loop {
                 let _ = state.gpu.device.poll(wgpu::PollType::Poll);
                 loss.check()
@@ -1740,7 +1739,7 @@ fn drain(render: &mut RenderState) -> Result<Vec<SampleEvent>> {
             if Instant::now() > deadline {
                 return Err(error(Status::Timeout, "Render batch did not complete"));
             }
-            std::thread::sleep(Duration::from_micros(100));
+            frame::sleep(Reason::Completion, Duration::from_micros(100));
         }
     }
     Ok(events)
@@ -2079,7 +2078,7 @@ fn start_denoise(state: &mut State, id: u64, options: DenoiserOptions) -> Result
     let (send, receive) = mpsc::channel();
     std::thread::Builder::new()
         .name("MuTracer denoising".into())
-        .spawn(move || {
+        .spawn(crate::profiling::viewer::worker(move || {
             let mut retirement = resident.as_ref().map(|input| input.status());
             let result = if let Some(custom) = custom {
                 let started = Instant::now();
@@ -2246,7 +2245,7 @@ fn start_denoise(state: &mut State, id: u64, options: DenoiserOptions) -> Result
             if let Some(status) = retirement {
                 status.maintain_retirement(&gpu);
             }
-        })
+        }))
         .map_err(|e| error(Status::Error, format!("Starting denoising: {e}")))?;
     render.denoise.worker = Some((render.samples, receive));
     Ok(())
@@ -3191,7 +3190,7 @@ impl Render {
             if captured {
                 break;
             }
-            std::thread::sleep(Duration::from_micros(200));
+            frame::sleep(Reason::Completion, Duration::from_micros(200));
         }
         let filtering = self.with(|state, id| Ok(state.renders[&id].denoise.options.is_some()))?;
         if !offline && filtering {
@@ -3220,7 +3219,7 @@ impl Render {
                     "Display AOV pipelines did not compile",
                 ));
             }
-            std::thread::sleep(Duration::from_millis(1));
+            frame::sleep(Reason::Scene, Duration::from_millis(1));
         }
         Ok(ConvergeResult { samples: target })
     }

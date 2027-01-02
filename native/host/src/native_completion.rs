@@ -33,6 +33,7 @@ impl Wake {
         f()
     }
     pub(crate) fn wait(&self, budget: std::time::Duration) {
+        let _wait = crate::profiling::frame::wait();
         let state = self.state.lock().unwrap_or_else(|e| e.into_inner());
         // Switch to callback-driven waits for long-running commands. This
         // polling threshold is independent of the GPU scheduling target.

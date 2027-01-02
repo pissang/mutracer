@@ -1,11 +1,15 @@
-//! Optional viewer pass timestamps. Capture only encoders built on the loop
-//! thread. Sampling already has its own query writes and completion accounting.
+//! Optional pass timestamps for the viewer and individual export jobs.
+//! Ordinary sampling has its own query writes and completion accounting.
 use super::GpuTimer;
-use std::cell::RefCell;
+use std::{
+    cell::RefCell,
+    sync::{Arc, Mutex, OnceLock},
+};
 
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum Stage {
     Trace,
+    Guides,
     Temporal,
     Denoise,
     Present,
@@ -14,22 +18,35 @@ pub(crate) enum Stage {
 
 struct Batch {
     timer: GpuTimer,
-    stages: Vec<Stage>,
-    marker: std::cell::OnceCell<wgpu::ComputePipeline>,
+    stages: Mutex<Vec<Stage>>,
+    export: bool,
+    marker: OnceLock<wgpu::ComputePipeline>,
 }
 
 thread_local! {
-    static ACTIVE: RefCell<Option<Batch>> = const { RefCell::new(None) };
+    static ACTIVE: RefCell<Option<Arc<Batch>>> = const { RefCell::new(None) };
+}
+
+// Explicit OIDN sequences encode inference on a worker. Its command buffers
+// are submitted before the result is sent back. Retiring frames may outlive
+// the capture, so keep ownership separate from the next frame's query set.
+pub(crate) fn worker<T>(run: impl FnOnce() -> T) -> impl FnOnce() -> T {
+    let batch = ACTIVE.with_borrow(|slot| slot.as_ref().filter(|b| b.export).cloned());
+    move || {
+        ACTIVE.set(batch);
+        run()
+    }
 }
 
 pub(crate) fn record<T>(
     stage: Stage,
     encode: impl FnOnce(Option<wgpu::ComputePassTimestampWrites<'_>>) -> T,
 ) -> T {
-    ACTIVE.with_borrow_mut(|slot| {
-        let writes = slot.as_mut().and_then(|batch| {
-            let index = batch.stages.len() as u32;
-            batch.stages.push(stage);
+    ACTIVE.with_borrow(|slot| {
+        let writes = slot.as_ref().and_then(|batch| {
+            let mut stages = batch.stages.lock().unwrap();
+            let index = stages.len() as u32;
+            stages.push(stage);
             (index < batch.timer.count / 2).then(|| batch.timer.pass(index))
         });
         encode(writes)
@@ -80,6 +97,26 @@ pub(crate) fn inference<T>(
     encoder: &mut wgpu::CommandEncoder,
     encode: impl FnOnce(&mut wgpu::CommandEncoder) -> T,
 ) -> T {
+    // OIDN's spatial API owns its compute passes. When possible, measure
+    // the whole invocation without compiling or dispatching marker kernels.
+    if ACTIVE.with_borrow(Option::is_some)
+        && device
+            .features()
+            .contains(wgpu::Features::TIMESTAMP_QUERY_INSIDE_ENCODERS)
+    {
+        return record(Stage::Denoise, |writes| {
+            let Some(writes) = writes else {
+                return encode(encoder);
+            };
+            encoder.write_timestamp(
+                writes.query_set,
+                writes.beginning_of_pass_write_index.unwrap(),
+            );
+            let result = encode(encoder);
+            encoder.write_timestamp(writes.query_set, writes.end_of_pass_write_index.unwrap());
+            result
+        });
+    }
     let pipeline = ACTIVE.with_borrow(|slot| {
         slot.as_ref().map(|batch| {
             batch
@@ -132,11 +169,12 @@ pub(crate) fn inference<T>(
     })
 }
 
-#[cfg(feature = "viewer-support")]
+#[cfg(any(test, feature = "viewer-support"))]
 mod capture {
     use super::*;
     use std::sync::mpsc;
 
+    #[cfg(feature = "viewer-support")]
     const MAX_PASSES: u32 = 512;
     #[derive(Default, Debug)]
     pub struct Times {
@@ -147,33 +185,61 @@ mod capture {
         pub auxiliary: f64,
     }
 
-    pub struct Capture(Option<Batch>);
+    pub struct Capture(Option<Arc<Batch>>);
     impl Capture {
+        #[cfg(feature = "viewer-support")]
         pub fn new(device: &wgpu::Device) -> Option<Self> {
-            Some(Self(Some(Batch {
-                timer: GpuTimer::realtime(device, MAX_PASSES, false)?,
-                stages: vec![],
+            Self::allocate(device, MAX_PASSES, false)
+        }
+
+        pub(crate) fn for_export(device: &wgpu::Device) -> Option<Self> {
+            // Include OIDN warmup, multiple samples and paced Metal strips.
+            Self::allocate(device, wgpu::QUERY_SET_MAX_QUERIES / 2, true)
+        }
+
+        fn allocate(device: &wgpu::Device, capacity: u32, export: bool) -> Option<Self> {
+            Some(Self(Some(Arc::new(Batch {
+                export,
+                timer: GpuTimer::realtime(device, capacity, false)?,
+                stages: Mutex::default(),
                 marker: Default::default(),
-            })))
+            }))))
         }
 
         pub fn during<T>(&mut self, run: impl FnOnce() -> T) -> T {
-            struct Reset;
+            struct Reset(Option<Arc<Batch>>);
             impl Drop for Reset {
                 fn drop(&mut self) {
-                    ACTIVE.take();
+                    ACTIVE.set(self.0.take());
                 }
             }
-            ACTIVE.set(self.0.take());
-            let _reset = Reset;
+            let _reset = Reset(ACTIVE.replace(self.0.take()));
             let result = run();
             self.0 = ACTIVE.take();
             result
         }
 
+        pub(crate) fn passes(&self) -> usize {
+            self.0
+                .as_ref()
+                .map_or(0, |batch| batch.stages.lock().unwrap().len())
+        }
+
+        #[cfg(feature = "viewer-support")]
         pub fn resolve(self, device: &wgpu::Device, queue: &wgpu::Queue) -> Option<Pending> {
+            self.submit(device, queue, |commands| {
+                queue.submit([commands]);
+            })
+        }
+
+        pub(crate) fn submit(
+            self,
+            device: &wgpu::Device,
+            queue: &wgpu::Queue,
+            submit: impl FnOnce(wgpu::CommandBuffer),
+        ) -> Option<Pending> {
             let batch = self.0?;
-            let count = batch.stages.len() as u32 * 2;
+            let count = batch.stages.lock().unwrap().len() as u32 * 2;
             if count == 0 || count > batch.timer.count {
                 return None;
             }
@@ -187,7 +253,7 @@ mod capture {
                 0,
                 u64::from(count) * 8,
             );
-            queue.submit([encoder.finish()]);
+            submit(encoder.finish());
             let ready = timer.map();
             Some(Pending {
                 batch,
@@ -198,7 +264,7 @@ mod capture {
     }
 
     pub struct Pending {
-        batch: Batch,
+        batch: Arc<Batch>,
         ready: mpsc::Receiver<Result<(), wgpu::BufferAsyncError>>,
         period: f32,
     }
@@ -210,19 +276,29 @@ mod capture {
                 _ => Some(Err(())),
             }
         }
-        pub fn recycle(mut self) -> Capture {
+        #[cfg(feature = "viewer-support")]
+        pub fn recycle(self) -> Capture {
             self.batch.timer.readback.unmap();
-            self.batch.stages.clear();
+            self.batch.stages.lock().unwrap().clear();
             Capture(Some(self.batch))
         }
         fn times(&self) -> Option<Times> {
             let mut times = Times::default();
             let bytes = self.batch.timer.readback.get_mapped_range(..).ok()?;
-            for (stage, pair) in self.batch.stages.iter().zip(bytes.chunks_exact(16)) {
+            for (stage, pair) in self
+                .batch
+                .stages
+                .lock()
+                .unwrap()
+                .iter()
+                .zip(bytes.chunks_exact(16))
+            {
                 let ms = super::super::timestamp_milliseconds(pair, self.period).ok()?;
                 match stage {
                     Stage::Trace => times.trace += ms,
-                    Stage::Temporal => times.temporal += ms,
+                    // The viewer includes AOV guides in its temporal total.
+                    Stage::Guides if self.batch.export => times.auxiliary += ms,
+                    Stage::Guides | Stage::Temporal => times.temporal += ms,
                     Stage::Denoise => times.denoise += ms,
                     Stage::Present => times.present += ms,
                     Stage::Auxiliary => times.auxiliary += ms,
@@ -232,5 +308,5 @@ mod capture {
         }
     }
 }
-#[cfg(feature = "viewer-support")]
+#[cfg(any(test, feature = "viewer-support"))]
 pub use capture::*;

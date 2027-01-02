@@ -11,7 +11,8 @@ import {compactVertexLayout, packCompactVertices, packTriangleMaterials} from '.
 import {hasStochasticCausticCaster,isCausticSpecular} from '../../src/renderer/caustics.js';
 import {nativeCausticTarget} from './caustics.js';
 import {selectVisibleInstances} from '../../src/renderer/scenePreparation.js';
-import {aovPacket, releaseAovPackets} from './scene-aov.js';
+import {resourceRecord, resourcePacket, updatePacket} from './scene-packets.js';
+import {aovPacket, releaseAovPackets, acceptAovRefit} from './scene-aov.js';
 import {nativeLayoutBytes, type NativeLayout, type HardwareGeometry, type HardwareScene, type PreparedScene} from './hardware-scene.js';
 import {decodeCamera} from './camera-core.js';
 /// <reference lib="esnext" />
@@ -28,7 +29,7 @@ import {vec3} from '../../src/math.js';
 import {markDeformedGeometry} from '../../src/scene/geometryChanges.js';
 import {sameInstanceMembership} from '../../src/renderer/packedMeshInstances.js';
 import {hardwareOpaqueGeometryFlags} from './hwrt-eligibility.js';
-import {CONTINUATION, ERROR_CODE, VERSION, VIEWPORT, RESOURCE, KIND, FORMAT, HEADER as H, GEOMETRY as G, MESH as M, MATERIAL as MAT, LIGHT as L, CAMERA as C, BATCH as B, SETTINGS as S, PACKET_HEADER as PH, PACKET_ENTRY as PE, WRITE_ENTRY as WE, WORD_BYTES, quantizeDisplacementRange} from './layout.js';
+import {CONTINUATION, ERROR_CODE, VERSION, VIEWPORT, RESOURCE, KIND, FORMAT, HEADER as H, GEOMETRY as G, MESH as M, MATERIAL as MAT, LIGHT as L, CAMERA as C, BATCH as B, SETTINGS as S, PACKET_ENTRY as PE, WORD_BYTES, quantizeDisplacementRange} from './layout.js';
 import {nativePathIntersections} from './path-diagnostics.wgsl.js';
 import {nativeFrameFeatures, nativeFrameInputHooks} from './frame-inputs.wgsl.js';
 import type IESProfile from '../../src/scene/IESProfile.js';
@@ -98,18 +99,20 @@ export function seedMaterialGraphFallbacks(previous:number,token:number):Uint8Ar
 }
 type FloatGeometryPatch = {target: Float32Array; offset: number; data: Float32Array};
 type UintGeometryPatch = {target: Uint32Array; offset: number; data: Uint32Array};
-const pendingGeometry = new Map<number, {meshes: MeshState[]; bindings: PreparedMeshInstanceBinding[];
+const pendingGeometry = new Map<number, {dirty?: ReadonlySet<number>; meshes: MeshState[]; bindings: PreparedMeshInstanceBinding[];
   blases: BLASInstance[]; geometries: Geometry[]; emissive: EmissiveTriangle[]; rt: ArrayBuffer; autoCandidates: number;
   prepared: PreparedScene; instances: MeshInstances; tlas: FlattendBVH; floatPatches: FloatGeometryPatch[]; uintPatches: UintGeometryPatch[]}>();
 export function acceptSceneGeometry(token: number): Uint8Array {
   const state = retainedScenes.get(token), pending = pendingGeometry.get(token);
   if (!state) return new Uint8Array(new Uint32Array([2, 1, 0, 0]).buffer);
   if (!pending) return pendingTransforms.has(token) ? acceptSceneTransform(token) : new Uint8Array(new Uint32Array([2, 1, 0, 0]).buffer);
+  const previousTlas = state.tlas;
   state.meshes = pending.meshes; state.bindings = pending.bindings; state.blases = pending.blases;
   state.geometries = pending.geometries; state.emissive = pending.emissive; state.rt = pending.rt; state.autoCandidates = pending.autoCandidates;
   for (const patch of pending.floatPatches) patch.target.set(patch.data, patch.offset);
   for (const patch of pending.uintPatches) patch.target.set(patch.data, patch.offset);
   state.prepared = pending.prepared; state.instances = pending.instances; state.tlas = pending.tlas;
+  if (pending.dirty) acceptAovRefit(token, previousTlas, state, pending.dirty, true);
   retainedScenes.set(token, state); pendingGeometry.delete(token);
   return new Uint8Array(new Uint32Array([1, 0, 0, 0]).buffer);
 }
@@ -117,7 +120,7 @@ type TransformStage = {meshes: MeshState[]; bindings: PreparedMeshInstanceBindin
 type GeometryStage = {meshes: MeshState[]; prepared: PreparedScene; geometry: Geometry; sourceIndex: number; instances: MeshInstances};
 const transformStages = new Map<number, TransformStage>();
 const geometryStages = new Map<number, GeometryStage>();
-const pendingTransforms = new Map<number, {meshes: MeshState[]; bindings: PreparedMeshInstanceBinding[];
+const pendingTransforms = new Map<number, {dirty?: ReadonlySet<number>; meshes: MeshState[]; bindings: PreparedMeshInstanceBinding[];
   emissive: EmissiveTriangle[]; rt: ArrayBuffer; autoCandidates: number; instances: MeshInstances; tlas: FlattendBVH; prepared?: PreparedScene;
   blases?: BLASInstance[]; geometries?: Geometry[]; hardware?: HardwareScene; nativeLayout?: NativeLayout}>();
 type GeometryAppendStage = {meshes: MeshState[]; prepared: PreparedScene; bindings: PreparedMeshInstanceBinding[]; instances: MeshInstances;
@@ -127,8 +130,11 @@ const pendingGeometryAppends = new Map<number, GeometryAppendBuild>();
 export function acceptSceneTransform(token: number): Uint8Array {
   const state = retainedScenes.get(token), pending = pendingTransforms.get(token);
   if (!state || !pending) return new Uint8Array(new Uint32Array([2, 1, 0, 0]).buffer);
-  const previousMeshes = state.meshes;
-  const previousMeshIndices = new Map(previousMeshes.map((mesh, index) => [mesh, index]));
+  const previousMeshes = state.meshes, previousTlas = state.tlas;
+  const replacements = new Map<MeshState, MeshState>();
+  if (!pending.prepared) for (let i = 0; i < previousMeshes.length; i++) {
+    if (previousMeshes[i] !== pending.meshes[i]) replacements.set(previousMeshes[i], pending.meshes[i]);
+  }
   state.meshes = pending.meshes; state.bindings = pending.bindings;
   state.instances = pending.instances; state.tlas = pending.tlas;
   if (pending.prepared) state.prepared = pending.prepared;
@@ -141,15 +147,14 @@ export function acceptSceneTransform(token: number): Uint8Array {
   state.attributeCapacityBytes = state.nativeLayout.attributeCapacityBytes ?? state.attributeCapacityBytes;
   state.nativeLayout.instanceCount = meshInstancesLength(pending.instances);
   if (!pending.prepared) state.prepared.residentBindings = state.prepared.residentBindings.map(b => {
-      const index = previousMeshIndices.get(b.mesh) ?? -1;
-      return index < 0 || previousMeshes[index] === pending.meshes[index] ? b : {...b, mesh: pending.meshes[index]};
+      const mesh = replacements.get(b.mesh); return mesh ? {...b, mesh} : b;
     });
   state.prepared.instanceBindings = pending.bindings; state.prepared.instances = pending.instances;
   if (!pending.prepared) state.prepared.emissiveBindings = state.prepared.emissiveBindings.map(b => {
-      const index = previousMeshIndices.get(b.mesh) ?? -1;
-      return index < 0 || previousMeshes[index] === pending.meshes[index] ? b : {...b, mesh: pending.meshes[index]};
+      const mesh = replacements.get(b.mesh); return mesh ? {...b, mesh} : b;
     });
   state.emissive = pending.emissive; state.rt = pending.rt; state.autoCandidates = pending.autoCandidates;
+  if (pending.dirty) acceptAovRefit(token, previousTlas, state, pending.dirty, false);
   retainedScenes.set(token, state); pendingTransforms.delete(token);
   return new Uint8Array(new Uint32Array([1, 0, 0, 0]).buffer);
 }
@@ -894,49 +899,6 @@ function build_nativeSceneFinish(bytes: Uint8Array, token: number): Uint8Array {
   return output;
 }
 
-function resourceRecord(id: number, kind: number, length: number, width: number, height: number, layers: number, format: number): number[] {
-  const record = new Array<number>(PE.WORDS).fill(0);
-  record[PE.ID] = id; record[PE.KIND] = kind; record[PE.LENGTH] = length;
-  record[PE.WIDTH] = width; record[PE.HEIGHT] = height; record[PE.LAYERS] = layers; record[PE.FORMAT] = format;
-  return record;
-}
-
-function resourcePacket(records: number[][], parts: Uint8Array[], width: number, height: number, writeAttributes?: (output: Uint32Array) => void) {
-  let size = (PH.WORDS + records.length * PE.WORDS) * WORD_BYTES;
-  for (const record of records) size += Math.ceil(record[PE.LENGTH] / WORD_BYTES) * WORD_BYTES;
-  if (size > 0xfffffffc) throw new Error(`Prepared resource packet requires ${size} bytes; 32-bit byte offsets allow at most 4294967292 bytes. Use HWRT or reduce scene size.`);
-  const result = new Uint8Array(size), header = new Uint32Array(result.buffer);
-  header[PH.VERSION] = VERSION.RESOURCE_PACKET; header[PH.COUNT] = records.length; header[PH.WIDTH] = width; header[PH.HEIGHT] = height;
-  let offset = (PH.WORDS + records.length * PE.WORDS) * WORD_BYTES;
-  for (let i = 0; i < records.length; i++) {
-    records[i][PE.BYTE_OFFSET] = offset; header.set(records[i], PH.WORDS + i * PE.WORDS);
-    if (writeAttributes && records[i][PE.ID] === RESOURCE.ATTRIBUTES) {
-      writeAttributes(new Uint32Array(result.buffer, offset, records[i][PE.LENGTH] / WORD_BYTES));
-    } else result.set(parts[i], offset);
-    offset += Math.ceil(records[i][PE.LENGTH] / WORD_BYTES) * WORD_BYTES;
-  }
-  return result;
-}
-
-// Incremental writes carry destination byte offsets independently of payload
-// offsets. Full scene and TinyBVH request packets retain their own protocol.
-function updatePacket(records: number[][], parts: Uint8Array[], destinations: number[] = []): Uint8Array {
-  let size = (PH.WORDS + records.length * WE.WORDS) * WORD_BYTES;
-  for (const part of parts) size += Math.ceil(part.byteLength / WORD_BYTES) * WORD_BYTES;
-  if (size > 0xfffffffc) throw new Error(`Scene update requires ${size} bytes; 32-bit resource offsets allow at most 4294967292 bytes.`);
-  const result = new Uint8Array(size), words = new Uint32Array(result.buffer);
-  words.set([VERSION.RESOURCE_WRITES, records.length, 0, 0]);
-  let offset = (PH.WORDS + records.length * WE.WORDS) * WORD_BYTES;
-  for (let i = 0; i < records.length; i++) {
-    const source = records[i], at = PH.WORDS + i * WE.WORDS;
-    words[at + WE.ID] = source[PE.ID]; words[at + WE.KIND] = source[PE.KIND]; words[at + WE.LENGTH] = parts[i].byteLength;
-    words[at + WE.DESTINATION] = destinations[i] ?? 0;
-    words[at + WE.WIDTH] = source[PE.WIDTH]; words[at + WE.HEIGHT] = source[PE.HEIGHT]; words[at + WE.FORMAT] = source[PE.FORMAT];
-    words[at + WE.BYTE_OFFSET] = offset; result.set(parts[i], offset); offset += Math.ceil(parts[i].byteLength / WORD_BYTES) * WORD_BYTES;
-  }
-  return result;
-}
-
 function incrementalInstanceWrites(stage: TransformStage, dirty: ReadonlySet<number>, token: number, prepared?: PreparedScene) {
   const state = retainedScenes.get(token)!;
   prepared ??= state.prepared;
@@ -953,12 +915,15 @@ function incrementalInstanceWrites(stage: TransformStage, dirty: ReadonlySet<num
   preparationMark('update.instances.refit.end');
   for (const [id, buffer, spans] of [[RESOURCE.BVH, tlas.buffer, ranges.tlasRanges], [RESOURCE.INSTANCES, tlas.instancesBuffer ?? new ArrayBuffer(0), ranges.instanceRanges]] as const) {
     for (const span of spans) {
-      records.push(resourceRecord(id, KIND.BUFFER, span.size, 0, 0, 0, 0)); parts.push(new Uint8Array(buffer.slice(span.offset, span.offset + span.size))); destinations.push(span.offset);
+      records.push(resourceRecord(id, KIND.BUFFER, span.size, 0, 0, 0, 0)); parts.push(new Uint8Array(buffer, span.offset, span.size)); destinations.push(span.offset);
     }
   }
   let emissive = state.emissive, rt = state.rt, autoCandidates = state.autoCandidates;
   const changed = new Set<MeshState>();
-  for (let i = 0; i < state.meshes.length; i++) if (state.meshes[i] !== stage.meshes[i]) changed.add(state.meshes[i]);
+  if (state.prepared.emissiveBindings.length) for (const slot of dirty) {
+    const index = Array.isArray(state.instances) ? slot : state.instances.bindingIndices[slot];
+    changed.add(state.bindings[index].mesh);
+  }
   if (state.prepared.emissiveBindings.some(b => changed.has(b.mesh))) {
     emissive = nativeEmitters(state.emissiveCache, prepared, tlas, state.ordered, stage.bindings, stage.instances).triangles;
     preparationMark('update.emissive.end');
@@ -977,7 +942,7 @@ function incrementalInstanceWrites(stage: TransformStage, dirty: ReadonlySet<num
 }
 function incrementalTransform(stage: TransformStage, dirty: ReadonlySet<number>, token: number): Uint8Array {
   const writes = incrementalInstanceWrites(stage, dirty, token);
-  pendingTransforms.set(token, {meshes: stage.meshes, bindings: stage.bindings, instances: stage.instances,
+  pendingTransforms.set(token, {dirty, meshes: stage.meshes, bindings: stage.bindings, instances: stage.instances,
     tlas: writes.tlas, emissive: writes.emissive, rt: writes.rt, autoCandidates: writes.autoCandidates});
   return updatePacket(writes.records, writes.parts, writes.destinations);
 }
@@ -1122,12 +1087,13 @@ function prepareTransformUpdate(bytes: Uint8Array, token: number, native: boolea
       locals.set(previous, undefined);
     }
   }
-  const bindings = state.bindings.map(b => ({mesh: edited.get(b.mesh) ?? b.mesh, geometry: b.geometry,
-    blasIndex: b.blasIndex, materialIndices: b.materialIndices, displacementScale: b.displacementScale, bvhBounds: b.bvhBounds}));
+  const bindings = state.bindings.slice();
   const dirty = new Set<number>(), packed = !Array.isArray(state.instances) ? state.instances : undefined;
   for (let i = 0; i < state.bindings.length; i++) {
     const source = state.bindings[i].mesh;
-    if (!edited.has(source)) continue;
+    const mesh = edited.get(source);
+    if (!mesh) continue;
+    bindings[i] = {...bindings[i]!, mesh};
     const only = locals.get(source);
     if (!packed) { dirty.add(i); continue; }
     for (const slot of packed.bindingSlots[i] ?? []) if (!only || only.has(packed.localIndices[slot])) dirty.add(slot);
@@ -1472,6 +1438,7 @@ function prepareGeometryUpdate(bytes: Uint8Array, token: number, native: boolean
   // richer preparation record. Explicitly transfer changed BLAS references back.
   const kernel: GeometryUpdateState<MeshState> = {geometry: prepared.geometry, mergedAttributes: false, geometries, geometryRegions: regions, geometryStates,
     instanceBindings: residentBindings, blases: blases.map(blas => ({bvh: blas.bvh}))};
+  const candidates = state.hardware ? [] : affectedBlases.map(i => blases[i].bvh.buffer);
   const update = updatePreparedGeometries(kernel, new Set([geometry]), {softwareBvhs: !state.hardware, displacement});
   preparationMark('update.vertices.blas.end');
   for (let i = 0; i < blases.length; i++) blases[i].bvh = kernel.blases[i].bvh;
@@ -1524,7 +1491,9 @@ function prepareGeometryUpdate(bytes: Uint8Array, token: number, native: boolean
     add(RESOURCE.AS_CHANGED_BLASES, new Uint8Array(new Uint32Array(affectedBlases).buffer), 0, KIND.METADATA);
   }
   const sourceGeometries = state.geometries.slice(); sourceGeometries[words[1]] = geometry;
-  pendingGeometry.set(token, {meshes, bindings, blases, geometries: sourceGeometries, prepared, instances,
+  // Rebuilt software BLASes can reorder triangles even at the same byte size.
+  const stableOrder = !!state.hardware || affectedBlases.every((i, j) => blases[i].bvh.buffer === candidates[j]);
+  pendingGeometry.set(token, {dirty: stableOrder ? dirty : undefined, meshes, bindings, blases, geometries: sourceGeometries, prepared, instances,
     tlas: writes.tlas, emissive: writes.emissive, rt: writes.rt, autoCandidates: writes.autoCandidates, floatPatches, uintPatches});
   return updatePacket(writes.records, writes.parts, writes.destinations);
 }

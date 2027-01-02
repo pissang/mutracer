@@ -247,6 +247,7 @@ regressions.
 | `MUTRACER_TEST_OIDN_CUDA`, `_HIP`, `_NO_GPU` | [OIDN backend requirements](#oidn) |
 | `MUTRACER_KERNEL_FIXTURES` | [Native kernel](#shared-source-and-typed-resources) byte comparisons |
 | `MUTRACER_NATIVE_PROFILE=1` | [Preparation profile](#performance) on stderr |
+| `MUTRACER_NATIVE_GPU_TIMESTAMPS=1` | [Per-frame GPU timings and CPU waits](#cli-frame-timings) in CLI video exports |
 | `MUTRACER_GLTF_EVIDENCE` | glTF material fixture and native values for `validation/gltf-material-reference.mjs` |
 | `MUTRACER_ANIMATION_EVIDENCE` | Animation test fixtures, poses, images and report |
 | `MUTRACER_TEST_VULKAN_LIBRARY` | Optional Vulkan driver/loader library for the interop GPU test |
@@ -731,6 +732,36 @@ Validation reports the first error in descriptor order, and each bounds reductio
 retains its vertex order. `MUTRACER_NATIVE_GEOMETRY_SCANS=serial` selects the serial
 path for same-binary performance comparisons.
 
+### CLI frame timings
+
+Set `MUTRACER_NATIVE_GPU_TIMESTAMPS=1` on a video export and read
+`timing.profile` on each JSONL `frame` event. This covers ordinary, spatial
+OIDN and OIDN 3 Temporal exports. The older offline temporal filter has no
+per-output profile. Exclude frames containing warmup from steady-state
+comparisons. Run throughput measurements separately with timestamps off.
+
+- Check `status` before comparing frames. Unavailable GPU readings are
+  `null`, for example when timestamp queries are unsupported or the frame
+  exceeds the query limit. A zero stage time means no separate work was
+  recorded for that stage. `passes` counts timestamp intervals, with ordinary
+  sampling batches counted separately in `samplingBatches`.
+- `gpuRenderMs` measures beauty tracing, including any guides produced in
+  the same pass. `gpuAovMs` covers separate guide and AOV passes. When
+  `aovMerged` is true, sampling and AOV timing can overlap.
+- `gpuDenoiseMs` measures filtering. `gpuTemporalMs` covers OIDN 3 input,
+  detail and output processing. `gpuDisplayMs` covers display passes.
+  These intervals omit work such as uploads and image readback.
+- `cpuWaitMs` counts explicit waits on the submitting thread. Its `cpuWait`
+  breakdown separates completion and pacing, filter polling, scene preparation
+  and AOT replies. A worker can be computing while this thread waits.
+- For asynchronous PNGs, `timing.gpuWaitMs` covers worker wait and pixel
+  readback. `pngJoinMs` measures how long the caller spent waiting
+  for the PNG job. `profileWaitMs` measures collecting timestamp results.
+
+`timing.submitMs` spans the native call through PNG job creation, including
+synchronous waits and query submission. GPU execution and background readback
+can overlap this interval and later frames. Adding these durations would
+double-count work.
 
 ### Metal HWRT path continuation
 

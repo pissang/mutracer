@@ -208,7 +208,7 @@ impl super::Output {
         let buffers = [
             &self.accumulated,
             &self.center,
-            &self.scene,
+            &self.body.buffer,
             params,
             &self.previous_center,
         ];

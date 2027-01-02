@@ -70,7 +70,9 @@ pub(super) fn run<T: Send + 'static>(body: impl FnOnce() -> T + Send + 'static) 
     if IS_RUNTIME.get() {
         return body();
     }
-    match request(body).recv().expect("MuTracer AOT reply lost") {
+    let result = request(body);
+    let _wait = crate::profiling::frame::waiting(crate::profiling::frame::Reason::Aot);
+    match result.recv().expect("MuTracer AOT reply lost") {
         Ok(value) => value,
         Err(panic) => std::panic::resume_unwind(panic),
     }
@@ -122,6 +124,7 @@ pub(super) fn call_with_loss<T: Send + 'static>(
         check.check().map_err(|e| e.to_string())?;
         body().map_err(|e| e.to_string())
     });
+    let _wait = crate::profiling::frame::waiting(crate::profiling::frame::Reason::Aot);
     loop {
         check_loss()?;
         loss.check()?;

@@ -1,6 +1,11 @@
 //! Lightweight monotonic counters for deterministic per-frame complexity guards.
 use std::sync::atomic::{AtomicU64, Ordering};
 
+static AOV_CALLS: AtomicU64 = AtomicU64::new(0);
+static AOV_BODY_ALLOCATIONS: AtomicU64 = AtomicU64::new(0);
+static AOV_BODY_COPY_BYTES: AtomicU64 = AtomicU64::new(0);
+static AOV_INSTANCE_VISITS: AtomicU64 = AtomicU64::new(0);
+static AOV_TOPOLOGY_VISITS: AtomicU64 = AtomicU64::new(0);
 static AOV_FFI_BYTES: AtomicU64 = AtomicU64::new(0);
 static AOV_UPLOAD_BYTES: AtomicU64 = AtomicU64::new(0);
 static AOV_BUFFER_CREATES: AtomicU64 = AtomicU64::new(0);
@@ -10,6 +15,11 @@ static SCENE_REVISION_HASH_BYTES: AtomicU64 = AtomicU64::new(0);
 #[cfg(test)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Snapshot {
+    pub aov_calls: u64,
+    pub aov_body_allocations: u64,
+    pub aov_body_copy_bytes: u64,
+    pub aov_instance_visits: u64,
+    pub aov_topology_visits: u64,
     pub aov_ffi_bytes: u64,
     pub aov_upload_bytes: u64,
     pub aov_buffer_creates: u64,
@@ -21,6 +31,19 @@ pub(crate) struct Snapshot {
 impl Snapshot {
     pub(crate) fn since(self, before: Self) -> Self {
         Self {
+            aov_calls: self.aov_calls.saturating_sub(before.aov_calls),
+            aov_body_allocations: self
+                .aov_body_allocations
+                .saturating_sub(before.aov_body_allocations),
+            aov_body_copy_bytes: self
+                .aov_body_copy_bytes
+                .saturating_sub(before.aov_body_copy_bytes),
+            aov_instance_visits: self
+                .aov_instance_visits
+                .saturating_sub(before.aov_instance_visits),
+            aov_topology_visits: self
+                .aov_topology_visits
+                .saturating_sub(before.aov_topology_visits),
             aov_ffi_bytes: self.aov_ffi_bytes.saturating_sub(before.aov_ffi_bytes),
             aov_upload_bytes: self
                 .aov_upload_bytes
@@ -39,6 +62,11 @@ impl Snapshot {
 #[cfg(test)]
 pub(crate) fn snapshot() -> Snapshot {
     Snapshot {
+        aov_calls: AOV_CALLS.load(Ordering::Relaxed),
+        aov_body_allocations: AOV_BODY_ALLOCATIONS.load(Ordering::Relaxed),
+        aov_body_copy_bytes: AOV_BODY_COPY_BYTES.load(Ordering::Relaxed),
+        aov_instance_visits: AOV_INSTANCE_VISITS.load(Ordering::Relaxed),
+        aov_topology_visits: AOV_TOPOLOGY_VISITS.load(Ordering::Relaxed),
         aov_ffi_bytes: AOV_FFI_BYTES.load(Ordering::Relaxed),
         aov_upload_bytes: AOV_UPLOAD_BYTES.load(Ordering::Relaxed),
         aov_buffer_creates: AOV_BUFFER_CREATES.load(Ordering::Relaxed),
@@ -65,4 +93,24 @@ pub(crate) fn record_aov_submit() {
 
 pub(crate) fn record_scene_revision_hash_bytes(bytes: u64) {
     SCENE_REVISION_HASH_BYTES.fetch_add(bytes, Ordering::Relaxed);
+}
+
+pub(crate) fn record_aov_calls(n: u64) {
+    AOV_CALLS.fetch_add(n, Ordering::Relaxed);
+}
+
+pub(crate) fn record_aov_body_allocations(n: u64) {
+    AOV_BODY_ALLOCATIONS.fetch_add(n, Ordering::Relaxed);
+}
+
+pub(crate) fn record_aov_body_copy_bytes(n: u64) {
+    AOV_BODY_COPY_BYTES.fetch_add(n, Ordering::Relaxed);
+}
+
+pub(crate) fn record_aov_instance_visits(n: u64) {
+    AOV_INSTANCE_VISITS.fetch_add(n, Ordering::Relaxed);
+}
+
+pub(crate) fn record_aov_topology_visits(n: u64) {
+    AOV_TOPOLOGY_VISITS.fetch_add(n, Ordering::Relaxed);
 }

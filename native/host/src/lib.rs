@@ -459,13 +459,13 @@ impl GpuDevice {
         [limits.max_texture_dimension_2d.min(16384), bindings]
     }
     fn wait(device: &wgpu::Device) -> Result<()> {
+        let _wait = profiling::frame::wait();
         device.poll(wgpu::PollType::Wait {
             submission_index: None,
             timeout: Some(Duration::from_secs(30)),
         })?;
         Ok(())
     }
-
     /// Wraps a host-owned device without replacing its device-loss callback.
     fn on_device(
         adapter: &wgpu::Adapter,

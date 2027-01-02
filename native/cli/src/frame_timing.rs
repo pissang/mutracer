@@ -5,6 +5,7 @@ use crate::{
     shot::Denoise,
 };
 use mutracer_native::api::{self, PngCompression, PngEncoding};
+use mutracer_native::scene_api::viewer_support::{PendingFrame, profile_frame};
 use serde_json::{Value, json};
 use std::time::Instant;
 
@@ -20,7 +21,37 @@ fn ms(since: Instant) -> f64 {
 
 pub enum Capture {
     Ready(Vec<u8>, Value),
-    Encoding(PngEncoding, Value),
+    Encoding(TimedPng, Value),
+}
+
+pub struct TimedPng {
+    job: PngEncoding,
+    profile: Option<PendingFrame>,
+}
+
+impl From<PngEncoding> for TimedPng {
+    fn from(job: PngEncoding) -> Self {
+        Self { job, profile: None }
+    }
+}
+
+impl TimedPng {
+    pub fn is_finished(&self) -> bool {
+        self.job.is_finished()
+    }
+
+    pub fn finish(self, timing: &mut Value) -> Result<Vec<u8>> {
+        let start = Instant::now();
+        let result = self.job.wait_with_timing().map_err(crate::temporal::gpu)?;
+        let join_ms = ms(start);
+        timing["gpuWaitMs"] = json!(result.gpu_wait_ms);
+        timing["encodeMs"] = json!(result.encode_ms);
+        if let Some(profile) = self.profile {
+            timing["profile"] = profile.finish();
+            timing["profile"]["pngJoinMs"] = json!(join_ms);
+        }
+        Ok(result.bytes)
+    }
 }
 
 impl Renderer {
@@ -108,6 +139,23 @@ impl Renderer {
         settings: Settings,
         frame: u32,
         compression: PngCompression,
+    ) -> Result<TimedPng> {
+        self.profile_png(|renderer| renderer.submit_png(settings, frame, compression))
+    }
+
+    pub fn profile_png(
+        &mut self,
+        submit: impl FnOnce(&mut Self) -> Result<PngEncoding>,
+    ) -> Result<TimedPng> {
+        let (job, profile) = profile_frame(&self.engine.clone(), || submit(self))?;
+        Ok(TimedPng { job, profile })
+    }
+
+    fn submit_png(
+        &mut self,
+        settings: Settings,
+        frame: u32,
+        compression: PngCompression,
     ) -> Result<PngEncoding> {
         let options = self.convergence_options(settings, frame)?;
         let _permit = self.frame_permit()?;
@@ -155,12 +203,22 @@ impl Renderer {
             let timing = json!({"prepareMs":prepare_ms,"submitMs":ms(started)});
             return Ok(Capture::Encoding(job, timing));
         }
-        self.converge(settings, frame)?;
-        let converge_ms = ms(started);
-        let encoding = Instant::now();
-        let image = self.encode(settings)?;
-        let timing =
-            json!({"prepareMs":prepare_ms,"convergeMs":converge_ms,"encodeMs":ms(encoding)});
+        let ((image, mut timing), profile) = profile_frame(
+            &self.engine.clone(),
+            || -> Result<_> {
+                self.converge(settings, frame)?;
+                let converge_ms = ms(started);
+                let encoding = Instant::now();
+                let image = self.encode(settings)?;
+                Ok((
+                    image,
+                    json!({"prepareMs":prepare_ms,"convergeMs":converge_ms,"encodeMs":ms(encoding)}),
+                ))
+            },
+        )?;
+        if let Some(profile) = profile {
+            timing["profile"] = profile.finish();
+        }
         Ok(Capture::Ready(image, timing))
     }
 }

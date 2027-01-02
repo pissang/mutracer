@@ -72,7 +72,7 @@ impl Capture {
         beauty: Option<&crate::api::DenoiseBuffers>,
         flat_background: [f32; 4],
         aov_samples: u32,
-        mut scene_words: Vec<u32>,
+        scene: wgpu::Buffer,
         metadata: &FrameMetadata,
         previous: Option<&FrameMetadata>,
         resources: &GpuFrameResources,
@@ -109,16 +109,9 @@ impl Capture {
         resolve.copy_buffer_to_buffer(albedo, plane, &material, 0, records);
         resolve.copy_buffer_to_buffer(normal, plane, &receivers, 0, records);
 
-        shift_projection(&mut scene_words[20..36], metadata.jitter_pixels, size);
         let correction = previous.map_or([0.; 2], |prior| {
-            shift_projection(&mut scene_words[..16], prior.jitter_pixels, size);
             std::array::from_fn(|axis| prior.jitter_pixels[axis] - metadata.jitter_pixels[axis])
         });
-        let scene = initialize(
-            "Viewport AOV correspondence",
-            bytemuck::cast_slice(&scene_words),
-            wgpu::BufferUsages::STORAGE,
-        );
         // Streaming guide strips need their inputs committed first. Other
         // backends keep the copies, guide passes and resolve in one encoder.
         let streaming = strips.streaming();
@@ -170,7 +163,7 @@ impl Capture {
                             encoder.as_mut().unwrap_or(&mut resolve),
                             [scene_groups[0], scene_groups[1], frame_group, &group],
                             grid,
-                            crate::profiling::viewer::Stage::Temporal,
+                            crate::profiling::viewer::Stage::Guides,
                             label,
                         );
                         encoder.map(wgpu::CommandEncoder::finish)
@@ -267,7 +260,7 @@ impl Capture {
             entries: &entries,
         });
         let mut pass =
-            crate::profiling::viewer::pass(&mut resolve, crate::profiling::viewer::Stage::Temporal);
+            crate::profiling::viewer::pass(&mut resolve, crate::profiling::viewer::Stage::Guides);
         pass.set_pipeline(&self.resolve);
         pass.set_bind_group(0, &bind, &[]);
         pass.dispatch_workgroups(size[0].div_ceil(8), size[1].div_ceil(8), 1);
@@ -281,7 +274,7 @@ impl Capture {
 // Same clip-space translation as WebGPU jitteredProjection, with native
 // metadata's top-down pixel Y. The AOV center uses the jittered raster and
 // resolve removes the image shifts to obtain OIDN's unjittered motion.
-fn shift_projection(words: &mut [u32], jitter: [f32; 2], size: [u32; 2]) {
+pub(super) fn shift_projection(words: &mut [u32], jitter: [f32; 2], size: [u32; 2]) {
     for column in words.chunks_exact_mut(4) {
         let w = f32::from_bits(column[3]);
         column[0] = (f32::from_bits(column[0]) - 2. * jitter[0] / size[0] as f32 * w).to_bits();

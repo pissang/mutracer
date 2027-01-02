@@ -7,7 +7,6 @@ use crate::gpu_schedule::{TEMPORAL_BEAUTY, WorkloadKind};
 use crate::sampling_batch::dispatch::{Raster, Trace};
 use crate::{CachedPipeline, GpuScene, Result, compile_pipeline, layout, storage_layout};
 use std::sync::Arc;
-use wgpu::util::DeviceExt;
 
 #[path = "bindings.rs"]
 mod bindings;
@@ -206,7 +205,8 @@ impl FrameProducer {
         {
             return Err("Frame producer device/camera/trace mismatch".into());
         }
-        let packed: Vec<_> = bytemuck::pod_collect_to_vec::<u8, f32>(camera);
+        let mut packed = [0f32; 40];
+        bytemuck::cast_slice_mut(&mut packed)[..camera.len()].copy_from_slice(camera);
         if packed[32] != metadata.camera.aperture_radius {
             return Err("Frame camera metadata does not match the actual aperture".into());
         }
@@ -253,7 +253,7 @@ impl FrameProducer {
         // These guides have per-pixel validity. Their presence never promotes
         // missing motion/path data into a declaration of complete RR inputs.
         metadata.capabilities.camera_motion = Support::Ready;
-        metadata.capabilities.rigid_motion = if geometry.aov_words.is_empty() {
+        metadata.capabilities.rigid_motion = if geometry.aov.is_none() {
             Support::Unverified
         } else {
             Support::Ready
@@ -368,22 +368,22 @@ impl FrameProducer {
                 &scene.buffers[&layout::resource::LIGHT_UNIFORM],
             ],
         );
-        let stable = !geometry.aov_words.is_empty();
-        let previous = history.previous_snapshot().filter(|previous| {
+        let stable = geometry.aov.is_some();
+        let previous_frame = history.previous_snapshot().cloned();
+        let previous = previous_frame.as_ref().filter(|previous| {
             history.projection_compatible(&previous.metadata.camera, &metadata.camera)
                 && previous.metadata.input_extent == size
                 && (stable
                     || (previous.metadata.scene_revision == metadata.scene_revision
                         && Arc::ptr_eq(&previous.geometry.publication, &geometry.publication)))
         });
-        let metadata_words = if stable {
-            crate::aov::reproject_metadata(
-                &geometry.aov_words,
-                previous.map(|p| p.geometry.aov_words.as_slice()),
-            )
-        } else {
-            vec![0; 52]
-        };
+        let correspondence = history.correspondence_buffer(
+            gpu,
+            &geometry,
+            &metadata,
+            previous.map(AsRef::as_ref),
+            self.viewport.is_some(),
+        )?;
         let raster = Raster::new(size, layout::continuation::EDGE as u32)
             .with_trace(&self.trace.pipeline, scene.continuation.as_ref());
         let mut tile_uniforms = Vec::new();
@@ -424,7 +424,7 @@ impl FrameProducer {
                 &metadata,
                 previous.filter(|p| p.resources.pixel_records.is_some()),
                 stable,
-                &metadata_words,
+                correspondence.clone(),
                 &mut strips,
                 &mut commands,
                 &mut resolve,
@@ -501,7 +501,7 @@ impl FrameProducer {
                 scene.beauty.as_ref(),
                 display.flat_background,
                 aov_samples,
-                metadata_words,
+                correspondence,
                 &metadata,
                 previous.map(|p| &p.metadata),
                 &resources,
@@ -545,7 +545,7 @@ impl FrameProducer {
         metadata: &FrameMetadata,
         previous: Option<&Arc<Snapshot<GpuFrameResources>>>,
         stable: bool,
-        metadata_words: &[u32],
+        motion_metadata: wgpu::Buffer,
         strips: &mut FrameStrips,
         commands: &mut Vec<wgpu::CommandBuffer>,
         resolve: &mut wgpu::CommandEncoder,
@@ -586,13 +586,6 @@ impl FrameProducer {
             return aborted;
         };
         let records = allocate(pixels * size_of::<FramePixelRecord>() as u64);
-        let motion_metadata = gpu
-            .device
-            .create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                label: Some("Frame stable transforms"),
-                contents: bytemuck::cast_slice(metadata_words),
-                usage: wgpu::BufferUsages::STORAGE,
-            });
         let stable_ids = allocate(pixels * 16);
         let empty_ids = allocate(16);
         let previous_ids = previous
@@ -706,7 +699,8 @@ impl FrameProducer {
             entries: &resolve_entries,
         });
         {
-            let mut pass = resolve.begin_compute_pass(&Default::default());
+            let mut pass =
+                crate::profiling::viewer::pass(resolve, crate::profiling::viewer::Stage::Guides);
             pass.set_pipeline(pipeline);
             pass.set_bind_group(0, &resolve_group, &[]);
             pass.dispatch_workgroups(size[0].div_ceil(8), size[1].div_ceil(8), 1);

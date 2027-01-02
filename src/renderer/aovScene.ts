@@ -64,7 +64,8 @@ export function writeAovCamera(words: Uint32Array, frame: AovCameraFrame, projec
   if (previous?.cameraEye && previous.cameraForward) { floats.set(previous.cameraEye, 44); floats.set(previous.cameraForward, 48); }
 }
 export function packAovScene(source: AovSceneSource, tlas: FlattendBVH, camera: Camera,
-  width: number, height: number, history: AovHistory, primitiveIds?: Uint32Array, includePrimitives = true, projectionMatrix = camera.getProjectionMatrix(width / height)): {words: Uint32Array; frame: AovFrameSnapshot} {
+  width: number, height: number, history: AovHistory, primitiveIds?: Uint32Array, includePrimitives = true, projectionMatrix = camera.getProjectionMatrix(width / height),
+  storage?: {prefix: number; suffix: number; sourceSlots: Uint32Array}): {words: Uint32Array; frame: AovFrameSnapshot} {
   const order = aovInstanceOrder(tlas);
   const instances = source.instances;
   const geometryVersions = history.captureDeformation ? new Map(source.geometries.map(g => [geometryId(g), g.version])) : undefined;
@@ -73,6 +74,7 @@ export function packAovScene(source: AovSceneSource, tlas: FlattendBVH, camera: 
   const records: AovInstanceSnapshot[] = [];
   for (let gpuIndex = 0; gpuIndex < order.length; gpuIndex++) {
     const index = order[gpuIndex];
+    if (storage) storage.sourceSlots[index] = gpuIndex;
     const binding = source.instanceBindings[instances instanceof PackedMeshInstances ? instances.bindingIndices[index] : index];
     const mesh = binding.mesh, geometry = mesh.geometry;
     records.push({object: validateAovId(mesh.aovId), instance: instances instanceof PackedMeshInstances ? instances.localIndices[index] : 0,
@@ -98,7 +100,11 @@ export function packAovScene(source: AovSceneSource, tlas: FlattendBVH, camera: 
     const geometry = source.geometries.find(item => geometryId(item) === geometryIdValue)!;
     snapshotWords += geometry.position.array.length;
   }
-  const words = new Uint32Array(primitiveOffset + primitiveTailWords + snapshotWords), floats = new Float32Array(words.buffer);
+  // Native packets surround the same scene layout with framing and position snapshots.
+  const length = primitiveOffset + primitiveTailWords + snapshotWords;
+  const words = storage ? new Uint32Array(new ArrayBuffer((storage.prefix + length + storage.suffix) * 4), storage.prefix * 4, length)
+    : new Uint32Array(length);
+  const floats = new Float32Array(words.buffer, words.byteOffset, length);
   words[16] = materialOffset; words[17] = primitiveOffset;
   writeAovCamera(words, frame as AovCameraFrame, projectionMatrix, history.previous(frame));
   const objectIds = new Set<number>();
@@ -133,8 +139,8 @@ export function packAovScene(source: AovSceneSource, tlas: FlattendBVH, camera: 
     }
   };
   if (!includePrimitives) {fillSnapshots(); return {words, frame};}
-  words.fill(0xffffffff, primitiveOffset);
   if(primitiveIds){words.set(primitiveIds,primitiveOffset);fillSnapshots();return {words,frame};}
+  words.fill(0xffffffff, primitiveOffset);
   let base = tlas.buffer.byteLength / 16;
   source.blases.forEach((blas, index) => {
     const bvh = new Uint32Array(blas.bvh.buffer), indices = source.geometries[index].indexArray;

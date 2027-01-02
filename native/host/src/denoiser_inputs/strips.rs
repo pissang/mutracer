@@ -185,7 +185,10 @@ impl<'a> FrameStrips<'a> {
             if !self.raster.fragment
                 && let Some(interval) = self.pressure.yield_interval()
             {
-                std::thread::sleep(interval);
+                crate::profiling::frame::sleep(
+                    crate::profiling::frame::Reason::Completion,
+                    interval,
+                );
             }
             let Some(command) = encode(&(self.group)(row), grid) else {
                 // This pass was appended to the caller's resolve encoder.

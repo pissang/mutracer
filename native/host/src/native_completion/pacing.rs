@@ -148,6 +148,7 @@ pub(crate) fn pace_current_recording(_limit: usize, mut _retired: impl FnMut(Str
             }
             let wait = pending.len().saturating_sub(_limit.saturating_sub(1));
             for cb in pending.into_iter().take(wait) {
+                let _wait = crate::profiling::frame::wait();
                 cb.waitUntilCompleted();
                 if cb.status() == Status::Error {
                     return true;
