@@ -241,7 +241,9 @@ impl Output {
         self.gpu.loss.check()?;
         let center_only = mask & 31 == 0 || mask & (1 << 31) != 0;
         let single_sample = center_only || samples <= self.samples + 1;
-        let raster = Raster::new(self.size, 8).with_fragment(query.fragment);
+        let raster = Raster::new(self.size, layout::continuation::EDGE as u32)
+            .with_fragment(query.fragment)
+            .with_query_slots(query.material.as_ref().map(|m| m.slots()));
         let sweep = raster.sweep(
             &self.gpu,
             WorkloadKind::SurfaceAov,

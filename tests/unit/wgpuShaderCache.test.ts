@@ -6,6 +6,7 @@ function fixture() {
     createShaderModule: vi.fn(() => ({})),
     createBindGroupLayout: vi.fn(() => ({})),
     createPipelineLayout: vi.fn(() => ({})),
+    createComputePipeline: vi.fn(() => ({})),
     createComputePipelineAsync: vi.fn(async () => ({}))
   };
   const cache = new WGPUShaderCache(device as unknown as GPUDevice);
@@ -49,6 +50,16 @@ describe('WebGPU pipeline reuse', () => {
     expect(b).toBe(a);
     await a;
     expect(device.createComputePipelineAsync).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps synchronous control pipelines separate for different scene layouts', () => {
+    const { device, cache, descriptor } = fixture();
+    const d = descriptor();
+    const first = cache.createComputePipeline(d);
+    expect(cache.createComputePipeline({ ...d, layout: {} as GPUPipelineLayout })).not.toBe(first);
+    expect(cache.createComputePipeline({ ...d, layout: 'auto' })).not.toBe(first);
+    expect(cache.createComputePipeline(descriptor())).toBe(first);
+    expect(device.createComputePipeline).toHaveBeenCalledTimes(3);
   });
 
   it('distinguishes source, layout, entry point and specialization values', async () => {

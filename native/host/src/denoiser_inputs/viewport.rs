@@ -75,7 +75,7 @@ impl Capture {
         previous: Option<&FrameMetadata>,
         resources: &GpuFrameResources,
     ) -> Vec<wgpu::Buffer> {
-        let material_query = strips.material_query.take();
+        let material_query = strips.begin_queries();
         let query = material_query.as_ref();
         let mut resolve = resolve;
         let size = metadata.input_extent;

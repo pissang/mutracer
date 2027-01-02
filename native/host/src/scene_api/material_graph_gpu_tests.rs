@@ -715,13 +715,14 @@ mod textures;
 #[test]
 #[ignore = "requires real GPU, ray queries and OIDN 3"]
 fn queued_aov_graph_hits_resume_through_cutouts_and_fog() {
-    use crate::aov::queue::QUERY_PASSES;
+    use crate::aov::queue::{QUERY_PASSES, QUERY_SCENE_BINDS};
     use crate::api::{
         AovResolution, Backend, Camera, ConvergeOptions, Engine, EngineOptions,
         Oidn3TemporalOptions, PixelKind, Render, RenderSettings, RenderSize,
     };
     use crate::scene_api::{SceneVolume, VolumeBounds};
     let _lock = crate::abi_test_lock();
+    let binds = || QUERY_SCENE_BINDS.load(std::sync::atomic::Ordering::Relaxed);
     let count = || QUERY_PASSES.load(std::sync::atomic::Ordering::Relaxed);
     for backend in [Backend::Software, Backend::Hardware] {
         let engine = Engine::new(EngineOptions { backend }).unwrap();
@@ -810,15 +811,16 @@ fn queued_aov_graph_hits_resume_through_cutouts_and_fog() {
             &engine,
             RenderSettings {
                 max_samples: 4,
-                ..RenderSettings::fixed(71, 39)
+                ..RenderSettings::fixed(320, 184)
             },
         )
         .unwrap();
         let mut sequence = Oidn3TemporalOptions::default()
             .begin_with_warmup(&render, 0)
             .unwrap();
-        for samples in [1, 4, 1] {
+        for (index, samples) in [1, 4, 1].into_iter().enumerate() {
             let before = count();
+            let scene_binds = binds();
             let mut options = ConvergeOptions::new(samples);
             camera.world_matrix[12] += 0.01;
             options.camera = Some(camera);
@@ -828,6 +830,16 @@ fn queued_aov_graph_hits_resume_through_cutouts_and_fog() {
                 count() >= before + 2,
                 "{backend:?} temporal guides skipped the queue"
             );
+            let bound = binds() - scene_binds;
+            if backend == Backend::Software && index == 0 {
+                // Two primary sweeps, each with all 32 alpha layers. The cold
+                // 20K guide budget would encode three chains per sweep.
+                assert_eq!(bound, 2);
+                assert_eq!(
+                    count() - before,
+                    2 * crate::layout::continuation::QUERY_LAYERS
+                );
+            }
             let pixels = render.read_pixels(PixelKind::Denoised).unwrap();
             assert!(pixels.data.iter().all(|v| v.is_finite()));
             assert!(pixels.data.chunks_exact(4).any(|p| p[0] > 0.));

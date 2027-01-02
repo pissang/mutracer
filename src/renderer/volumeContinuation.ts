@@ -37,25 +37,28 @@ export function graphQueueBytes(limits: GPUSupportedLimits, stride: number, widt
   return graphHeader + slots * stride;
 }
 
-function createStages(device: GPUDevice, edge: number, buffer: GPUBuffer, args: GPUBuffer, graph: boolean) {
+interface MaterialControls {index: number; layout: GPUPipelineLayout}
+
+function createStages(device: GPUDevice, edge: number, buffer: GPUBuffer, args: GPUBuffer, controls?: MaterialControls) {
+  const index = controls?.index ?? 0;
   const cache = getTargetShaderCache(device);
-  const module = cache.createShaderModule({label: 'Volume continuation dispatch', code: continuationDispatch(edge, false, graph)});
+  const module = cache.createShaderModule({label: 'Volume continuation dispatch', code: continuationDispatch(edge, false, !!controls, index)});
   function stage(entryPoint: string, buffers: GPUBuffer[]) {
-    const pipeline = cache.createComputePipeline({layout: 'auto', compute: {module, entryPoint}});
+    const pipeline = cache.createComputePipeline({layout: controls?.layout ?? 'auto', compute: {module, entryPoint}});
     const group = device.createBindGroup({
-      layout: pipeline.getBindGroupLayout(0),
+      layout: pipeline.getBindGroupLayout(index),
       entries: buffers.map((buffer, binding) => ({binding, resource: {buffer}}))
     });
     return (pass: GPUComputePassEncoder) => {
       pass.setPipeline(pipeline);
-      pass.setBindGroup(0, group);
+      pass.setBindGroup(index, group);
       pass.dispatchWorkgroups(1);
     };
   }
-  return {reset: stage('reset', [buffer]), prepare: stage('prepare', [buffer, args])};
+  return {controls, reset: stage('reset', controls ? [buffer, args] : [buffer]), prepare: stage('prepare', [buffer, args])};
 }
 
-function createContinuation(device: GPUDevice, edge: number, mode: TraceContinuation | 'material', size: number) {
+function createContinuation(device: GPUDevice, edge: number, mode: TraceContinuation | 'material', size: number, controls?: MaterialControls) {
   const usage = GPUBufferUsage.STORAGE | (mode === 'count' || mode === 'material' ? GPUBufferUsage.COPY_SRC : 0);
   const buffer = device.createBuffer({label: 'Volume continuation', size, usage});
   let indirect: GPUBuffer | undefined;
@@ -64,7 +67,7 @@ function createContinuation(device: GPUDevice, edge: number, mode: TraceContinua
       label: 'Volume continuation arguments', size: argsBytes, usage: usage | GPUBufferUsage.INDIRECT
     });
     return {
-      ...createStages(device, edge, buffer, args, mode === 'material'), mode, buffer, args, bytes: size + argsBytes,
+      ...createStages(device, edge, buffer, args, controls), mode, buffer, args, bytes: size + argsBytes,
       dispose() { buffer.destroy(); args.destroy(); }
     };
   } catch (error) {
@@ -83,9 +86,16 @@ export class ContinuationResources {
     if (!request) return this.dispose();
     const mode = typeof request === 'string' ? request : 'material';
     const size = typeof request === 'string' ? bufferBytes : graphQueueBytes(device.limits, request.stride, width, height);
-    if (this.current?.mode === mode && this.current.buffer.size === size) return;
+    const controls = typeof request === 'string' ? undefined : request.controls;
+    const current = this.current;
+    if (current?.mode === mode && current.buffer.size === size) {
+      if (current.controls?.layout !== controls?.layout) {
+        this.current = {...current, ...createStages(device, edge, current.buffer, current.args, controls)};
+      }
+      return;
+    }
     this.dispose();
-    this.current = createContinuation(device, edge, mode, size);
+    this.current = createContinuation(device, edge, mode, size, controls);
   }
 
   dispose() {
@@ -94,12 +104,8 @@ export class ContinuationResources {
   }
 }
 
-function bindTrace(pass: GPUComputePassEncoder, pipeline: GPUComputePipeline, groups: GPUBindGroup[]) {
-  pass.setPipeline(pipeline);
-  for (let i = 0; i < groups.length; i++) pass.setBindGroup(i, groups[i]);
-}
-
 export interface MaterialStages {
+  controls: MaterialControls;
   stages: readonly GPUComputePipeline[];
   stride: number;
   paired: boolean;
@@ -107,10 +113,10 @@ export interface MaterialStages {
 }
 
 export function materialStages(stages: GPUComputePipeline[],
-  hooks: import('./wgsl/materialShaderHooks.js').MaterialShaderHooks, guide?: GPUComputePipeline): MaterialStages {
+  hooks: import('./wgsl/materialShaderHooks.js').MaterialShaderHooks, controls: MaterialControls, guide?: GPUComputePipeline): MaterialStages {
   const stride = hooks.graphStride;
   if (!stride) throw new Error('Deferred materials require a queue record size.');
-  return {stages, stride, guide, paired: !!hooks.queuedPair};
+  return {stages, controls, stride, guide, paired: !!hooks.queuedPair};
 }
 
 interface MaterialDispatch {
@@ -129,8 +135,11 @@ interface MaterialDispatch {
 export function dispatchTrace(pass: GPUComputePassEncoder, pipeline: GPUComputePipeline,
   groups: GPUBindGroup[], width: number, height: number, edge: number,
   queue?: ReturnType<typeof createContinuation>, owner?: object, material?: MaterialDispatch) {
+  const slot = queue?.controls?.index ?? 0;
+  for (let i = 0; i < slot; i++) pass.setBindGroup(i, groups[i]);
   queue?.reset(pass);
-  bindTrace(pass, pipeline, groups);
+  pass.setPipeline(pipeline);
+  for (let i = slot; i < groups.length; i++) pass.setBindGroup(i, groups[i]);
   if (owner) researchTransport()?.capture(owner);
   pass.dispatchWorkgroups(Math.ceil(width / edge), Math.ceil(height / edge), 1);
   if (!queue) return;
@@ -140,9 +149,7 @@ export function dispatchTrace(pass: GPUComputePassEncoder, pipeline: GPUComputeP
   const waves = Math.min(limit, material?.waveBudget || limit);
   for (let i = 0; i < waves; i++) {
     queue.prepare(pass);
-    // Prepare replaces only group zero. All trace and material pipelines
-    // share the remaining groups for the lifetime of this compute pass.
-    pass.setBindGroup(0, groups[0]);
+    pass.setBindGroup(slot, groups[slot]);
     if (material) for (const graph of material.stages) {
       pass.setPipeline(graph);
       pass.dispatchWorkgroupsIndirect(queue.args, 0);

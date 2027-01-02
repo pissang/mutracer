@@ -42,9 +42,9 @@ export function queryBinding(queued?: QueryQueue): GPUBindGroupEntry[] {
 
 export function dispatchQuery(pass: GPUComputePassEncoder, pipeline: GPUComputePipeline, groups: GPUBindGroup[],
   groupIndex: number, output: GPUBindGroup, x: number, y: number, queued?: QueryQueue) {
+  for (let i = 0; i < groupIndex; i++) pass.setBindGroup(i, groups[i]);
   queued?.queue.reset(pass);
   pass.setPipeline(pipeline);
-  for (let i = 0; i < groupIndex; i++) pass.setBindGroup(i, groups[i]);
   pass.setBindGroup(groupIndex, output);
   pass.dispatchWorkgroups(x, y);
   if (!queued) return;
@@ -53,7 +53,6 @@ export function dispatchQuery(pass: GPUComputePassEncoder, pipeline: GPUComputeP
   // evaluates the same hit records with the installed beauty graph pipelines.
   for (let wave = 0; wave < queryWaves(layered); wave++) {
     queue.prepare(pass);
-    pass.setBindGroup(0, groups[0]);
     pass.setBindGroup(groupIndex, groups[groupIndex]);
     for (const evaluator of material.stages) {
       pass.setPipeline(evaluator);

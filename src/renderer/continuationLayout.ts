@@ -92,7 +92,7 @@ export function queryWaves(layered: boolean) { return layered ? QUERY_LAYERS : 1
 // wave must mark the indirect pass as a resume.
 export const resumeWidth = 1024;
 export const drawArgsBytes = 4 * Uint32Array.BYTES_PER_ELEMENT;
-export function continuationDispatch(edge: number, includeDraw = false, graph = false) {
+export function continuationDispatch(edge: number, includeDraw = false, graph = false, controlGroup = 0) {
   const lanes = edge * edge;
   const computeOffset = drawArgsBytes / Uint32Array.BYTES_PER_ELEMENT;
   // Tickets are cumulative. A path can enqueue at most once per wave.
@@ -106,8 +106,8 @@ export function continuationDispatch(edge: number, includeDraw = false, graph = 
     struct Header {${queueHeaderFields}
       ${graph ? graphCounters + ' ' : ''}records: array<array<vec4u, ${(graph ? compactHitGraphStride : CONTINUATION_BYTES) / 16}>>
     }
-    @group(0) @binding(0) var<storage, read_write> q: Header;
-    @group(0) @binding(1) var<storage, read_write> args: array<u32>;
+    @group(${controlGroup}) @binding(0) var<storage, read_write> q: Header;
+    @group(${controlGroup}) @binding(1) var<storage, read_write> args: array<u32>;
     @compute @workgroup_size(${graph ? graphBins : 1}) fn reset(@builtin(local_invocation_index) lane: u32) {${graph ? `
       atomicStore(&q.bins[lane], 0u);
       if (lane != 0u) { return; }` : ''}

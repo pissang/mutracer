@@ -1,5 +1,6 @@
 //! Each query owns its hits, but can borrow the beauty queue between sweeps.
 //! Finish every wave before another strip, sample or beauty pass resets it.
+use crate::layout::group::{FRAME, OUTPUT, SCENE, TEXTURES};
 use crate::{
     RayPipeline, continuation, fragment_hwrt, layout::continuation as wire, profiling::viewer,
     sampling_batch::dispatch::Grid,
@@ -37,6 +38,10 @@ impl MaterialQuery {
         })
     }
 
+    pub(crate) fn slots(&self) -> u32 {
+        self.dispatch.slots
+    }
+
     pub(super) fn binding_key(&self) -> (wgpu::Buffer, u32) {
         (self.paths.clone(), self.dispatch.slots)
     }
@@ -50,9 +55,14 @@ impl MaterialQuery {
         #[cfg(test)]
         QUERY_PASSES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         self.dispatch.prepare(pass);
-        for (i, group) in groups.into_iter().chain([&self.output]).enumerate() {
-            pass.set_bind_group(i as u32, group, &[]);
+        // Fragment queries start a fresh compute pass. Compute queries
+        // retain the scene and frame across all graph and resume waves.
+        if self.fragment {
+            pass.set_bind_group(SCENE as u32, groups[SCENE], &[]);
+            pass.set_bind_group(FRAME as u32, groups[FRAME], &[]);
         }
+        pass.set_bind_group(TEXTURES as u32, groups[TEXTURES], &[]);
+        pass.set_bind_group(OUTPUT as u32, &self.output, &[]);
         for graph in &self.graphs {
             pass.set_pipeline(graph);
             pass.dispatch_workgroups_indirect(&self.dispatch.args, offset);
@@ -157,22 +167,25 @@ impl Groups {
         grid: Grid,
         query: Option<&MaterialQuery>,
     ) {
+        // The scene layout is a common prefix of all compute pipelines.
+        // Bind it once even when a larger display needs several queue tiles.
+        #[cfg(test)]
+        QUERY_SCENE_BINDS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        pass.set_bind_group(SCENE as u32, groups[SCENE], &[]);
+        pass.set_bind_group(FRAME as u32, groups[FRAME], &[]);
         self.each(grid, |tile, out| {
-            let bind = |pass: &mut wgpu::ComputePass<'_>| {
-                pass.set_pipeline(pipeline);
-                for (i, group) in groups.into_iter().chain([out]).enumerate() {
-                    pass.set_bind_group(i as u32, group, &[]);
-                }
-            };
             if let Some(q) = query {
                 q.dispatch.reset(pass);
             }
-            bind(pass);
+            pass.set_pipeline(pipeline);
+            pass.set_bind_group(TEXTURES as u32, groups[TEXTURES], &[]);
+            pass.set_bind_group(OUTPUT as u32, out, &[]);
             tile.dispatch(pass);
             if let Some(q) = query {
                 for _ in 0..q.dispatch.query_waves {
                     q.evaluate(pass, groups, 0);
-                    bind(pass);
+                    pass.set_pipeline(pipeline);
+                    pass.set_bind_group(OUTPUT as u32, out, &[]);
                     pass.dispatch_workgroups_indirect(&q.dispatch.args, 0);
                 }
             }
@@ -257,6 +270,10 @@ impl Groups {
         });
     }
 }
+
+#[cfg(test)]
+pub(crate) static QUERY_SCENE_BINDS: std::sync::atomic::AtomicUsize =
+    std::sync::atomic::AtomicUsize::new(0);
 
 #[cfg(test)]
 pub(crate) static QUERY_PASSES: std::sync::atomic::AtomicUsize =

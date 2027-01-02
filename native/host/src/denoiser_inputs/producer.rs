@@ -27,6 +27,7 @@ pub(crate) struct ProducerScene {
     pub hwrt_shader: bool,
     pub checked: bool,
     pub hardware: bool,
+    pub scene_layout: wgpu::BindGroupLayout,
     pub groups: Vec<wgpu::BindGroup>,
     pub buffers: std::collections::HashMap<usize, wgpu::Buffer>,
 }
@@ -43,6 +44,7 @@ impl ProducerScene {
             hwrt_shader: scene.hwrt_shader,
             checked: scene.checked,
             hardware: scene.hardware.is_some(),
+            scene_layout: scene.layouts[layout::group::SCENE].clone(),
             groups: scene.groups[..2].to_vec(),
             buffers: std::collections::HashMap::from([(
                 layout::resource::LIGHT_UNIFORM,

@@ -95,6 +95,14 @@ impl<'a> FrameStrips<'a> {
         }
     }
 
+    pub fn begin_queries(&mut self) -> Option<crate::aov::queue::MaterialQuery> {
+        let query = self.material_query.take();
+        self.raster = self
+            .raster
+            .with_query_slots(query.as_ref().map(|q| q.slots()));
+        query
+    }
+
     pub fn streaming(&self) -> bool {
         self.scene.gpu.queue.observed.available()
     }
@@ -166,9 +174,13 @@ impl<'a> FrameStrips<'a> {
             {
                 return true;
             }
-            let budget = if self.raster.material_queue() && kind == WorkloadKind::Beauty {
-                gpu.schedule
-                    .material_budget(scene.scene_id, scene.recovering, Some(&self.pressure))
+            let budget = if self.raster.queued_sweep(kind) {
+                gpu.schedule.material_budget(
+                    kind,
+                    scene.scene_id,
+                    scene.recovering,
+                    Some(&self.pressure),
+                )
             } else if self.raster.fragment {
                 gpu.schedule
                     .fragment_budget(kind, scene.scene_id, scene.recovering)
