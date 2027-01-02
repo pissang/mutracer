@@ -42,14 +42,14 @@ describe('lean graph selection', () => {
       const sample = state.observeCompile(plan, graphFreeBytes + 4096, 5000, 0);
       expect(sample.interpreterBytes).toBe(0);
       expect(state.calibration).toMatchObject({speed, graphFreeBytes});
-      const editing = state.editingPlan(() => true, true);
+      const editing = state.editingPlan(() => true);
       expect(editing?.shape?.interpreterBytes).toBeGreaterThan(0);
     }
     expect(canInlineGraphPlan({...plan, shape: {...plan.shape!, universal: true}})).toBe(false);
     if (available) {
-      const [key, program] = [...plan.shape!.fixed!][0];
+      const [key, program] = [...plan.programs!][0];
       const fixed = new Map([[key, {...program, queuedSurface: undefined}]]);
-      expect(canInlineGraphPlan({...plan, shape: {...plan.shape!, fixed}})).toBe(false);
+      expect(canInlineGraphPlan({...plan, programs: fixed})).toBe(false);
     }
     state.request([a, material('noise2d')]);
     expect(canInlineGraphPlan(state.requested)).toBe(false);

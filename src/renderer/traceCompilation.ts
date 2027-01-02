@@ -2,7 +2,7 @@ import {WGPU_SCENE_FEATURE_BITS} from './WGPUSceneFeatures.js';
 import {MATERIAL_TEXTURE_FEATURE_BITS} from './materialTextureSlots.js';
 import {ALL_MATERIAL_SHADER_CAPABILITIES, LIGHT_SHADER_CAPABILITIES} from './shaderCapabilities.js';
 import type {TraceContinuation, MaterialStages} from './volumeContinuation.js';
-import type {GraphPlan} from './materialGraph/state.js';
+import type {GraphPlan} from './materialGraph/plan.js';
 import type {SceneEnvironmentCache} from './sceneLightChanges.js';
 import type {ShaderCapabilities} from './shaderCapabilities.js';
 import {GraphCompileCalibration, GraphCompileClock, graphCompilerBackend, nextGraphCompile} from './shaderCompilePolicy.js';

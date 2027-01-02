@@ -73,7 +73,7 @@ describe('graph shader capabilities',()=>{
    const constants=materialGraphConstants(base,plan);
    expect(constants.USE_UV1).toBe(true);
    variants.add(JSON.stringify(constants));
-   expect(state.installShader(plan.shaderKey!)).toBe(true);
+   expect(state.installShader(plan.shape!.shaderKey)).toBe(true);
   }
   expect(variants.size).toBe(1);
  });

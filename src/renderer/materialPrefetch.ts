@@ -1,4 +1,5 @@
-import {graphShaderKey, loadMaterialGraphRuntime, type GraphState} from './materialGraph/lazy.js';
+import {graphShaderKey} from './materialGraph/plan.js';
+import {loadMaterialGraphRuntime, type GraphState} from './materialGraph/lazy.js';
 import {scheduleFrame} from '../util/frame.js';
 import {generatedTangentLayout} from './compactVertices.js';
 import {LIGHT_SHADER_CAPABILITIES, MATERIAL_SHADER_CAPABILITIES, type ShaderCapabilities} from './shaderCapabilities.js';
@@ -80,7 +81,7 @@ export function editingInterpreter(graphs: GraphState, variants: Variants, reque
     }
     return false;
   };
-  const plan = graphs.editingPlan(variants.size ? accepted : undefined, true);
+  const plan = graphs.editingPlan(variants.size ? accepted : undefined);
   return plan && (candidate ?? request(plan));
 }
 

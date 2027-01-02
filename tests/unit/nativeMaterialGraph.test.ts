@@ -109,7 +109,7 @@ describe('native material graph preparation',()=>{
             // that the native compile budget specializes immediately.
             state.interpreterAvailable=nativeGraphPlan([native]).programs.size>0;
             state.request([web]);
-            expect(state.installShader(state.requested.shaderKey!),label).toBe(true);
+            expect(state.installShader(state.requested.shape!.shaderKey),label).toBe(true);
             const a=new MaterialData([native],[],()=>1).getBufferArray(),b=new MaterialData([web],[],()=>1).getBufferArray();
             expect(native.graphDiagnostics,label).toEqual([]);
             expect(packNativeGraphs(a,[native],[]),label).toEqual(state.pack(b,[]));
@@ -123,7 +123,7 @@ describe('native material graph preparation',()=>{
         const web=new OpenPBRMaterial({graph}),state=new MaterialGraphState();
         state.interpreterAvailable=true;
         state.request([web]);
-        expect(state.installShader(state.requested.shaderKey!)).toBe(true);
+        expect(state.installShader(state.requested.shape!.shaderKey)).toBe(true);
         const base=new Float32Array(MATERIAL_FLOAT_COUNT);
         expect(packNativeGraphs(base.slice(),[native],[],false,plan)).toEqual(state.pack(base.slice(),[]));
         expect(nativeGraphPlan([raw(normalizeGraph(largeSurfaceGraph(34)),false)]).specialized).toHaveLength(1);
@@ -137,7 +137,7 @@ describe('native material graph preparation',()=>{
         const state=new MaterialGraphState();
         state.interpreterAvailable=true;
         state.request(graphs.map(graph=>new OpenPBRMaterial({graph})));
-        expect(state.installShader(state.requested.shaderKey!)).toBe(true);
+        expect(state.installShader(state.requested.shape!.shaderKey)).toBe(true);
         const base=new Float32Array(graphs.length*MATERIAL_FLOAT_COUNT);
         expect(packNativeGraphs(base.slice(),native,[],false,plan)).toEqual(state.pack(base.slice(),[]));
     });

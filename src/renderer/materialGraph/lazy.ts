@@ -1,4 +1,5 @@
-import type {MaterialGraphState as CompilerState, GraphPlan, MaterialGraphCompilationState} from './state.js';
+import type {MaterialGraphState as CompilerState, MaterialGraphCompilationState} from './state.js';
+import {emptyGraphPlan, GraphSources, type GraphPlan} from './plan.js';
 import type * as Runtime from './runtime.js';
 import type OpenPBRMaterial from '../../scene/OpenPBRMaterial.js';
 import {GraphCompileCalibration, graphCompilerBackend} from '../shaderCompilePolicy.js';
@@ -12,14 +13,10 @@ export function loadMaterialGraphRuntime() {
         throw new Error('Failed to load Material Graph compiler/runtime.', {cause});
     });
 }
-export const getMaterialGraphRuntime = () => runtime;
-export const graphShaderKey = (plan: GraphPlan) => plan.shaderKey ?? plan.key;
 export const canInlineGraphPlan = (plan: GraphPlan) => runtime?.canInlineGraphPlan(plan) ?? false;
 export const materialGraphShader: typeof Runtime.materialGraphShader = (...args) => runtime?.materialGraphShader(...args) ?? {};
 export const materialGraphConstants: typeof Runtime.materialGraphConstants = (...args) => runtime?.materialGraphConstants(...args) ?? {...args[0]};
 export const materialSlotPlan: typeof Runtime.materialSlotPlan = (...args) => runtime?.materialSlotPlan(...args);
-
-const empty = (): GraphPlan => ({key: '', shaderKey: '', graphs: [], structures: [], specialized: [], programs: new Map(), interpreterTerminals: []});
 
 /** Graph-free behavior while the optional module loads. Existing pipeline code
  * keeps rendering material constants/maps, and its normal graph poll observes
@@ -29,7 +26,7 @@ class GraphFreeState implements GraphState {
     emissionSampling = true;
     interpreterAvailable = false;
     calibration = new GraphCompileCalibration(graphCompilerBackend());
-    active = empty(); requested = empty();
+    active = emptyGraphPlan(); requested = emptyGraphPlan();
     revision = 0; installedRevision = 0; generation = 0;
     compilation?: CompilerState['compilation'];
     status: MaterialGraphCompilationState['status'] = 'idle';
@@ -65,17 +62,18 @@ class GraphFreeState implements GraphState {
 /** Stable state identity for material tables retained across a module load.
  * The proxy forwards only to one live state; it never plans shader/frame work. */
 export function createMaterialGraphState(onReady?: () => void): GraphState {
+    if (runtime) return runtime.createGraphCompiler();
     const fallback = new GraphFreeState();
-    let current: GraphState = runtime ? runtime.createGraphCompiler() : fallback;
+    let current: GraphState = fallback;
     let loading: Promise<void> | undefined;
     let failedRevision: number | undefined;
-    let sources: {graph: OpenPBRMaterial['graph']; revision?: number}[] = [];
+    const sources = new GraphSources();
     const load = () => loading ??= loadMaterialGraphRuntime().then(module => {
         const next = module.createGraphCompiler();
         next.capabilities = current.capabilities; next.emissionSampling = current.emissionSampling;
         next.interpreterAvailable = current.interpreterAvailable; next.calibration = current.calibration;
         // Loading is preparation of the same authored request, not a new edit.
-        next.revision = fallback.revision - Number(fallback.materials.some(m => !!m.graph));
+        next.revision = fallback.revision - Number(sources.hasGraphs);
         next.request(fallback.materials);
         current = next;
         onReady?.();
@@ -85,9 +83,8 @@ export function createMaterialGraphState(onReady?: () => void): GraphState {
             if (property === 'preparing') return current === fallback && fallback.status === 'compiling' ? loading : undefined;
             if (property === 'request') return (materials: OpenPBRMaterial[]) => {
                 if (current !== fallback) {current.request(materials); return;}
-                const hasGraphs = materials.some(m => !!m.graph);
-                if ((hasGraphs || sources.some(s => !!s.graph)) && (materials.length !== sources.length || materials.some((m,i) => m.graph !== sources[i]?.graph || m.graph?.revision !== sources[i]?.revision))) fallback.revision++;
-                sources = materials.map(m => ({graph: m.graph, revision: m.graph?.revision}));
+                if (sources.update(materials)) fallback.revision++;
+                const hasGraphs = sources.hasGraphs;
                 fallback.request(materials);
                 if (failedRevision !== undefined && failedRevision !== fallback.revision) {failedRevision = undefined; loading = undefined; fallback.diagnostics = [];}
                 fallback.status = failedRevision === fallback.revision ? 'failed' : hasGraphs ? 'compiling' : 'idle';

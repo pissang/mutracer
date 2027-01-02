@@ -1,4 +1,4 @@
-import type {GraphPlan} from './materialGraph/state.js';
+import type {GraphPlan} from './materialGraph/plan.js';
 import type {WGPUShaderCache} from './WGPUShaderCache.js';
 import type {TraceVariant} from './traceCompilation.js';
 import {WGPU_SCENE_FEATURE_BITS} from './WGPUSceneFeatures.js';

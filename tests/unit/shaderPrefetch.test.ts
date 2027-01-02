@@ -7,6 +7,7 @@ import WGPURayTracePass, {makeRayTraceUniform} from '../../src/renderer/WGPURayT
 import {WGPUShaderCache} from '../../src/renderer/WGPUShaderCache';
 import {WGPUShaderCapabilities} from '../../src/renderer/WGPUShaderCapabilities';
 import {WGPU_SCENE_FEATURE_BITS} from '../../src/renderer/WGPUSceneFeatures';
+import MaterialGraph from '../../src/scene/MaterialGraph';
 import OpenPBRMaterial from '../../src/scene/OpenPBRMaterial';
 import {createPlaneGeometry} from '../../src/util/commonGeometry';
 import Mesh from '../../src/scene/Mesh';
@@ -64,6 +65,14 @@ const thinFilm = WGPU_SCENE_FEATURE_BITS.HAS_THIN_FILM;
 
 describe('editing shader prefetch', () => {
   afterEach(() => { vi.useRealTimers(); vi.restoreAllMocks(); });
+
+  it('leaves prefetch to the scheduler when a fixed scene arrives before warmup', () => {
+    const {pass, compile} = fixture('editing', 'metal');
+    const graph = new MaterialGraph({nodes: [{id: 'n', category: 'noise3d', type: 'float'}], terminal: {specularRoughness: {node: 'n'}}});
+    pass.graphs.request([new OpenPBRMaterial({graph})]);
+    pass.startEditingPrefetch();
+    expect(compile).not.toHaveBeenCalled();
+  });
 
   it('starts before a scene pipeline and reuses the pending/ready kernel across scene changes', async () => {
     const {pass, compile, trace, complete} = fixture('editing', 'metal');
@@ -282,7 +291,7 @@ describe('editing shader prefetch', () => {
     pass._constants.HAS_THIN_FILM = true;
     expect(trace()).toBe('sampling');
     const lobes = pass._activeVariant;
-    expect(lobes.graphKey).not.toBe(pass._editingRequest.graphPlan.shaderKey);
+    expect(lobes.graphKey).not.toBe(pass._editingRequest.graphPlan.shape.shaderKey);
     await complete(); trace();
     const editing = pass._traceVariants.get(pass._editingRequest.signature);
     expect(editing.status).toBe('ready');

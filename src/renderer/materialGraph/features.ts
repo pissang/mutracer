@@ -2,7 +2,7 @@ import {LIGHT_SHADER_CAPABILITIES, MATERIAL_SHADER_CAPABILITIES} from '../shader
 import type Geometry from '../../scene/Geometry.js';
 import type OpenPBRMaterial from '../../scene/OpenPBRMaterial.js';
 import type {NormalizedGraph} from './normalize.js';
-import type {GraphPlan} from './state.js';
+import type {GraphPlan} from './plan.js';
 
 export function graphAffectsEmission(material: OpenPBRMaterial, graph: NormalizedGraph) {
     const ports = graph.terminal;
@@ -27,13 +27,13 @@ export function materialGraphConstants(constants:Record<string,boolean|number>,p
         result.USE_ANISOTROPY_DIRECTIONS=true;
         result.USE_TANGENT=Boolean(constants.HAS_VERTEX_TANGENT ?? (geometry?.tangent!=null));
     }
-    if(terminal('normal','coatNormal') || plan.interpreterTerminals?.includes('coatNormal'))result.USE_COAT_NORMAL_FRAMES=true;
+    if(terminal('normal','coatNormal') || plan.shape?.interpreter?.terminals.includes('coatNormal'))result.USE_COAT_NORMAL_FRAMES=true;
     // A program can acquire a texcoord node without changing the trace
     // shader. Keep both UV sets available across those edits, including
     // when a separate material pass consumes the UVs from the hit record.
     // Compact WebGPU geometry has no UV metadata on its layout facade; the
     // packed UV1 offset aliases UV0 when a mesh has no secondary coordinates.
-    if(plan.interpreter || structures.some(g=>g.nodes.some(n=>n.category==='texcoord')))result.USE_UV1=true;
+    if(plan.shape?.interpreter || structures.some(g=>g.nodes.some(n=>n.category==='texcoord')))result.USE_UV1=true;
     // Installing a coat graph on a luminous material updates the light
     // proposal. Compile for that distribution before the first submission.
     const coatEmitter = terminal('coatWeight','coatColor') &&

@@ -247,8 +247,7 @@ async function run(options: RunOptions) {
       lobeGpu.settled = await sampleGpu(20);
       render.maxSamples = 64;
     }
-    const optimizedMs = installs.length ? installs[installs.length - 1].at - start : undefined;
-    const tiers = installs.map(e => ({atMs: e.at - start, specialized: e.specialized, interpreted: e.interpreted}));
+    const installations = installs.map(e => ({atMs: e.at - start, specialized: e.specialized, interpreted: e.interpreted}));
     const diagnostics = engine.getDiagnostics();
     for (let i = 0; i < 2; i++) await render.converge({samples: 16, sampleSequenceOffset: 0, timeoutMs: 900000});
     let hdr: number[] | undefined;
@@ -280,25 +279,24 @@ async function run(options: RunOptions) {
     }
     // Swap to a disjoint structure set of the same size: measures a structure-set
     // change after the first graph variant is installed.
-    let swap: {readyMs: number; optimizedMs?: number; firstFrameMs: number; pipelineMs?: number; sourceBytes?: number; status?: string} | undefined;
+    let swap: {readyMs: number; firstFrameMs: number; pipelineMs?: number; sourceBytes?: number; status?: string} | undefined;
     if (options.swap && graphs && count && !complex) {
       const before = engine.getDiagnostics()?.materialGraphs as {revision: number} | undefined;
       const next = structures(count, graphClass, firstIndex + 500000);
       meshes.forEach((mesh, i) => { if (i < GRID * GRID) mesh.materials = [new OpenPBRMaterial({graph: scalingGraph(next[i % next.length], graphClass)})]; });
-      const installed = installs.length, swapStart = performance.now();
+      const swapStart = performance.now();
       engine.update();
       const state = await waitGraphs(before?.revision ?? 0, 120000);
       const readyMs = performance.now() - swapStart;
-      const optimizedMs = installs.length > installed ? installs[installs.length - 1].at - swapStart : undefined;
       await render.converge({samples: 1, sampleSequenceOffset: 0, timeoutMs: 900000});
       const compiled = engine.getDiagnostics()?.shaderCompilation;
-      swap = {readyMs, optimizedMs, firstFrameMs: performance.now() - swapStart, pipelineMs: compiled?.pipelineCompilationTimeMs, sourceBytes: compiled?.sourceBytes, status: state?.status};
+      swap = {readyMs, firstFrameMs: performance.now() - swapStart, pipelineMs: compiled?.pipelineCompilationTimeMs, sourceBytes: compiled?.sourceBytes, status: state?.status};
     }
     return {
       swap, scene: complex?.info, edits, lobeEdits, lobeGpu,
       compiles: compiles.map(c => ({totalKB: c.totalBytes / 1024, interpreterKB: c.interpreterBytes / 1024, ms: c.ms, overlapMs: c.overlapMs, kind: c.kind, referenceMs: c.referenceMs, ratio: c.ratio, speed: c.speed})),
       structures: count, mode, graphClass, firstIndex, bakeSize: mode === 'baked' ? bakeSize : undefined, width: WIDTH, height: HEIGHT, spheres: GRID * GRID,
-      prepareMs, bakeMs: mode === 'baked' ? bakeMs : undefined, firstFrameMs, graphReadyMs, firstCorrectFrameMs, optimizedMs, tiers,
+      prepareMs, bakeMs: mode === 'baked' ? bakeMs : undefined, firstFrameMs, graphReadyMs, firstCorrectFrameMs, installations,
       gpuSampleTimeMs: median(gpuSampleTimesMs) ?? null, gpuSampleTimesMs, wallSampleMs: median(complex ? wallSamplesMs.slice(1) : wallSamplesMs), wallSamplesMs,
       shaderCompilation: diagnostics?.shaderCompilation, materialGraphs: graphState ?? diagnostics?.materialGraphs,
       materialTextures: diagnostics?.materialTextures, textureAtlas: (diagnostics as {textureAtlas?: unknown} | undefined)?.textureAtlas, lastError: engine.getDiagnostics()?.lastError, adapter: diagnostics?.adapterName, userAgent: navigator.userAgent, hdr

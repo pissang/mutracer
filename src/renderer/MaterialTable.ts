@@ -1,8 +1,8 @@
 import { isProceduralSkyImage } from '../scene/skyParameters.js';
 import {slotTextureSources} from './materialGraph/slotSources.js';
-import {MATERIAL_TEXTURE_NAMES, MATERIAL_TEXTURE_SLOTS} from './materialTextureSlots.js';
+import {MATERIAL_TEXTURE_NAMES} from './materialTextureSlots.js';
 import MaterialData from './MaterialData.js';
-import { packMaterialBuffer } from './materialLayout.js';
+import {includeGraphTextures, packTable, retainSlotDefines} from './materialGraph/table.js';
 import { repackMaterialParams } from './materialParams.js';
 import type { MaterialTableOptions, TextureAtlasStats, TextureAtlasPlan, AtlasPlacement } from './textureAtlas.js';
 import { writeAtlasPixel, writeRawAtlasPlacement } from './textureAtlasPixels.js';
@@ -16,9 +16,8 @@ import {
   TextureAtlasData,
   type TexturePixelSource
 } from './textureData.js';
-import OpenPBRMaterial from '../scene/OpenPBRMaterial.js';
+import type OpenPBRMaterial from '../scene/OpenPBRMaterial.js';
 import {createMaterialGraphState, type GraphState} from './materialGraph/lazy.js';
-import {MATERIAL_FLOAT_COUNT} from './materialLayoutSchema.js';
 import { isTextureDataSource } from '../scene/Texture.js';
 import type Texture from '../scene/Texture.js';
 import type { SceneLight } from '../scene/Scene.js';
@@ -158,9 +157,7 @@ class MaterialTable {
     if (!graphs) this.slotState.install(this.slotState.requested, this.slotState.revision);
     this.retainedCapabilities = this.slotState.slotCapabilities();
     materials = this.materials = this.slotState.renderMaterials(materials);
-    const ordinaryTextures = new Set(materials.flatMap(material => MATERIAL_TEXTURE_NAMES.flatMap(name => material[name] ? [material[name]!] : [])));
-    const graphTextures = (graphs?.textures() ?? []).filter(texture => !ordinaryTextures.has(texture));
-    const packedMaterials = graphTextures.length ? [...materials, ...graphTextures.map(map => new OpenPBRMaterial({map}))] : materials;
+    const packedMaterials = includeGraphTextures(materials, graphs);
     const textureSource = slotTextureSources(packedMaterials.flatMap(material => MATERIAL_TEXTURE_NAMES.flatMap(name => material[name] ? [material[name]!] : [])));
     const data = new MaterialData(packedMaterials,
       lights.map(light => light.type === 'RectLight' ? light.texture : undefined),
@@ -178,7 +175,7 @@ class MaterialTable {
     this._graphTextures = data.textures as Texture[];
     this.bufferData = data.bufferData;
     this.defines = data.defines;
-    for (const slot of MATERIAL_TEXTURE_SLOTS) if (slot.define && this.capabilityMaterials.some(material => material[slot.property])) this.defines[slot.define] = Math.max(1, this.defines[slot.define] ?? 0);
+    retainSlotDefines(this.defines, this.capabilityMaterials);
     this._displacementMaps = data.displacementMaps as Texture[];
     this._lightTexturesIndices = data.lightTexturesIndices;
   }
@@ -193,9 +190,7 @@ class MaterialTable {
   }
 
   getBufferArray() {
-    const packed = packMaterialBuffer(this.bufferData);
-    const base = packed.length > this._materialCount * MATERIAL_FLOAT_COUNT ? packed.slice(0, this._materialCount * MATERIAL_FLOAT_COUNT) : packed;
-    return this.graphs?.pack(base, this._graphTextures) ?? base;
+    return packTable(this.bufferData, this._materialCount, this._graphTextures, this.graphs, !!this.retainedCapabilities.length);
   }
 
   getDisplacementMaps() {

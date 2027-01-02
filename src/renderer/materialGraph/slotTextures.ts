@@ -3,7 +3,7 @@ import Texture, {isTextureDataSource} from '../../scene/Texture.js';
 import type OpenPBRMaterial from '../../scene/OpenPBRMaterial.js';
 import {isProceduralSkyImage} from '../../scene/skyParameters.js';
 import {createCanvas} from '../../util/canvas.js';
-import {normalizeGraph} from './normalize.js';
+import {normalizeGraph, type NormalizedGraph} from './normalize.js';
 import {planDirectMaterial, type DirectMap} from './lower.js';
 
 import {slotSources} from './slotSources.js';
@@ -98,11 +98,10 @@ export class SlotTextures {
         }
         return texture;
     }
-    lower(material: OpenPBRMaterial, compiledSurface = false): OpenPBRMaterial | undefined {
-        const result = materialSlotPlan(material, compiledSurface);
+    lower(material: OpenPBRMaterial, compiledSurface = false, graph?: NormalizedGraph): OpenPBRMaterial | undefined {
+        const result = materialSlotPlan(material, compiledSurface, graph);
         if (!result) return;
-        const {plan, sources} = result;
-        const {lowered} = result;
+        const {plan, sources, lowered} = result;
         lowered.aovId = material.aovId;
         const overrides: Partial<OpenPBRMaterial> = {...plan.values};
         try {
@@ -122,9 +121,9 @@ export class SlotTextures {
 }
 
 /** Pure classification shared by parameter updates and resource preparation. */
-export function materialSlotPlan(material: OpenPBRMaterial, compiledSurface = false) {
+export function materialSlotPlan(material: OpenPBRMaterial, compiledSurface = false, graph?: NormalizedGraph) {
     if (!material.graph || material.uvProjection !== 'none') return;
-    const normalized = normalizeGraph(material.graph), images = new Map<string, {srgb: boolean; bounded: boolean}>(), sources = new Map<string, Texture>();
+    const normalized = graph ?? normalizeGraph(material.graph), images = new Map<string, {srgb: boolean; bounded: boolean}>(), sources = new Map<string, Texture>();
     for (const node of normalized.nodes) {
         if (node.category !== 'image' && node.category !== 'tiledimage') continue;
         const input = node.inputs.file;
@@ -134,7 +133,7 @@ export function materialSlotPlan(material: OpenPBRMaterial, compiledSurface = fa
         images.set(node.id, {bounded: !data || data instanceof Uint8Array || data instanceof Uint8ClampedArray, srgb: source.colorSpace ? source.colorSpace === 'srgb' : !data || data instanceof Uint8Array || data instanceof Uint8ClampedArray});
         sources.set(node.id, source);
     }
-    const plan = planDirectMaterial(material.graph, images, material);
+    const plan = planDirectMaterial(normalized, images, material);
     if (!plan) return;
     // A combined map would multiply the replacement scalar a second time.
     if (material.metallicRoughnessMap && ('specularRoughness' in plan.values || 'baseMetalness' in plan.values)) return;

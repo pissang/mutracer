@@ -33,6 +33,14 @@ describe('lit graph emission',()=>{
   expect(state.diagnostics).toContainEqual(expect.objectContaining({code:'unsupported-emission-graph',node:'source',port:'emissionColor'}));
   expect(state.active.graphs[0]).toBeUndefined();expect(state.emissionProposal(material)).toBeUndefined();
  });
+ it('validates shared graph inputs independently for each material',()=>{
+  const shared=graph(), projected=new OpenPBRMaterial({graph:shared,uvProjection:'triplanar'});
+  const regular=new OpenPBRMaterial({graph:shared}), state=new MaterialGraphState();
+  state.request([projected,regular]);
+  expect(state.diagnostics).toMatchObject([{code:'unsupported-emission-graph',materialId:projected.aovId}]);
+  expect(state.requested.graphs[0]).toBeUndefined();
+  expect(state.requested.graphs[1]?.diagnostics).toEqual([]);
+ });
  it('allows frame-dependent branches that do not feed emission',()=>{
   const g=graph();g.setNode({id:'normal',category:'normalmap',type:'vector3'}).setTerminal({emissionColor:{node:'color'},normal:{node:'normal'}});
   expect(install(new OpenPBRMaterial({graph:g})).diagnostics).toEqual([]);

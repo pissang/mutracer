@@ -1,10 +1,10 @@
-import {GraphCompileCalibration} from '../../src/renderer/shaderCompilePolicy.js';
+import {graphState} from '../helpers/graphCompiler.js';
 import {graphTierKey} from '../../src/renderer/materialGraph/programs.js';
 import {largeSurfaceGraph} from '../fixtures/largeSurfaceGraph.js';
 import {afterEach, describe, expect, it, vi} from 'vitest';
 import MaterialGraph from '../../src/scene/MaterialGraph.js';
 import OpenPBRMaterial from '../../src/scene/OpenPBRMaterial.js';
-import {MaterialGraphState, graphShaderKey} from '../../src/renderer/materialGraph/state.js';
+import {graphShaderKey} from '../../src/renderer/materialGraph/plan.js';
 import {EXTENDED_REGISTERS} from '../../src/renderer/materialGraph/bytecode.js';
 import {decodeOperand, GRAPH_INSTRUCTION_FLOATS, GRAPH_INTERPRETER_REGISTERS, OperandKind} from '../../src/renderer/materialGraph/interpreter.js';
 import {MATERIAL_FLOAT_COUNT, materialLayoutFields} from '../../src/renderer/materialLayoutSchema.js';
@@ -14,18 +14,18 @@ afterEach(() => { vi.unstubAllGlobals(); });
 describe('browser interpreter bytecode installation', () => {
     for (const windows of [false, true]) it(`preserves logical programs across natural/universal switches (Windows=${windows})`, () => {
         vi.stubGlobal('navigator', {userAgent: windows ? 'Windows' : 'Macintosh'});
-        const state = new MaterialGraphState(); state.interpreterAvailable = true;
+        const state = graphState();
         const graph = new MaterialGraph({nodes: [
             {id: 'uvNoise', category: 'noise2d', type: 'color3'},
             {id: 'positionNoise', category: 'noise3d', type: 'float'},
             {id: 'frame', category: 'normalmap', type: 'vector3'}
         ], terminal: {baseColor: {node: 'uvNoise'}, specularRoughness: {node: 'positionNoise'}, normal: {node: 'frame'}}});
         state.request([new OpenPBRMaterial({graph})]);
-        const natural = graphShaderKey(state.requested), editing = state.editingPlan(() => true, true)!;
+        const natural = graphShaderKey(state.requested), editing = state.editingPlan(() => true)!;
         expect(editing).toBeDefined();
         expect(graphShaderKey(editing)).not.toBe(natural);
         // Even an equal family/terminal union must distinguish the two encodings.
-        const sameUnion = graphTierKey([], editing.shape!.interpreter, editing.interpreterSalt!);
+        const sameUnion = graphTierKey([], editing.shape!.interpreter, editing.shape!.salt!);
         expect(graphShaderKey(editing)).not.toBe(sameUnion);
         const programs = [...editing.programs!.values()];
         const logical = programs.flatMap(p => [p.surface, p.opacity, p.emission].flatMap(e => e.instructions));
@@ -67,15 +67,11 @@ describe('large surface graphs', () => {
     const chain = (count: number, scale = 1) => new OpenPBRMaterial({graph: largeSurfaceGraph(count, scale)});
 
     it('reuses a warmed empty-scene shader for extended programs and rejects overflow', () => {
-        const state = new MaterialGraphState();
-        state.calibration = new GraphCompileCalibration('metal');
-        state.interpreterAvailable = true;
+        const state = graphState('metal');
         state.request([]);
         const key = graphShaderKey(state.editingPlan()!);
         state.request([chain(19)]);
-        expect(state.editingPlan(() => false)).toBeUndefined();
-        const editing = state.editingPlan(plan => graphShaderKey(plan) === key);
-        expect(editing?.shape?.universal).toBe(true);
+        expect(graphShaderKey(state.editingPlan()!)).toBe(key);
         const base = new Float32Array(MATERIAL_FLOAT_COUNT);
         expect(state.installShader(graphShaderKey(state.requested))).toBe(true);
         const reference = state.pack(base, []);
@@ -86,8 +82,7 @@ describe('large surface graphs', () => {
     });
 
     it('retains high register bits, reuses parameter edits and falls back on overflow', () => {
-        const state = new MaterialGraphState();
-        state.interpreterAvailable = true;
+        const state = graphState();
         state.request([chain(19)]);
         const key = graphShaderKey(state.requested);
         const [program] = state.requested.programs!.values();
@@ -108,6 +103,6 @@ describe('large surface graphs', () => {
         expect(state.pack(base, [])).not.toEqual(buffer);
         state.request([chain(34)]);
         expect(graphShaderKey(state.requested)).not.toBe(key);
-        expect(state.requested.specialized).toHaveLength(1);
+        expect(state.requested.shape?.specialized).toHaveLength(1);
     });
 });

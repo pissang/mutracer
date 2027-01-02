@@ -176,9 +176,9 @@ describe('material graph interpreter programs', () => {
         const first = [new OpenPBRMaterial({graph: graph(0.5, 'sin')}), new OpenPBRMaterial({graph: graph(0.25, 'cos')}), new OpenPBRMaterial()];
         state.request(first);
         state.install(state.requested, state.revision);
-        const plan = state.active, shaderKey = plan.shaderKey;
+        const plan = state.active, shaderKey = plan.shape!.shaderKey;
         expect(plan.programs?.size).toBe(2);
-        expect(plan.specialized).toEqual([]);
+        expect(plan.shape?.specialized).toEqual([]);
         const source = materialGraphShader(plan).graph!;
         expect(source.interpreter).toBe(true);
         expect(source.declarations).not.toContain('mx_eval_');
@@ -199,7 +199,7 @@ describe('material graph interpreter programs', () => {
         // A different structure set with the same terminals needs no new shader.
         state.request([new OpenPBRMaterial({graph: graph(0.5, 'abs')}), new OpenPBRMaterial({graph: graph(0.5, 'floor')})]);
         expect(state.requested.key).not.toBe(plan.key);
-        expect(state.requested.shaderKey).toBe(shaderKey);
+        expect(state.requested.shape!.shaderKey).toBe(shaderKey);
     });
 
     it('uses an editable surface program by default', () => {
@@ -207,7 +207,7 @@ describe('material graph interpreter programs', () => {
         state.interpreterAvailable = true;
         state.request([new OpenPBRMaterial({graph: new MaterialGraph({nodes: [{id: 'uv', category: 'texcoord', type: 'vector2'}, {id: 'x', category: 'extract', type: 'float', inputs: {in: {type: 'vector2', connection: {node: 'uv'}}, index: {type: 'integer', value: 0}}}], terminal: {specularRoughness: {node: 'x'}}})})]);
         expect(state.requested.programs?.size).toBe(1);
-        expect(state.requested.specialized).toEqual([]);
+        expect(state.requested.shape?.specialized).toEqual([]);
         expect(materialGraphShader(state.requested).graph!.interpreter).toBe(true);
     });
 });

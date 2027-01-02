@@ -10,10 +10,11 @@ import {graphTerminals} from './ir.js';
 import {terminalTypes} from './nodes.js';
 import {GraphCompileCalibration, graphCompilerBackend} from '../shaderCompilePolicy.js';
 import {graphAffectsEmission} from './features.js';
-import {ALL_FAMILIES, type GraphBinding, type InterpreterConfig, packGraphBuffer} from './programs.js';
-import type {GraphOp, GraphProgram} from './interpreter.js';
+import {ALL_FAMILIES, type GraphBinding, packGraphBuffer} from './programs.js';
+import {emptyGraphPlan, graphShaderKey, GraphSources, type GraphPlan, type GraphShape, type PlanBase} from './plan.js';
 import type OpenPBRMaterial from '../../scene/OpenPBRMaterial.js';
 import Texture from '../../scene/Texture.js';
+import type MaterialGraph from '../../scene/MaterialGraph.js';
 import type { MaterialGraphDiagnostic } from '../../scene/MaterialGraph.js';
 import { normalizeGraph, type NormalizedGraph } from './normalize.js';
 import {foldGraphNodes} from './fold.js';
@@ -29,43 +30,6 @@ let compiler: CompilerFactory | undefined;
 export function setGraphCompiler(factory?: CompilerFactory) { compiler = factory; }
 export const createGraphCompiler = () => compiler?.() ?? new MaterialGraphState();
 
-export const graphShaderKey = (plan: GraphPlan) => plan.shaderKey ?? plan.key;
-/** Code and parameter layout shared by all materials using this shader. */
-export interface GraphShape {
-    shaderKey: string;
-    specialized: NormalizedGraph[];
-    /** Emission and opacity programs run in their own loops (light sampling, shadow rays), present only when some interpreted structure has one. */
-    interpreter?: InterpreterConfig;
-    fixed?: Map<string, GraphProgram>;
-    interpreterBytes: number;
-    universal?: boolean;
-}
-export interface GraphPlan {
-    key: string;
-    /** Shader identity: specialized structure keys plus the interpreter's terminal set. */
-    shaderKey?: string;
-    materials?: readonly OpenPBRMaterial[];
-    graphs: (NormalizedGraph | undefined)[];
-    structures: NormalizedGraph[];
-    /** Structures compiled to `mx_eval_N`, in ID order. */
-    specialized?: NormalizedGraph[];
-    /** Interpreted structures by key. */
-    programs?: ReadonlyMap<string, GraphProgram>;
-    /** Whether the variant contains the interpreter (also with no program to run). Default: programs present. */
-    interpreter?: boolean;
-    /** Terminals written by interpreted structures. */
-    interpreterTerminals?: string[];
-    interpreterSalt?: number;
-    /** Opcode families used by the interpreted programs; the interpreter compiles only these. */
-    interpreterFamilies?: ReadonlySet<GraphOp>;
-    /** Opcode families of the interpreted emission and opacity programs; absent when none has one. */
-    interpreterEmission?: ReadonlySet<GraphOp>;
-    interpreterOpacity?: ReadonlySet<GraphOp>;
-    shape?: GraphShape;
-    slots?: ReadonlyMap<OpenPBRMaterial, OpenPBRMaterial>;
-}
-const empty = (): GraphPlan => ({ key: '', shaderKey: '', graphs: [], structures: [], specialized: [], programs: new Map(), interpreterTerminals: [] });
-export type PlanBase = Pick<GraphPlan, 'key' | 'materials' | 'graphs' | 'structures' | 'slots'>;
 export interface MaterialGraphCompilationState {
     /** Engine-wide graph request counter, initially zero; independent of MaterialGraph.revision. */ revision: number;
     /** Latest fully valid engine-wide installed request, initially zero. Failed requests may install valid materials without advancing it. */ installedRevision: number;
@@ -92,9 +56,9 @@ export class MaterialGraphState {
     /** Browser transport opts out until graph emission is available at emission points. */
     emissionSampling = true;
     private readonly slotTextures = new SlotTextures();
-    private hasSlotHistory = false;
-    active = empty();
-    requested = empty();
+    private restoreSlots = false;
+    active = emptyGraphPlan();
+    requested = emptyGraphPlan();
     revision = 0;
     installedRevision = 0;
     generation = 0;
@@ -104,21 +68,26 @@ export class MaterialGraphState {
     private readyAt = 0;
     private compileFailed = false;
     private constantFallback = new Set<OpenPBRMaterial>();
-    private sourceRevisions: {
-        graph: OpenPBRMaterial['graph'];
-        revision: number | undefined;
-    }[] = [];
+    private readonly sources = new GraphSources();
     private materials: OpenPBRMaterial[] = [];
     /** WebGPU can run fixed programs and the reusable editing interpreter. */
     interpreterAvailable = false;
     /** Compile speed of this device; shared by the passes of one device. Default: a
      * calibration with this platform's prior. */
     calibration = new GraphCompileCalibration(graphCompilerBackend());
-    private base: PlanBase = {key: '', graphs: [], structures: []};
     protected variants = new GraphVariants();
 
-    protected selectShape(base: PlanBase) {
+    protected scenePlan(base: PlanBase) {
         return this.variants.scene(base, this.interpreterAvailable);
+    }
+
+    private contextIssues(material: OpenPBRMaterial, graph: NormalizedGraph): MaterialGraphDiagnostic[] {
+        const issues = graphContextDiagnostics(flattenGraphUnchecked(graph), material.unlit, material.emissionLuminance > 0,
+            material.alphaMode === 'opaque', material.uvProjection !== 'none', true);
+        return issues.map(d => {
+            if (d.code === 'unsupported-emission-graph' || d.code === 'unsupported-opacity-projection') this.constantFallback.add(material);
+            return {code: d.code, message: d.message, node: graph.nodes[d.node]?.id, port: graphTerminals[d.port]};
+        });
     }
 
     request(materials: OpenPBRMaterial[]) {
@@ -127,69 +96,60 @@ export class MaterialGraphState {
         this.constantFallback.clear();
         const diagnostics: MaterialGraphDiagnostic[] = [];
         const slots = new Map<OpenPBRMaterial, OpenPBRMaterial>();
-        const previousGraphs = new Map((this.active.materials ?? []).map((m,i) => [m,this.active.graphs[i]]));
-        const graphs = materials.map((material, index) => {
-            if (!material.graph)
-                return undefined;
-            const graph = normalizeGraph(material.graph, this.capabilities);
-            const validateContext=(graph:NormalizedGraph,retained=false)=>{
-                const before=graph.diagnostics.length;
-                const context=graphContextDiagnostics(flattenGraphUnchecked(graph),material.unlit,material.emissionLuminance>0,material.alphaMode==='opaque',material.uvProjection!=='none',true);
-                for(const d of context) {
-                    const port=graphTerminals[d.port];
-                    graph.diagnostics.push({code:d.code,message:d.message,node:graph.nodes[d.node]?.id,port});
-                    if(d.code==='unsupported-emission-graph'||d.code==='unsupported-opacity-projection')this.constantFallback.add(material);
+        const normalized = new Map<MaterialGraph, NormalizedGraph>();
+        const graphs = materials.map(material => {
+            if (!material.graph) return;
+            let graph = normalized.get(material.graph);
+            if (!graph) {
+                graph = normalizeGraph(material.graph, this.capabilities);
+                normalized.set(material.graph, graph);
+            }
+            const issues = [...graph.diagnostics, ...this.contextIssues(material, graph)];
+            if (!issues.length) {
+                const lowered = this.slotTextures.lower(material, this.interpreterAvailable, graph);
+                if (!lowered) return graph;
+                slots.set(material, lowered);
+                return;
+            }
+            const previous = this.planGraph(this.active, material);
+            if (!this.constantFallback.has(material)) {
+                const retained = this.active.slots?.get(material);
+                if (retained) slots.set(material, retained);
+                // The installed graph must also be valid in the new material context.
+                if (previous) {
+                    const invalid = this.contextIssues(material, previous);
+                    if (invalid.length) this.constantFallback.add(material);
+                    for (const d of invalid) if (!issues.some(i => i.code === d.code && i.node === d.node && i.port === d.port)) issues.push(d);
                 }
-                if(retained&&graph.diagnostics.length>before)this.constantFallback.add(material);
-            };
-            validateContext(graph);
-            // Preserve image nodes in the fixed set, including direct texture-to-terminal graphs.
-            const lowered = graph.diagnostics.length ? undefined : this.slotTextures.lower(material, this.interpreterAvailable);
-            if (lowered) { this.hasSlotHistory = true; slots.set(material, lowered); return undefined; }
-            if (graph.diagnostics.length && !this.constantFallback.has(material)) {
-                const retainedSlots = this.active.slots?.get(material);
-                if (retainedSlots) slots.set(material, retainedSlots);
             }
-            const previous=this.active.materials?previousGraphs.get(material):this.active.graphs[index];
-            if(graph.diagnostics.length&&previous&&!this.constantFallback.has(material)){
-                // A failed replacement may retain a graph authored for an older
-                // material context. Validate it without mutating the installed snapshot.
-                const retained={...previous,diagnostics:[] as MaterialGraphDiagnostic[]};
-                validateContext(retained,true);
-                diagnostics.push(...retained.diagnostics.filter(d=>!graph.diagnostics.some(current=>current.code===d.code&&current.node===d.node&&current.port===d.port)).map(d=>({...d,materialId:material.aovId})));
-            }
-            diagnostics.push(...graph.diagnostics.map(d => ({...d,materialId:material.aovId})));
-            // Preserve the successful graph for this slot after validation failure.
-            return this.constantFallback.has(material) ? undefined : graph.diagnostics.length ? previous : graph;
+            diagnostics.push(...issues.map(d => ({...d, materialId: material.aovId})));
+            return this.constantFallback.has(material) ? undefined : previous;
         });
         this.slotTextures.finish();
-        const structures = Array.from(new Map(graphs.filter((g): g is NormalizedGraph => !!g && !!Object.keys(g.terminal).length).map(g => [g.key, g])).values()).sort((a, b) => a.key < b.key ? -1 : a.key > b.key ? 1 : 0);
+        const unique = new Map<string, NormalizedGraph>();
+        for (const graph of graphs) if (graph && Object.keys(graph.terminal).length) unique.set(graph.key, graph);
+        const structures = [...unique.values()].sort((a, b) => a.key < b.key ? -1 : a.key > b.key ? 1 : 0);
         const key = structures.map(g => g.key).join('\n');
+        // A pending shader switch can leave the old slot overrides in the input buffer.
+        this.restoreSlots = slots.size > 0 || (key !== this.active.key && !!this.active.slots?.size);
         const base: PlanBase = { key, materials: materials.slice(), graphs, structures, slots };
-        this.base = base;
-        const shape = key === this.requested.key && this.requested.shape ? this.requested.shape : this.selectShape(base);
-        const assignmentKey = (items: GraphPlan['graphs']) => items.map(g => g?.key ?? '').join('\n');
-        const authoredChanged = (materials.some(m => !!m.graph) || this.sourceRevisions.some(item => !!item.graph)) && (materials.length !== this.sourceRevisions.length || materials.some((m, i) => m.graph !== this.sourceRevisions[i]?.graph || m.graph?.revision !== this.sourceRevisions[i]?.revision));
-        this.sourceRevisions = materials.map(m => ({ graph: m.graph, revision: m.graph?.revision }));
-        if (authoredChanged || key !== this.requested.key || assignmentKey(graphs) !== assignmentKey(this.requested.graphs)) {
+        const previous = this.requested;
+        if (this.sources.update(materials) || key !== previous.key ||
+            graphs.some((graph, i) => graph?.key !== previous.graphs[i]?.key)) {
             this.revision++;
             this.readyAt = performance.now() + 32;
         }
-        this.requested = this.variants.plan(base, shape);
+        this.requested = key === previous.key && previous.shape
+            ? {...base, shape: previous.shape, programs: previous.programs} : this.scenePlan(base);
         this.diagnostics = diagnostics;
         if (key === this.active.key) {
             // Parameter edits keep the installed shader.
-            const installed = this.active.shape?.shaderKey === this.requested.shaderKey ? this.requested : this.active.shape ? this.variants.plan(base, this.active.shape) : this.requested;
-            if (installed.shape?.universal) this.activeNatural = this.requested;
-            this.install(installed, this.revision);
-            this.status = diagnostics.length ? 'failed' : key ? 'ready' : 'idle';
-        }
-        else
-            this.status = 'compiling';
+            this.install(this.editingInstalled ? {...this.requested, shape: this.active.shape} : this.requested, this.revision);
+        } else this.status = 'compiling';
     }
     private universal?: GraphShape;
     protected get editingBudget() { return EDITING_COMPILE_BUDGET_MS; }
-    private canInterpret() { return this.base.structures.every(g => this.variants.program(g)); }
+    private canInterpret() { return this.requested.structures.length === (this.requested.programs?.size ?? 0); }
     private universalShape() {
         if (!this.universal) {
             const shape = this.variants.shape([], {terminals: Object.keys(terminalTypes), families: ALL_FAMILIES, emission: ALL_FAMILIES, opacity: ALL_FAMILIES});
@@ -202,19 +162,15 @@ export class MaterialGraphState {
     }
     /** D3D12 can warm a lobe fallback first, so it allows three times the
      * editing budget. Already compiled kernels remain usable at any cost. */
-    editingPlan(ready?: (plan: GraphPlan) => boolean, warmFixed = false): GraphPlan | undefined {
-        if (!this.interpreterAvailable) return undefined;
-        // Only the editing scheduler may request a new open evaluator for a fixed scene.
-        const reuseOnly = this.requested.shape?.fixed && !warmFixed;
-        if (reuseOnly && (!ready || !this.universal)) return undefined;
-        if (!this.canInterpret()) return undefined;
+    editingPlan(ready?: (plan: GraphPlan) => boolean): GraphPlan | undefined {
+        if (!this.interpreterAvailable || !this.canInterpret()) return undefined;
         const shape = this.universalShape();
         const {interpreterBytes} = shape;
         const ms = this.calibration.predictMs({totalBytes: this.calibration.graphFreeBytes + interpreterBytes, interpreterBytes});
         const ceiling = this.editingBudget * (this.calibration.backend === 'd3d12' ? 3 : 1);
         if (ms > ceiling && !ready) return undefined;
-        const plan = this.variants.plan(this.base, shape);
-        return (reuseOnly || ms > ceiling) && !ready?.(plan) ? undefined : plan;
+        const plan = {...this.requested, shape};
+        return ms > ceiling && !ready?.(plan) ? undefined : plan;
     }
     /** Compile sample of the ray-tracing kernel for `plan` (calibration input). */
     observeCompile(plan: GraphPlan, totalBytes: number, ms: number, overlapMs: number) {
@@ -232,10 +188,14 @@ export class MaterialGraphState {
         const blocking = offline && this.requested.shape?.fixed;
         if (hasPipeline ? !this.compileFailed && (blocking || performance.now() >= this.readyAt || immediate()) : offline && this.status === 'compiling') return this.requested;
         // Variants other than the editing variant compile the installed structures' own plan.
-        return this.active.shape?.universal && this.activeNatural ? this.activeNatural : this.active;
+        return this.activeNatural ?? this.active;
     }
     /** The plan the installed structures would have without the universal interpreter, while it serves them. */
     private activeNatural?: GraphPlan;
+    private activate(plan: GraphPlan) {
+        this.activeNatural = plan.shape?.universal ? this.requested : undefined;
+        this.active = plan;
+    }
     /** Installs the requested plan, or the current structures on the universal editing
      * interpreter, whose shader key matches a ready variant. False when nothing changes. */
     installShader(shaderKey: string): boolean {
@@ -243,12 +203,14 @@ export class MaterialGraphState {
         if (graphShaderKey(plan) !== shaderKey) {
             const universal = this.universal;
             if (universal?.shaderKey !== shaderKey || !this.canInterpret()) return false;
-            plan = this.variants.plan(this.base, universal);
-            this.activeNatural = this.requested;
+            plan = {...this.requested, shape: universal};
         }
         if (plan.key === this.active.key && graphShaderKey(this.active) === shaderKey) return false;
         // Without graphs only the installed shape changes; there is no graph data to stage.
-        if (!plan.key && !this.active.key) { this.active = plan; return false; }
+        if (!plan.key && !this.active.key) {
+            this.activate(plan);
+            return false;
+        }
         return this.install(plan, this.revision);
     }
     /** The universal editing interpreter serves the installed structures. */
@@ -258,8 +220,8 @@ export class MaterialGraphState {
             return false;
         // Switching between the fixed and editing shaders preserves accumulation.
         const changed = plan.key !== this.active.key || plan.graphs.some((g, i) => g?.key !== this.active.graphs[i]?.key);
-        this.active = plan;
-        if(!this.diagnostics.length)this.installedRevision = revision;
+        this.activate(plan);
+        if (!this.diagnostics.length) this.installedRevision = revision;
         if (changed)
             this.generation++;
         this.status = this.diagnostics.length ? 'failed' : plan.key ? 'ready' : 'idle';
@@ -292,7 +254,7 @@ export class MaterialGraphState {
                 for (const value of graph?.parameters ?? [])
                     if (value instanceof Texture)
                         textures.add(value);
-        if (this.hasSlotHistory) {
+        if (this.restoreSlots) {
             for (const material of [...this.materials, ...(this.active.slots?.values() ?? []), ...(this.requested.slots?.values() ?? [])])
                 for (const slot of MATERIAL_TEXTURE_SLOTS) {
                     const texture = material[slot.property];
@@ -316,7 +278,7 @@ export class MaterialGraphState {
     }
     private planGraphs = new WeakMap<GraphPlan, Map<OpenPBRMaterial, NormalizedGraph>>();
     private planGraph(plan: GraphPlan, material: OpenPBRMaterial) {
-        if (!plan.materials) return plan.graphs[this.materials.indexOf(material)];
+        if (!plan.key || !plan.materials) return;
         let graphs = this.planGraphs.get(plan);
         if (!graphs) {
             graphs = new Map();
@@ -325,15 +287,13 @@ export class MaterialGraphState {
         }
         return graphs.get(material);
     }
-    emissionProposal(material: OpenPBRMaterial): number[] | undefined {
+    emissionProposal(material: OpenPBRMaterial, graph = this.planGraph(this.active, material)): number[] | undefined {
         if(!this.emissionSampling || this.constantFallback.has(material))return;
-        const i=this.active.materials?.indexOf(material) ?? this.materials.indexOf(material);
-        const graph=this.active.graphs[i];
         if(!graph || !graphAffectsEmission(material, graph))return;
         return graphEmissionProposal(material);
     }
-    pack(buffer: Float32Array, textures: readonly Texture[]) {
-        if (this.hasSlotHistory) {
+    pack(buffer: Float32Array | undefined, textures: readonly Texture[]) {
+        if (!buffer || this.restoreSlots) {
             // Pipeline installation can remove a terminal that the previous slot
             // plan overrode. Restore authored rows before applying graph outputs;
             // the resource table stages both authored and retained slot images.
@@ -353,18 +313,20 @@ export class MaterialGraphState {
             return buffer;
         const chunks: (number[] | Float32Array)[] = [];
         const interpreted: GraphBinding[] = [];
-        const activeGraphs = new Map((this.active.materials ?? []).map((m,i) => [m,this.active.graphs[i]]));
+        const specialized = this.active.shape?.specialized ?? this.active.structures;
+        const ordinals = new Map(specialized.map((g, i) => [g.key, i + 1]));
         for (let i = 0; i < this.materials.length; i++) {
-            if(this.constantFallback.has(this.materials[i]))continue;
-            const graph = this.active.materials ? activeGraphs.get(this.materials[i]) : this.active.graphs[i];
+            const material = this.materials[i];
+            if (this.constantFallback.has(material)) continue;
+            const graph = this.planGraph(this.active, material);
             if (!graph)
                 continue;
-            const proposal=this.emissionProposal(this.materials[i]);
+            const proposal = this.emissionProposal(material, graph);
             if(proposal)buffer.set(proposal,i*MATERIAL_FLOAT_COUNT+emissionOffset);
-            if (('opacity' in graph.terminal || 'shadowOpacity' in graph.terminal) && this.materials[i].alphaMode === 'auto' && this.materials[i].alphaCutoff <= 0) buffer[i * MATERIAL_FLOAT_COUNT + alphaModeOffset] = 2;
-            const params: unknown[] = [this.materials[i].emissionColor, this.materials[i].emissionLuminance, ...graph.parameters];
+            if (('opacity' in graph.terminal || 'shadowOpacity' in graph.terminal) && material.alphaMode === 'auto' && material.alphaCutoff <= 0) buffer[i * MATERIAL_FLOAT_COUNT + alphaModeOffset] = 2;
+            const params: unknown[] = [material.emissionColor, material.emissionLuminance, ...graph.parameters];
             if (this.active.programs?.has(graph.key)) interpreted.push([i, graph.key, chunks.length]);
-            else buffer[i * MATERIAL_FLOAT_COUNT + padding] = (this.active.specialized ?? this.active.structures).findIndex(g => g.key === graph.key) + 1;
+            else buffer[i * MATERIAL_FLOAT_COUNT + padding] = ordinals.get(graph.key) ?? 0;
             buffer[i * MATERIAL_FLOAT_COUNT + padding + 1] = buffer.length / MATERIAL_FLOAT_COUNT + chunks.length;
             for (const param of params) {
                 const values = param instanceof Texture ? [textures.indexOf(param)] : Array.isArray(param) ? param : [param === undefined ? -1 : param === 'world' ? 1 : param === '' ? -1 : typeof param === 'string' ? 0 : Number(param)];

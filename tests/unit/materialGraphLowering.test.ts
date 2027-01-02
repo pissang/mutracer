@@ -125,6 +125,15 @@ describe('library graph slot lowering',()=>{
         state.install(state.requested,state.revision);
         const packed=state.pack(base,textures);expect(packed[roughness]).toBe(Math.fround(.1));expect(packed[index]).toBe(textures.indexOf(original));
     });
+    it('stops rebuilding ordinary material rows when slot overrides are removed',()=>{
+        const {material}=fixture(),state=new MaterialGraphState();
+        state.request([material]);
+        expect(state.active.slots?.size).toBe(1);
+        material.graph=undefined;
+        state.request([material]);
+        const base=new MaterialData([material],[],()=>1).getBufferArray();
+        expect(state.pack(base,[])).toBe(base);
+    });
     it('retains reachable slot capabilities across zero-gain edits without changing packed values',()=>{
         const {material,graph}=fixture(),state=new MaterialGraphState();graph.setTerminal({coatWeight:{node:'gain'}}).setInput('gain','in2',{type:'float',value:0});
         state.request([material]);expect(state.slotCapabilities()[0].coatWeight).toBe(1);expect(state.renderMaterials([material])[0].coatWeight).toBe(0);

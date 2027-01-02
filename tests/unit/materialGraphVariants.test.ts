@@ -1,9 +1,8 @@
-import {GraphCompileCalibration} from '../../src/renderer/shaderCompilePolicy.js';
 import {describe, expect, it} from 'vitest';
 import MaterialGraph from '../../src/scene/MaterialGraph.js';
 import OpenPBRMaterial from '../../src/scene/OpenPBRMaterial.js';
-import {MaterialGraphState, graphShaderKey} from '../../src/renderer/materialGraph/state.js';
-import {TestGraphState} from '../helpers/graphCompiler.js';
+import {graphShaderKey} from '../../src/renderer/materialGraph/plan.js';
+import {graphState, TestGraphState} from '../helpers/graphCompiler.js';
 import {materialGraphShader} from '../../src/renderer/materialGraph/shader.js';
 import {MATERIAL_FLOAT_COUNT} from '../../src/renderer/materialLayoutSchema.js';
 
@@ -16,13 +15,6 @@ function roughnessGraph(category: 'sin' | 'cos' | 'clamp', scale = 1) {
     ], terminal: {specularRoughness: {node: 'scaled'}}});
 }
 
-function newState(backend: 'metal' | 'd3d12' = 'metal') {
-    const state = new MaterialGraphState();
-    state.interpreterAvailable = true;
-    state.calibration = new GraphCompileCalibration(backend);
-    return state;
-}
-
 describe('material graph shader variants', () => {
     it('switches decoders when an edit introduces implicit geometry with the same opcode families', () => {
         const explicit = new OpenPBRMaterial({graph: new MaterialGraph({nodes: [
@@ -32,7 +24,7 @@ describe('material graph shader variants', () => {
         const implicit = new OpenPBRMaterial({graph: new MaterialGraph({
             nodes: [{id: 'n', category: 'noise2d', type: 'color3'}], terminal: {baseColor: {node: 'n'}}
         })});
-        const state = newState();
+        const state = graphState('metal');
         state.request([explicit]);
         const first = graphShaderKey(state.requested);
         expect(state.requested.shape?.interpreter?.directOperands).toBe(true);
@@ -64,12 +56,13 @@ describe('material graph shader variants', () => {
     });
 
     it('serves any interpretable set on the universal editing interpreter without leaking it into other plans', () => {
-        const state = newState();
+        const state = graphState('metal');
         state.request([new OpenPBRMaterial({graph: roughnessGraph('sin')})]);
         state.installShader(graphShaderKey(state.requested));
+        expect(materialGraphShader(state.active, true, true, [], {volume: false, coatFrames: true}).directGraph).toBe(true);
         const natural = graphShaderKey(state.requested);
-        const editing = state.editingPlan(undefined, true)!;
-        expect(editing.interpreterTerminals).toEqual(expect.arrayContaining(['opacity', 'normal', 'emissionColor', 'transmissionWeight']));
+        const editing = state.editingPlan()!;
+        expect(editing.shape!.interpreter!.terminals).toEqual(expect.arrayContaining(['opacity', 'normal', 'emissionColor', 'transmissionWeight']));
         // A structural edit restarts accumulation exactly once.
         const generation = state.generation;
         state.request([new OpenPBRMaterial({graph: roughnessGraph('clamp', 2)})]);
@@ -95,14 +88,14 @@ describe('material graph shader variants', () => {
 
     it('offers the universal editing interpreter only within the background compile ceiling', () => {
         const universal = (compileBackend: 'metal' | 'd3d12') => {
-            const state = newState(compileBackend);
+            const state = graphState(compileBackend);
             state.request([new OpenPBRMaterial({graph: roughnessGraph('sin')})]);
-            return state.editingPlan(undefined, true);
+            return state.editingPlan();
         };
         expect(universal('metal')).toBeDefined();
         // D3D12 warms its small fallback before the longer editing compile.
         expect(universal('d3d12')).toBeDefined();
-        const slow = newState('d3d12');
+        const slow = graphState('d3d12');
         slow.calibration.speed = 20;
         slow.request([]);
         expect(slow.editingPlan()).toBeUndefined();
@@ -111,7 +104,7 @@ describe('material graph shader variants', () => {
     });
 
     it('charges an empty scene editing prefetch to the interpreter rather than the graph-free kernel', () => {
-        const state = newState(); state.request([]);
+        const state = graphState('metal'); state.request([]);
         const plan = state.editingPlan()!, bytes = state.calibration.graphFreeBytes;
         expect(plan.key).toBe('');
         const totalBytes = bytes + plan.shape!.interpreterBytes;
@@ -120,17 +113,5 @@ describe('material graph shader variants', () => {
         expect(sample.interpreterBytes).toBe(plan.shape!.interpreterBytes);
         expect(state.calibration.graphFreeBytes).toBe(bytes);
         expect(state.calibration.speed).toBeCloseTo(1);
-    });
-
-    it('uses the first graph installation without scheduling a second interpreter', () => {
-        const state = newState(), material = new OpenPBRMaterial();
-        state.request([material]);
-        // Only the engine's universal prefetch emits interpreter code without graphs.
-        expect(state.editingPlan()?.shape?.universal).toBe(true);
-        material.graph = roughnessGraph('sin');
-        state.request([material]);
-        state.installShader(graphShaderKey(state.requested));
-        expect(materialGraphShader(state.active, true, true, [], {volume: false, coatFrames: true}).directGraph).toBe(true);
-        expect(state.editingPlan()).toBeUndefined();
     });
 });

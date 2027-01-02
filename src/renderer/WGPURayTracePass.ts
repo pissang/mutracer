@@ -12,8 +12,8 @@ import {windowProjection, type RasterWindow} from './rasterWindow.js';
 import {materialEmission} from './materialEmission.js';
 import {packPaneFlags} from './straightPane.js';
 import {EDITING_MAP_CAPACITY, supportsSurfaceTrace, universalEditingConstants, warmSurfaceTrace} from './wgpuEditingVariant.js';
-import type {GraphPlan} from './materialGraph/state.js';
-import {canInlineGraphPlan, loadMaterialGraphRuntime, createMaterialGraphState, graphShaderKey, materialGraphConstants, materialGraphShader, type GraphState} from './materialGraph/lazy.js';
+import {graphShaderKey, type GraphPlan} from './materialGraph/plan.js';
+import {canInlineGraphPlan, loadMaterialGraphRuntime, createMaterialGraphState, materialGraphConstants, materialGraphShader, type GraphState} from './materialGraph/lazy.js';
 import {graphCompilerBackend, type GraphCompileRole as CompileRole} from './shaderCompilePolicy.js';
 import {invalidateInstanceTransformRanges, canSkipInstanceRefit} from './instanceTransformChanges.js';
 import {resolveSurfaceHit, type SurfaceHit} from './surfaceHit.js';
@@ -94,7 +94,7 @@ import {
   geometryTopologyChanged,
 } from './geometryUpdates.js';
 import {SceneEnvironmentCache, RectLightTextureTracker} from './sceneLightChanges.js';
-import {MaterialChangeTracker} from './materialChanges.js';
+import {MaterialChangeTracker, materialIsEmissive} from './materialChanges.js';
 import {WGPUEnvMapDistribution} from './WGPUEnvMapDistribution.js';
 import {WGPUShaderCache, retainedShaderCapacity} from './WGPUShaderCache.js';
 import {WGPUShaderCapabilities} from './WGPUShaderCapabilities.js';
@@ -662,22 +662,20 @@ class WGPURayTracePass {
       if (this._lightTracing || this._photonMapping) this._causticBounds = causticCasterSphere(this._visibleMeshes(), this._isCausticCaster);
       this._targetTransport.set(this._activeTarget, (+this._lightTracing) | (+this._photonMapping << 1));
       this._preparePhotonTarget();
-      const geometry = this._preparedMeshData?.geometry;
       if (this._rtUniform.vertexLayout) packWgpuVertexLayout(this._constants, this._rtUniform.vertexLayout);
       const fallbackSignature = JSON.stringify([this._sceneEnvironment?.worldKey, this._constants, this._spatialLights, this._hasDisplacement, this._alphaBlendStrategy, this._blasLayoutMask, this._causticKey, !!this._bindless, this._viewportGuides, ...(this._captureReflections ? ['reflections'] : [])]) + (this._localContinuation ?? '') + (this._materialRejected ? '/inline' : '');
       // Offline samples cannot use the preview's temporary constant materials.
       if (offline && this.graphs.preparing) return this.graphs.preparing;
-      const request = (editing: boolean, plan: GraphPlan) => this._traceRequest(editing, plan, fallbackSignature);
       // Only resolve the interpreter during debounce or after a cache miss.
       let universal: TraceRequest | undefined | null;
       const editingRequest = () => {
         if (universal === undefined) universal = this.shaderPrefetch === 'editing'
-          ? editingInterpreter(this.graphs, this._traceVariants, plan => request(true, plan)) ?? null : null;
+          ? editingInterpreter(this.graphs, this._traceVariants, plan => this._traceRequest(true, plan, fallbackSignature)) ?? null : null;
         return universal;
       };
       const editingReady = () => this._traceVariants.get(editingRequest()?.signature ?? '')?.status === 'ready';
       const graphPlan = this.graphs.candidate(!!this._rayTracePipeline, editingReady, offline);
-      const graphConstants = materialGraphConstants(this._constants, graphPlan, geometry);
+      const graphConstants = materialGraphConstants(this._constants, graphPlan, this._preparedMeshData?.geometry);
       const settings = JSON.stringify([
         graphConstants, this._sceneEnvironment?.worldKey, this._spatialLights,
         Boolean(this._constants.SPECTRAL) && this._shareSpectralPrefix,
@@ -704,13 +702,14 @@ class WGPURayTracePass {
         return;
       }
       this._materialPrefetch?.stop();
-      const lean = request(false, graphPlan);
+      const request = (editing: boolean) => this._traceRequest(editing, graphPlan, fallbackSignature, {graphConstants});
+      const lean = request(false);
       let chosen = lean;
       if (this.shaderPrefetch === 'editing') {
-        const editing = editingRequest() ?? request(true, graphPlan);
+        const editing = editingRequest() ?? request(true);
         this._editingRequest = editing.signature === lean.signature ? undefined : editing;
         // D3D12 prepares the lobe variant first; any backend can also use a ready graph-free editing fallback.
-        const fallback = editing.graphPlan.shape?.universal && !graphPlan.key ? request(true, graphPlan) : undefined;
+        const fallback = editing.graphPlan.shape?.universal && !graphPlan.key ? request(true) : undefined;
         this._editingFallbackRequest = this._lobeVariantFirst && fallback?.signature !== editing.signature ? fallback : undefined;
         const selection = selectEditingTrace(lean, editing, this._traceVariants, fallback);
         chosen = selection.chosen;
@@ -759,8 +758,8 @@ class WGPURayTracePass {
         queue: this._device.queue, variants: this._traceVariants, failed: this._failedPrefetch,
         ready: running => this._compiles.ready(running) && !this._pendingMaterialUpdate,
         source: chosenIsLean ? variant : undefined, first: plan.first, parallelism: plan.parallelism, candidates: plan.candidates,
-        displacement: enabled => this._traceRequest(true, plan.plan, fallbackSignature, this._constants, enabled),
-        request: scene => this._traceRequest(plan.editing, plan.plan, fallbackSignature, scene),
+        displacement: enabled => this._traceRequest(true, plan.plan, fallbackSignature, {displacement: enabled}),
+        request: scene => this._traceRequest(plan.editing, plan.plan, fallbackSignature, {scene}),
         start: request => this._startPrefetch(request)
       });
     }
@@ -772,13 +771,14 @@ class WGPURayTracePass {
     return this._startTraceVariant(request.signature, request.constants, request, 'prefetch');
   }
 
-  private _traceRequest(editing: boolean, plan: GraphPlan, fallbackSignature: string, scene = this._constants, displacement = this._hasDisplacement): TraceRequest {
+  private _traceRequest(editing: boolean, plan: GraphPlan, fallbackSignature: string,
+    {scene = this._constants, displacement = this._hasDisplacement, graphConstants}: {scene?: TraceRequest['constants']; displacement?: boolean; graphConstants?: TraceRequest['constants']} = {}): TraceRequest {
     const geometry = this._preparedMeshData?.geometry;
     if (displacement !== this._hasDisplacement && !this._rtUniform.vertexLayout && this._preparedMeshData) {
       const layout = compactVertexLayout(this._preparedMeshData.geometries, displacement, !!scene.COLOR_FLOAT);
       scene = {...scene, ...layout.constants};
     }
-    const planConstants = materialGraphConstants(scene, plan, geometry);
+    const planConstants = graphConstants ? {...graphConstants} : materialGraphConstants(scene, plan, geometry);
     const inlineGraph = !editing && canInlineGraphPlan(plan);
     const universalGraph = !!plan.shape?.universal;
     const queuedEditing = editing && (!!plan.shape?.fixed || (!plan.key && !!this._rtUniform.vertexLayout));
@@ -813,8 +813,9 @@ class WGPURayTracePass {
       bakePipelineConstants: this._bakePipelineConstants,
       ...(this._captureReflections ? {captureReflections: true} : {})
     };
+    const graph = graphShaderKey(plan);
     const structureKey = JSON.stringify({
-      graph: graphShaderKey(plan),
+      graph,
       ...structure,
       defineCode,
       constants: pipelineConstantsKeys
@@ -834,9 +835,9 @@ class WGPURayTracePass {
     const constantEntries = pipelineConstantsKeys.map((key) => [key, constants[key]]);
     const baseSignature = JSON.stringify({...structure, defineCode, constants: constantEntries});
     const editingFamily = canonical ? JSON.stringify({...structure, defineCode,
-      constants: constantEntries.filter(([key]) => key !== 'HAS_BEVEL'), graph: graphShaderKey(plan)}) : editing && plan.shape?.fixed ? baseSignature : undefined;
+      constants: constantEntries.filter(([key]) => key !== 'HAS_BEVEL'), graph}) : editing && plan.shape?.fixed ? baseSignature : undefined;
     // The open graphPass reads the installed programs from the material buffer.
-    const signature = graphShaderKey(plan) ? baseSignature + '\n' + graphShaderKey(plan) : baseSignature;
+    const signature = graph ? baseSignature + '\n' + graph : baseSignature;
     return {inlineGraph, viewportCapture, hasDisplacement: structure.hasDisplacement, constants, hasAlpha, hasSceneAlpha, defineCode, pipelineConstantsKeys, structureKey, capabilities, baseSignature, signature, editingFamily,
       world: this._sceneEnvironment?.world, worldKey: structure.worldKey, graphPlan: plan, fallbackSignature, continuation: structure.continuation, lightTree: structure.lightTree, blasLayoutMask: structure.blasLayoutMask, captureReflections: this._captureReflections, runtimeVertexLayout};
   }
@@ -844,6 +845,7 @@ class WGPURayTracePass {
   startEditingPrefetch(defer = false): (() => void) | undefined {
     if (this.shaderPrefetch !== 'editing' || !this._rtUniform.vertexLayout) return;
     if (defer) return scheduleEditingPrefetch(() => this.startEditingPrefetch());
+    if (this.graphs.requested.shape?.fixed) return;
     const plan = this.graphs.editingPlan();
     if (!plan) return;
     const r = this._traceRequest(true, plan, '');
@@ -851,9 +853,7 @@ class WGPURayTracePass {
     if (canPrefetch(r, this._traceVariants, this._failedPrefetch)) this._startPrefetch(r);
   }
 
-  /** Editing prefetch upkeep, one background compile at a time: the lean variant once the
-   * scene has been stable for EDITING_SETTLE_MS (installed at the next update), otherwise
-   * the editing variant of the current scene. */
+  /** Warm one variant at a time, preferring lean once the scene has settled. */
   private _maintainShaderPrefetch() {
     if (this.shaderPrefetch !== 'editing' || !this._activeVariant || (this._activeVariant.idlePrefetch && !this._leanRequest)) return;
     const idle = this._compiles.pending === 0;
@@ -945,14 +945,14 @@ class WGPURayTracePass {
         !continuation && !bindless && !transport && !causticKey && !captureReflections && bake && !lightTracing && !photonMapping &&
         causticDiagnostics.debugGroup < 0 && fitsMaterialQueue(device.limits, WORKGROUP_SIZE)
         ? materialQueueOptions(constants, constants.SAMPLING_PATTERN, hasAlpha, {runtimeVertexLayout, lightTree: shader.lightTree, compactHit: !hasDisplacement}) : undefined;
-      const hooks = (plan: GraphPlan) => ({
-        ...materialGraphShader(plan, !!constants.USE_ANISOTROPY_DIRECTIONS || !!constants.USE_COAT_NORMAL_FRAMES,
-          !lightTracing && !photonMapping, shader.world, queue, shader.inlineGraph),
+      const hooks = (surfaceOnly = false) => ({
+        ...materialGraphShader(shader.graphPlan, !!constants.USE_ANISOTROPY_DIRECTIONS || !!constants.USE_COAT_NORMAL_FRAMES,
+          !lightTracing && !photonMapping, shader.world, queue, shader.inlineGraph, surfaceOnly),
         packedEnergyLut: true,
         materialXNormals: !!constants.USE_MATERIALX_NORMAL_MAPS,
         causticGraphFlags
       });
-      const materialHooks = hooks(shader.graphPlan);
+      const materialHooks = hooks();
       const unifiedEditingQueries = preferUnifiedQueries && !materialHooks.deferred;
       const splitGuide = !materialHooks.deferred && !!(Number(constants.MATERIAL_CAPABILITIES) & MATERIAL_SHADER_CAPABILITIES.transmission) &&
         !continuation && !bindless && !photonMapping && !lightTracing && !hasAlpha && !transport &&
@@ -965,13 +965,13 @@ class WGPURayTracePass {
         return bindless ? bindlessShaderSource(code, this._textureSelection.support!.enable) : code;
       };
       // Only baked overrides change the WGSL module on quality edits.
-      const moduleKey = JSON.stringify([splitGuide, shader.viewportCapture, shader.inlineGraph, shader.worldKey, shader.lightTree, graphShaderKey(shader.graphPlan), causticKey, !!bindless, shareSpectralPrefix, Boolean(constants.SPECTRAL), hasAlpha, hasSceneAlpha, hasDisplacement, unifiedEditingQueries,
+      const moduleKey = JSON.stringify([splitGuide, shader.viewportCapture, shader.inlineGraph, shader.worldKey, shader.lightTree, variant.graphKey, causticKey, !!bindless, shareSpectralPrefix, Boolean(constants.SPECTRAL), hasAlpha, hasSceneAlpha, hasDisplacement, unifiedEditingQueries,
         constants.USE_ANISOTROPY_DIRECTIONS, constants.USE_COAT_NORMAL_FRAMES, blasLayoutMask, defineCode, pipelineConstantsKeys,
         bake && pipelineConstantsKeys.map((key) => constants[key]), ...(captureReflections ? ['reflections'] : [])]) + (continuation ?? '') + (materialHooks.deferred ? '/material' : '');
       const generate = (surface = false) => wgpuShaderSource(
           surface ? {...constants, HAS_BEVEL: false} : constants,
           {
-            materialHooks: surface ? hooks({...shader.graphPlan, interpreterOpacity: undefined}) : materialHooks, continuation, splitGuide, viewportCapture: shader.viewportCapture,
+            materialHooks: surface ? hooks(true) : materialHooks, continuation, splitGuide, viewportCapture: shader.viewportCapture,
             maxPathEvents: MAX_PATH_EVENTS_WGPU,
             emissiveInstanceIndices: true, lightTree: shader.lightTree,
             hasDisplacement: !surface && hasDisplacement,
@@ -2155,7 +2155,7 @@ class WGPURayTracePass {
     const res=this._preparedMeshData!;
     res.emissiveBindings=emitterBindings(res.instanceBindings,res.instances,res.geometryRegions,this._tlas!,index=>{
       const m=res.materials[index];
-      return !m.unlit && !m.shadowCatcher && colorLuminance(this.graphs.emissionProposal(m) ?? materialEmission(m))>1e-8;
+      return materialIsEmissive(m, this.graphs.emissionProposal(m));
     });
     return this._emissiveCache.collect(res.emissiveBindings,res.materials);
   }

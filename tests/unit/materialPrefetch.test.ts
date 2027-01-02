@@ -103,7 +103,7 @@ describe('idle material pipelines', () => {
     'prepares the opposite displacement traversal (runtime layout %s, displaced %s)', async (runtimeVertexLayout, enabled) => {
       const {job, start, finish} = preparation();
       const scheduler = new MaterialPrefetch();
-      const first = {signature: 'editing', graphPlan: {shape: {fixed: new Map()}},
+      const first = {signature: 'editing', graphPlan: {shape: {fixed: true}},
         runtimeVertexLayout, hasDisplacement: enabled} as TraceRequest;
       const displacement = vi.fn(() => ({signature: 'alternate'} as TraceRequest));
       scheduler.prepare({...job, first, displacement, candidates: [], parallelism: 1});
@@ -394,7 +394,7 @@ it('selects fixed editing programs only with a compatible cached trace and prior
     lightTree: false, captureReflections: false, viewportCapture: editing,
     capabilities: {SCENE_CAPABILITIES: 0, LIGHT_CAPABILITIES: 0, MATERIAL_CAPABILITIES: 0},
     graphPlan: {key, graphs: [], structures: [], shape: {
-      fixed: new Map(), shaderKey: key, specialized: [], interpreterBytes: 0
+      fixed: true, shaderKey: key, specialized: [], interpreterBytes: 0
     }},
     signature: key + (editing ? '/editing' : '/lean'), inlineGraph: !editing
   });

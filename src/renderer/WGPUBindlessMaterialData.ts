@@ -1,4 +1,4 @@
-import OpenPBRMaterial from '../scene/OpenPBRMaterial.js';
+import type OpenPBRMaterial from '../scene/OpenPBRMaterial.js';
 import type {SceneLight} from '../scene/Scene.js';
 import type Texture from '../scene/Texture.js';
 import {isTextureDataSource} from '../scene/Texture.js';
@@ -7,7 +7,7 @@ import {isUdimTexture} from '../scene/UdimTexture.js';
 import {MATERIAL_TEXTURE_NAMES, MATERIAL_TEXTURE_SLOTS} from './materialTextureSlots.js';
 import {mergeTexturesFromMaterials} from './materialTextures.js';
 import {createMaterialBufferData, repackMaterialParams} from './materialParams.js';
-import {packMaterialBuffer, MATERIAL_FLOAT_COUNT} from './materialLayout.js';
+import {includeGraphTextures, packTable, retainSlotDefines} from './materialGraph/table.js';
 import type {GraphState} from './materialGraph/lazy.js';
 
 // Browser adapter intentionally keeps the shared/native MaterialData entry intact.
@@ -25,9 +25,7 @@ export class WGPUBindlessMaterialData {
     this.materialCount = materials.length; graphs?.request(materials);
     this.retainedCapabilities = graphs?.slotCapabilities() ?? [];
     materials = this.materials = graphs?.renderMaterials(materials) ?? materials;
-    const ordinaryTextures = new Set(materials.flatMap(material => MATERIAL_TEXTURE_NAMES.flatMap(name => material[name] ? [material[name]!] : [])));
-    const extra = (graphs?.textures() ?? []).filter(texture => !ordinaryTextures.has(texture));
-    if(extra.length) materials = [...materials, ...extra.map(map => new OpenPBRMaterial({map}))];
+    materials = includeGraphTextures(materials, graphs);
     const maps = mergeTexturesFromMaterials(materials, MATERIAL_TEXTURE_NAMES);
     this.textures = maps.textures.slice();
     this.displacementMaps = maps.indices.displacementMap.map(index => maps.textures[index]).filter(Boolean);
@@ -42,7 +40,7 @@ export class WGPUBindlessMaterialData {
       this.bufferData[slot.index] = maps.indices[slot.property];
       if (slot.define) this.defines[slot.define] = maps.indices[slot.property].filter(index => index >= 0).length;
     }
-    for (const slot of MATERIAL_TEXTURE_SLOTS) if (slot.define && this.capabilityMaterials.some(material => material[slot.property])) this.defines[slot.define] = Math.max(1, this.defines[slot.define] ?? 0);
+    retainSlotDefines(this.defines, this.capabilityMaterials);
     this.bufferData.normalMapIndex = this.bufferData.normalMapIndex.map((index,i) => index >= 0 && materials[i].normalMap?.normalMapFrame === 'materialx' ? index + 0.5 : index);
     this.bufferData.mapUvChannel = this.textures.map(t => t.uvChannel);
     this.bufferData.mapColorLinear = this.textures.map(t => isUdimTexture(t) ? 2 + textureColorLinear(t) : textureColorLinear(t));
@@ -50,7 +48,9 @@ export class WGPUBindlessMaterialData {
     this.bufferData.mapWrap = this.textures.flatMap(t => [textureWrapIndex(t.wrapS), textureWrapIndex(t.wrapT)]);
   }
   repackParams(materials: OpenPBRMaterial[]) { this.graphs?.request(materials); materials = this.materials = this.graphs?.renderMaterials(materials) ?? materials; repackMaterialParams(this.bufferData, materials); }
-  getBufferArray() { const packed = packMaterialBuffer(this.bufferData); const buffer = packed.length > this.materialCount * MATERIAL_FLOAT_COUNT ? packed.slice(0, this.materialCount * MATERIAL_FLOAT_COUNT) : packed; return this.graphs?.pack(buffer,this.textures) ?? buffer; }
+  getBufferArray() {
+    return packTable(this.bufferData, this.materialCount, this.textures, this.graphs, !!this.retainedCapabilities.length);
+  }
   getLightTexturesIndices() { return this.lightIndices; }
   getDisplacementMaps() { return this.displacementMaps; }
 }
