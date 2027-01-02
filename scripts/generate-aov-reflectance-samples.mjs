@@ -26,7 +26,7 @@ export function reflectanceSamples() {
 
 export function generate(check = false) {
   const samples = reflectanceSamples();
-  for (const lang of ['wgsl', 'glsl']) {
+  for (const lang of ['wgsl']) {
     const vector = lang === 'wgsl' ? 'vec4f' : 'vec4';
     const rows = samples.map(row => `  ${vector}(${row.map(value => value.toPrecision(9)).join(', ')})`).join(',\n');
     const declaration = lang === 'wgsl'

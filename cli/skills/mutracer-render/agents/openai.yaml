@@ -1,0 +1,4 @@
+interface:
+  display_name: "MuTracer Render"
+  short_description: "Render a subject, model or Three.js scene with MuTracer"
+  default_prompt: "Use $mutracer-render to render a studio still of a brushed metal desk lamp."

@@ -517,13 +517,15 @@ fn external_vulkan_device_images_and_native_post_process_impl(two_queue: bool) {
         .unwrap();
     // A second wrapper for the same native semaphore must share the canonical
     // reservation state: reusing value 1 is rejected before any queue submit.
-    assert!(render
-        .export_vulkan(
-            &[(imported_export.clone(), 0, 0)],
-            None,
-            (&imported_done_duplicate, 1),
-        )
-        .is_err());
+    assert!(
+        render
+            .export_vulkan(
+                &[(imported_export.clone(), 0, 0)],
+                None,
+                (&imported_done_duplicate, 1),
+            )
+            .is_err()
+    );
     let wait_info = vk::SemaphoreWaitInfo::default()
         .semaphores(std::slice::from_ref(&export_done))
         .values(&[1]);
@@ -1054,12 +1056,14 @@ fn external_vulkan_device_images_and_native_post_process_impl(two_queue: bool) {
     assert_eq!(engine.inner.gpu.queue.readback_count(), before);
     let ids = render.read_pixels(PixelKind::Id).unwrap();
     assert!(ids.id_data.unwrap().iter().all(|v| *v == u32::MAX));
-    assert!(render
-        .read_pixels(PixelKind::Depth)
-        .unwrap()
-        .data
-        .iter()
-        .all(|v| *v == 0.));
+    assert!(
+        render
+            .read_pixels(PixelKind::Depth)
+            .unwrap()
+            .data
+            .iter()
+            .all(|v| *v == 0.)
+    );
     render
         .set_settings(RenderSettings {
             max_samples: 1,

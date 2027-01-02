@@ -2,18 +2,47 @@ use super::producer_tests::*;
 use super::*;
 use crate::*;
 
+fn motion_scene(ortho: bool, fog: bool) -> Vec<u8> {
+    use layout::{header as h, volume as v, volume_table as table};
+    let mut words: Vec<u32> = bytemuck::pod_collect_to_vec(&plane(false, ortho, false));
+    // Leave both surfaces and misses in view, even at the narrower perspective FOV.
+    let positions = words[words[h::GEOMETRY_OFFSET] as usize + layout::geometry::POSITION] as usize;
+    words[positions] = (-2.8f32).to_bits();
+    words[positions + 3] = 2.8f32.to_bits();
+    if fog {
+        // In the optically thick limit the first collision approaches z = -2.
+        let start = words.len();
+        words[h::VOLUMES] = start as u32;
+        words.resize(start + table::WORDS, 0);
+        words[h::LENGTH] = words.len() as u32;
+        words[start + table::COUNT] = 1;
+        let base = start + table::DATA;
+        for c in 0..3 {
+            words[base + v::MIN + c] = (-10f32).to_bits();
+            words[base + v::MAX + c] = 10f32.to_bits();
+        }
+        words[base + v::MAX + 2] = (-2f32).to_bits();
+        words[base + v::DENSITY] = 10000f32.to_bits();
+    }
+    bytemuck::cast_slice(&words).to_vec()
+}
+
 #[test]
-#[ignore = "requires real Vulkan and DX12 GPUs; run npm run native:ci:gpu"]
+#[ignore = "requires Metal, Vulkan or DX12; run npm run native:ci:gpu"]
 fn camera_motion_uses_accepted_unjittered_frames_and_checks_previous_coverage() {
     let _lock = crate::abi_test_lock();
-    for backend in [wgpu::Backends::VULKAN, wgpu::Backends::DX12] {
+    for backend in if cfg!(target_os = "macos") {
+        vec![wgpu::Backends::METAL]
+    } else {
+        vec![wgpu::Backends::VULKAN, wgpu::Backends::DX12]
+    } {
         let Some(gpu) = test_gpu(backend) else {
             continue;
         };
-        for ortho in [false, true] {
+        for (ortho, fog) in [(false, false), (true, false), (false, true)] {
             for (translation, yaw) in [([0f32, 0.], 0.), ([0.21, -0.16], 0.), ([0.07, -0.05], 0.12)]
             {
-                let input = plane(false, ortho, false);
+                let input = motion_scene(ortho, fog);
                 let (description, assets) =
                     scene::prepare_frame_inputs(&input, &settings::RenderSettings::default())
                         .unwrap();
@@ -110,6 +139,15 @@ fn camera_motion_uses_accepted_unjittered_frames_and_checks_previous_coverage() 
                         .unwrap()
                         .texture,
                 ));
+                let viewport = values(&read_texture(
+                    &gpu,
+                    &frame
+                        .current
+                        .resources
+                        .guide(Guide::ViewportMotion)
+                        .unwrap()
+                        .texture,
+                ));
                 let validity = read_texture(
                     &gpu,
                     &frame
@@ -131,6 +169,7 @@ fn camera_motion_uses_accepted_unjittered_frames_and_checks_previous_coverage() 
                 let inverse =
                     glam::DMat4::from_cols_array(&std::array::from_fn(|i| packed[i] as f64));
                 let mut valid_count = 0;
+                let mut misses = 0;
                 let mut error = 0f64;
                 for index in 0..64 {
                     let flags =
@@ -144,6 +183,27 @@ fn camera_motion_uses_accepted_unjittered_frames_and_checks_previous_coverage() 
                     let b = inverse * glam::DVec4::new(ndc.x, ndc.y, 1., 1.);
                     let origin = a.truncate() / a.w;
                     let direction = b.truncate() / b.w - origin;
+                    if flags & validity::PRIMARY_HIT == 0 {
+                        misses += 1;
+                        let expected = if ortho {
+                            glam::DVec2::ZERO
+                        } else {
+                            let background = if fog {
+                                (origin + direction * ((-2. - origin.z) / direction.z)).extend(1.)
+                            } else {
+                                direction.extend(0.)
+                            };
+                            let clip = previous_matrix * background;
+                            glam::DVec2::new(clip.x / clip.w * 4. + 4., 4. - clip.y / clip.w * 4.)
+                                - current
+                        };
+                        let actual = glam::Vec2::from_slice(&viewport[index * 4..]).as_dvec2();
+                        assert!(
+                            (actual - expected).length() < 2e-4,
+                            "miss {index}, fog={fog}, ortho={ortho}: {actual} vs {expected}"
+                        );
+                        assert_eq!(viewport[index * 4 + 2], 0.);
+                    }
                     let point = origin + direction * ((-3. - origin.z) / direction.z);
                     let clip = previous_matrix * point.extend(1.);
                     let previous =
@@ -187,7 +247,8 @@ fn camera_motion_uses_accepted_unjittered_frames_and_checks_previous_coverage() 
                         assert_eq!(&motion[index * 2..index * 2 + 2], &[0., 0.]);
                     }
                 }
-                assert!(valid_count > 16);
+                assert!(misses > 0);
+                assert!(valid_count > 16, "only {valid_count} matches");
                 assert!(error < 1e-4, "camera motion error {error} pixels");
                 history.reject(frame.key()).unwrap();
                 let (foreign, _) = producer
@@ -215,12 +276,12 @@ fn camera_motion_uses_accepted_unjittered_frames_and_checks_previous_coverage() 
                         .all(|b| u32::from_le_bytes(b.try_into().unwrap()) & validity::MOTION == 0)
                 );
                 println!(
-                    "camera motion {:?}, ortho={ortho}, translation={translation:?}, yaw={yaw}: {valid_count} matches, max error {error} pixels",
+                    "camera motion {:?}, ortho={ortho}, fog={fog}, misses={misses}, translation={translation:?}, yaw={yaw}: {valid_count} matches, max error {error} pixels",
                     gpu.info.backend
                 );
                 if let Ok(root) = std::env::var("MUTRACER_FRAME_EVIDENCE") {
                     let directory = Path::new(&root).join(format!(
-                        "motion-{:?}-ortho{ortho}-x{}-yaw{yaw}",
+                        "motion-{:?}-ortho{ortho}-fog{fog}-x{}-yaw{yaw}",
                         gpu.info.backend, translation[0]
                     ));
                     fs::create_dir_all(&directory).unwrap();

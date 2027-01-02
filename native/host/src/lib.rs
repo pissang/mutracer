@@ -4,6 +4,7 @@
 #[cfg(not(target_endian = "little"))]
 compile_error!("Native byte conversions require a little-endian target");
 
+use sampling_batch::dispatch::Raster;
 use serde_json::json;
 use std::{
     borrow::Cow,
@@ -53,8 +54,14 @@ fn create_scene_buffer_reserved(
 #[macro_use]
 pub mod logging;
 mod aov;
+mod fragment_hwrt;
+use fragment_hwrt::RayPipeline;
+mod aov_scheduled;
 pub mod api;
 mod caustics;
+mod pipeline_cache;
+mod probe;
+use pipeline_cache::{CachedPipeline, PipelineKey, compile_pipeline};
 mod commit_plan;
 mod compilation;
 pub mod context;
@@ -64,6 +71,7 @@ mod denoiser_inputs;
 mod depth;
 mod device_loss;
 pub mod display;
+mod gpu_schedule;
 mod hardware;
 mod hdr;
 pub mod hit_diagnostics;
@@ -74,18 +82,18 @@ mod memory_budget;
 mod oidn_webgpu;
 pub mod picking;
 #[cfg(test)]
-mod sample_audit;
-#[cfg(test)]
 mod test_support;
 mod texture_budget;
 #[rustfmt::skip]
 pub mod layout;
+mod continuation;
 mod material_properties;
 mod native_completion;
 mod postprocess;
 mod profiling;
-mod recovery;
+mod render_scene;
 mod runtime;
+pub(crate) use render_scene::render_scene;
 mod sampling_batch;
 mod scene;
 pub mod scene_api;
@@ -292,6 +300,34 @@ enum BindingKind {
     TextureArray(usize),
     Sampler,
 }
+fn independent_texture_views<'a>(
+    scene: &Scene,
+    views: &'a HashMap<usize, wgpu::TextureView>,
+) -> Vec<&'a wgpu::TextureView> {
+    let actual = scene
+        .textures
+        .iter()
+        .filter(|t| t.id >= layout::resource::MATERIAL_TEXTURE_BASE)
+        .count();
+    let bucket = scene
+        .bind_groups
+        .iter()
+        .flat_map(|group| &group.entries)
+        .find_map(|entry| match entry.kind {
+            BindingKind::TextureArray(count) => Some(count),
+            _ => None,
+        })
+        .unwrap_or(actual)
+        .max(actual);
+    let mut result = Vec::with_capacity(bucket);
+    for i in 0..actual {
+        result.push(&views[&(layout::resource::MATERIAL_TEXTURE_BASE + i)]);
+    }
+    if let Some(&fallback) = result.first() {
+        result.resize(bucket, fallback);
+    }
+    result
+}
 fn scene_texture_view(scene: &Scene, texture: &wgpu::Texture, id: usize) -> wgpu::TextureView {
     // A one-layer atlas still needs a D2Array view. Captured scenes use their
     // own resource IDs, so derive the dimension from the binding contract.
@@ -363,42 +399,44 @@ fn read_average(
     Ok(values)
 }
 
-// Device-local keys compare the full source/layout as well as hashing them, so
-// collisions cannot reuse an incompatible shader. Keep retained variants bounded.
-#[derive(Hash, PartialEq, Eq)]
-struct PipelineKey {
-    source: String,
-    entry: String,
-    layout: Vec<Vec<wgpu::BindGroupLayoutEntry>>,
-    hardware: bool,
-}
-#[derive(Clone)]
-struct CachedPipeline {
-    aov_pipelines: aov::PipelineCache,
-    _shader: wgpu::ShaderModule,
-    layouts: Vec<wgpu::BindGroupLayout>,
-    pipeline: wgpu::ComputePipeline,
-}
 #[derive(Clone)]
 struct GpuDevice {
     /// Clones share this identity; a recreated device never accepts old frames.
     frame_device: denoiser_inputs::DeviceKey,
+    probe_triangle: Arc<std::sync::OnceLock<wgpu::Tlas>>,
+    schedule: Arc<gpu_schedule::Governor>,
     #[cfg(test)]
-    recovery_test: Arc<Mutex<recovery::Injection>>,
+    completion_test: Arc<Mutex<native_completion::TestState>>,
     custom_snapshot_pipeline: Arc<std::sync::OnceLock<wgpu::ComputePipeline>>,
     loss: device_loss::DeviceLossNotifier,
     device: wgpu::Device,
     queue: GpuQueue,
     info: wgpu::AdapterInfo,
     hardware_ray_query: bool,
+    fragment_target: Option<fragment_hwrt::DummyTarget>,
     adapter: wgpu::Adapter,
-    pipelines: Arc<Mutex<HashMap<PipelineKey, CachedPipeline>>>,
+    pipelines: Arc<Mutex<HashMap<PipelineKey, (Instant, CachedPipeline)>>>,
     pipeline_cache: Option<wgpu::PipelineCache>,
+    caustic_pipelines: pipeline_cache::CausticCache,
     compilation: Arc<compilation::Compilation>,
 }
 const INDEPENDENT_TEXTURE_FEATURES: wgpu::Features = wgpu::Features::TEXTURE_BINDING_ARRAY
     .union(wgpu::Features::SAMPLED_TEXTURE_AND_STORAGE_BUFFER_ARRAY_NON_UNIFORM_INDEXING);
 impl GpuDevice {
+    fn release_sampling(&self, done: &Arc<std::sync::atomic::AtomicBool>) {
+        if let Ok(mut pending) = self.schedule.flight.try_lock()
+            && pending.as_ref().is_some_and(|batch| batch.belongs_to(done))
+        {
+            pending.take();
+        }
+    }
+    fn retire_sampling(&self) {
+        if let Ok(mut pending) = self.schedule.flight.try_lock()
+            && pending.as_ref().is_some_and(|batch| batch.is_retired())
+        {
+            pending.take();
+        }
+    }
     fn texture_limits(&self) -> [u32; 2] {
         let limits = self.device.limits();
         let bindings = if self
@@ -421,13 +459,13 @@ impl GpuDevice {
         [limits.max_texture_dimension_2d.min(16384), bindings]
     }
     fn wait(device: &wgpu::Device) -> Result<()> {
+        let _wait = profiling::frame::wait();
         device.poll(wgpu::PollType::Wait {
             submission_index: None,
             timeout: Some(Duration::from_secs(30)),
         })?;
         Ok(())
     }
-
     /// Wraps a host-owned device without replacing its device-loss callback.
     fn on_device(
         adapter: &wgpu::Adapter,
@@ -435,20 +473,28 @@ impl GpuDevice {
         queue: &wgpu::Queue,
         gate: Option<Arc<submission::SubmissionGate>>,
     ) -> Self {
+        let hardware_ray_query = device
+            .features()
+            .contains(wgpu::Features::EXPERIMENTAL_RAY_QUERY);
         Self {
             frame_device: denoiser_inputs::DeviceKey::new(),
+            probe_triangle: Default::default(),
+            schedule: gpu_schedule::Governor::for_device(device),
             #[cfg(test)]
-            recovery_test: Default::default(),
+            completion_test: Default::default(),
             custom_snapshot_pipeline: Default::default(),
             loss: Default::default(),
             device: device.clone(),
             queue: GpuQueue::new(queue.clone(), gate),
             info: adapter.get_info(),
             adapter: adapter.clone(),
-            hardware_ray_query: device
-                .features()
-                .contains(wgpu::Features::EXPERIMENTAL_RAY_QUERY),
+            fragment_target: fragment_hwrt::DummyTarget::for_adapter(
+                adapter,
+                fragment_hwrt::requested(),
+            ),
+            hardware_ray_query,
             pipelines: Arc::new(Mutex::new(HashMap::new())),
+            caustic_pipelines: Default::default(),
             compilation: Default::default(),
             pipeline_cache: None,
         }
@@ -457,6 +503,9 @@ impl GpuDevice {
         Self::with_backend(if use_hwrt { 1 } else { 0 })
     }
     fn with_backend(mode: u32) -> Result<Self> {
+        Self::with_fragment_request(mode, fragment_hwrt::requested())
+    }
+    fn with_fragment_request(mode: u32, fragment: bool) -> Result<Self> {
         let instance =
             wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env());
         let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
@@ -465,7 +514,7 @@ impl GpuDevice {
             compatible_surface: None,
             ..Default::default()
         }))?;
-        Self::for_adapter(&adapter, mode)
+        Self::create(&adapter, mode, fragment)
     }
     fn adapters(instance: &wgpu::Instance) -> Vec<wgpu::Adapter> {
         let mut adapters = pollster::block_on(instance.enumerate_adapters(wgpu::Backends::all()));
@@ -481,6 +530,9 @@ impl GpuDevice {
         adapters
     }
     fn for_adapter(adapter: &wgpu::Adapter, mode: u32) -> Result<Self> {
+        Self::create(adapter, mode, fragment_hwrt::requested())
+    }
+    fn create(adapter: &wgpu::Adapter, mode: u32, fragment: bool) -> Result<Self> {
         let info = adapter.get_info();
         native_log!(
             "Native adapter: {} ({:?}, {:?})",
@@ -488,23 +540,25 @@ impl GpuDevice {
             info.backend,
             info.device_type
         );
-        let hardware_ray_query = adapter
-            .features()
-            .contains(wgpu::Features::EXPERIMENTAL_RAY_QUERY);
+        let supported = adapter.features();
+        let hardware_ray_query = supported.contains(wgpu::Features::EXPERIMENTAL_RAY_QUERY);
         let use_hwrt = mode != 0 && hardware_ray_query;
-        let profile_features = adapter.features() & wgpu::Features::TIMESTAMP_QUERY
+        let fragment_target = fragment_hwrt::DummyTarget::for_adapter(adapter, fragment);
+        let profile_features = supported & wgpu::Features::TIMESTAMP_QUERY
             | if profiling::gpu_enabled() {
-                adapter.features() & wgpu::Features::TIMESTAMP_QUERY_INSIDE_ENCODERS
+                supported & wgpu::Features::TIMESTAMP_QUERY_INSIDE_ENCODERS
             } else {
                 wgpu::Features::empty()
             };
-        let cache_feature = if info.backend == wgpu::Backend::Vulkan {
-            adapter.features() & wgpu::Features::PIPELINE_CACHE
-        } else {
-            wgpu::Features::empty()
-        };
-        let denoise_features =
-            oidn_webgpu::required_features() | oidn_webgpu::recommended_features(adapter);
+        let backend_features = supported
+            & match info.backend {
+                wgpu::Backend::Vulkan => wgpu::Features::PIPELINE_CACHE,
+                wgpu::Backend::Metal => wgpu::Features::MAPPABLE_PRIMARY_BUFFERS,
+                _ => wgpu::Features::empty(),
+            };
+        let denoise_features = oidn_webgpu::required_features()
+            | oidn_webgpu::recommended_features(adapter)
+            | oidn_webgpu::experimental_features(adapter);
         let descriptor = wgpu::DeviceDescriptor {
             label: Some("MuTracer native feasibility"),
             required_limits: {
@@ -515,8 +569,8 @@ impl GpuDevice {
             },
             required_features: profile_features
                 | denoise_features
-                | cache_feature
-                | if adapter.features().contains(INDEPENDENT_TEXTURE_FEATURES) {
+                | backend_features
+                | if supported.contains(INDEPENDENT_TEXTURE_FEATURES) {
                     INDEPENDENT_TEXTURE_FEATURES
                 } else {
                     wgpu::Features::empty()
@@ -543,7 +597,7 @@ impl GpuDevice {
             );
         }
         // No external cache bytes are accepted; wgpu owns the cache's lifetime.
-        let pipeline_cache = if cache_feature.is_empty() {
+        let pipeline_cache = if !backend_features.contains(wgpu::Features::PIPELINE_CACHE) {
             None
         } else {
             Some(unsafe {
@@ -561,11 +615,14 @@ impl GpuDevice {
         });
         Ok(Self {
             frame_device: denoiser_inputs::DeviceKey::new(),
+            probe_triangle: Default::default(),
+            schedule: gpu_schedule::Governor::for_device(&device),
             #[cfg(test)]
-            recovery_test: Default::default(),
+            completion_test: Default::default(),
             custom_snapshot_pipeline: Default::default(),
             loss,
             pipelines: Arc::new(Mutex::new(HashMap::new())),
+            caustic_pipelines: Default::default(),
             compilation: Default::default(),
             pipeline_cache,
             adapter: adapter.clone(),
@@ -573,6 +630,7 @@ impl GpuDevice {
             queue: GpuQueue::new(queue, None),
             info,
             hardware_ray_query,
+            fragment_target,
         })
     }
 }
@@ -580,124 +638,23 @@ impl GpuDevice {
 #[cfg(test)]
 pub(crate) static FAIL_GRAPH_PIPELINES: std::sync::atomic::AtomicU32 =
     std::sync::atomic::AtomicU32::new(0);
-/// Returns the pipeline and whether the device cache already held it.
-fn compile_pipeline(
-    gpu: &GpuDevice,
-    scene: &Scene,
-    source: String,
-    hardware: bool,
-) -> Result<(CachedPipeline, bool)> {
-    let device = &gpu.device;
-    let key = PipelineKey {
-        source,
-        entry: scene.entry_point.clone(),
-        layout: scene.bind_groups.iter().map(|g| g.layout.clone()).collect(),
-        hardware,
-    };
-    #[cfg(test)]
-    let injected = key.source.contains("fn mx_eval")
-        && FAIL_GRAPH_PIPELINES
-            .fetch_update(
-                std::sync::atomic::Ordering::SeqCst,
-                std::sync::atomic::Ordering::SeqCst,
-                |n| n.checked_sub(1),
-            )
-            .is_ok();
-    #[cfg(not(test))]
-    let injected = false;
-    let mut cache = gpu.pipelines.lock().unwrap();
-    if let Some(cached) = cache.get(&key).filter(|_| !injected) {
-        gpu.compilation
-            .hits
-            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        return Ok((cached.clone(), true));
-    }
-    let _compiling = gpu.compilation.begin();
-    let layouts: Vec<_> = scene
-        .bind_groups
-        .iter()
-        .enumerate()
-        .map(|(index, group)| {
-            let mut entries: Vec<_> = group.layout.clone();
-            if index == layout::group::SCENE && hardware {
-                entries.extend([
-                    wgpu::BindGroupLayoutEntry {
-                        binding: layout::hwrt_binding::ACCELERATION as u32,
-                        visibility: wgpu::ShaderStages::COMPUTE,
-                        ty: wgpu::BindingType::AccelerationStructure {
-                            vertex_return: false,
-                        },
-                        count: None,
-                    },
-                    wgpu::BindGroupLayoutEntry {
-                        binding: layout::hwrt_binding::INDICES as u32,
-                        visibility: wgpu::ShaderStages::COMPUTE,
-                        ty: wgpu::BindingType::Buffer {
-                            ty: wgpu::BufferBindingType::Storage { read_only: true },
-                            has_dynamic_offset: false,
-                            min_binding_size: None,
-                        },
-                        count: None,
-                    },
-                ]);
-            }
-            device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-                label: Some("MuTracer capture layout"),
-                entries: &entries,
-            })
-        })
-        .collect();
-    let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-        label: Some("MuTracer capture pipeline layout"),
-        bind_group_layouts: &layouts.iter().map(Some).collect::<Vec<_>>(),
-        ..Default::default()
-    });
-    let compiled = with_error_scopes(
-        device,
-        || {
-            #[cfg(test)]
-            let shader_source = if injected {
-                format!("{}\ninvalid_material_graph_shader", key.source)
-            } else {
-                key.source.clone()
-            };
-            #[cfg(not(test))]
-            let shader_source = key.source.clone();
-            let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-                label: Some("MuTracer path tracer"),
-                source: wgpu::ShaderSource::Wgsl(shader_source.as_str().into()),
-            });
-            let pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
-                label: Some("MuTracer native path tracer"),
-                layout: Some(&layout),
-                module: &shader,
-                entry_point: Some(&scene.entry_point),
-                compilation_options: Default::default(),
-                cache: gpu.pipeline_cache.as_ref(),
-            });
-            Ok(CachedPipeline {
-                aov_pipelines: aov::pipeline_cache(&key.source),
-                _shader: shader,
-                layouts,
-                pipeline,
-            })
-        },
-        |error| format!("Shader pipeline compilation failed: {error}").into(),
-    )?;
-    if cache.len() >= 32 {
-        cache.clear();
-    }
-    cache.insert(key, compiled.clone());
-    gpu.compilation
-        .cached
-        .store(cache.len(), std::sync::atomic::Ordering::Release);
-    Ok((compiled, false))
-}
 /// One render's view of a shared scene (S2): its camera and trace uniforms,
 /// accumulation outputs 10..13, the FRAME/OUTPUT groups binding them, and the
 /// pipeline of its pattern/bevel-sample variant when it differs from the scene's.
+const REFLECTED_RADIANCE_BINDING: u32 = 14;
+/// Experimental compact pixel list of a per-pixel supplement target.
+const PIXEL_LIST_BINDING: u32 = 17;
+
 struct Target {
-    workgroup_size: u32,
+    probe: Option<probe::Probe>,
+    continuation: Option<continuation::Queue>,
+    sample_targets: Option<wgpu::BindGroup>,
+    /// `[count, x | y << 16 ...]`, bottom row first, when the target dispatches
+    /// its threads over a compact list instead of the image.
+    pixel_list: Option<wgpu::Buffer>,
+    reflected_radiance: Option<wgpu::Buffer>,
+    scene_id: u64,
+    raster: Raster,
     caustic_sequence_offset: u32,
     caustics: Option<caustics::State>,
     aov_shader: wgpu::ShaderModule,
@@ -705,113 +662,16 @@ struct Target {
     width: u32,
     height: u32,
     buffers: HashMap<usize, wgpu::Buffer>,
-    pipeline: Option<wgpu::ComputePipeline>,
+    pipeline: Option<RayPipeline>,
     /// FRAME and OUTPUT groups.
     groups: [wgpu::BindGroup; 2],
     samples: u32,
-    frames: Vec<[u8; 16]>,
-    sampling_batch: Option<Mutex<sampling_batch::State>>,
+    frame: runtime::FrameTemplate,
+    sampling_batch: Mutex<sampling_batch::State>,
     /// Disabled targets allocate no frame guides or geometry history.
     frame_inputs: Option<Box<denoiser_inputs::GpuFrameHistory>>,
-    /// Test-only marker proving a render command buffer reached its final GPU pass.
-    #[cfg(test)]
-    dispatch_audit: Option<DispatchAudit>,
-}
-#[cfg(test)]
-struct DispatchAudit {
-    counts: wgpu::Buffer,
-    sample: wgpu::Buffer,
-    pipeline: wgpu::ComputePipeline,
-    group: wgpu::BindGroup,
-}
-#[cfg(test)]
-impl DispatchAudit {
-    const SAMPLES: u64 = 16384;
-
-    fn new(device: &wgpu::Device) -> Self {
-        let counts = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("test-only completed render dispatch counts"),
-            size: Self::SAMPLES * 4,
-            usage: wgpu::BufferUsages::STORAGE
-                | wgpu::BufferUsages::COPY_SRC
-                | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
-        let sample = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("test-only dispatch sample index"),
-            size: 4,
-            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
-        let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("test-only dispatch audit layout"),
-            entries: &[
-                storage_layout(0, false),
-                wgpu::BindGroupLayoutEntry {
-                    binding: 1,
-                    visibility: wgpu::ShaderStages::COMPUTE,
-                    ty: wgpu::BindingType::Buffer {
-                        ty: wgpu::BufferBindingType::Uniform,
-                        has_dynamic_offset: false,
-                        min_binding_size: None,
-                    },
-                    count: None,
-                },
-            ],
-        });
-        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("test-only render dispatch tail marker"),
-            source: wgpu::ShaderSource::Wgsl(
-                "struct Counts { values: array<atomic<u32>> };\n@group(0) @binding(0) var<storage, read_write> counts: Counts;\n@group(0) @binding(1) var<uniform> sampleIndex: u32;\n@compute @workgroup_size(1) fn main() { atomicAdd(&counts.values[sampleIndex], 1u); }".into(),
-            ),
-        });
-        let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-            label: Some("test-only dispatch audit pipeline layout"),
-            bind_group_layouts: &[Some(&layout)],
-            immediate_size: 0,
-        });
-        let pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
-            label: Some("test-only dispatch audit pipeline"),
-            layout: Some(&pipeline_layout),
-            module: &module,
-            entry_point: Some("main"),
-            compilation_options: Default::default(),
-            cache: None,
-        });
-        let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("test-only dispatch audit bindings"),
-            layout: &layout,
-            entries: &[
-                wgpu::BindGroupEntry {
-                    binding: 0,
-                    resource: counts.as_entire_binding(),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 1,
-                    resource: sample.as_entire_binding(),
-                },
-            ],
-        });
-        Self {
-            counts,
-            sample,
-            pipeline,
-            group,
-        }
-    }
 }
 impl Target {
-    fn dispatches_per_buffer(&self, additional: u32) -> u32 {
-        if self.sampling_batch.is_some() && self.caustics.is_none() {
-            additional.clamp(1, sampling_batch::MAX_DISPATCHES)
-        } else {
-            1
-        }
-    }
-    fn timer_pairs(&self, additional: u32) -> u32 {
-        additional.div_ceil(self.dispatches_per_buffer(additional))
-            * self.caustics.as_ref().map_or(1, |c| c.pass_count())
-    }
     #[allow(dead_code)]
     fn enable_frame_inputs(&mut self, gpu: &GpuDevice) -> &mut denoiser_inputs::GpuFrameHistory {
         self.frame_inputs.get_or_insert_with(|| {
@@ -835,6 +695,9 @@ impl Target {
     }
 }
 struct GpuScene {
+    id: u64,
+    checked: bool,
+    continuation: continuation::Cache,
     aov_pipelines: aov::PipelineCache,
     depth_shader: wgpu::ShaderModule,
     depth_pipeline: Arc<std::sync::OnceLock<depth::Pipeline>>,
@@ -843,8 +706,7 @@ struct GpuScene {
     gpu: GpuDevice,
     scene: Scene,
     buffers: HashMap<usize, wgpu::Buffer>,
-    pipeline: wgpu::ComputePipeline,
-    /// Layouts of `pipeline`; render targets bind their frame/output groups with them.
+    pipeline: RayPipeline,
     layouts: Vec<wgpu::BindGroupLayout>,
     /// Whether `pipeline` is the HWRT production shader.
     hwrt_shader: bool,
@@ -969,120 +831,11 @@ impl GpuScene {
             })
             .map(|entry| entry.id)
             .collect();
-        let mut buffers = HashMap::new();
-        let mut reused_bytes = 0u64;
-        let mut allocated_bytes = 0u64;
-        for buffer in &scene.buffers {
-            if !own_target && target_ids.contains(&buffer.id) {
-                continue;
-            }
-            let data = read(&buffer.resource)?;
-            if data.len() as u64 != buffer.size {
-                return Err("Capture buffer length mismatch".into());
-            }
-            let mut usage =
-                wgpu::BufferUsages::from_bits(buffer.usage).ok_or("Invalid buffer usage")?;
-            if use_hwrt && buffer.id == 3 && scene.native_layout.as_ref().is_some_and(|l| l.indexed)
-            {
-                usage |= wgpu::BufferUsages::BLAS_INPUT;
-            }
-            usage |= wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::COPY_SRC;
-            let allocation = match (buffer.id, scene.native_layout.as_ref()) {
-                (1, Some(layout)) => layout.bvh_capacity_bytes.unwrap_or(data.len()) as u64,
-                (2, Some(layout)) => layout
-                    .instance_capacity
-                    .unwrap_or(0)
-                    .saturating_mul(160)
-                    .max(data.len()) as u64,
-                (3, Some(layout)) => layout.attribute_capacity_bytes.unwrap_or(data.len()) as u64,
-                _ => data.len() as u64,
-            };
-            let existing = reusable
-                .and_then(|buffers| buffers.get(&buffer.id))
-                .filter(|b| b.size() == allocation && b.usage() == usage);
-            let gpu_buffer = if let Some(existing) = existing {
-                write_scene_buffer(queue, existing, &data);
-                reused_bytes += buffer.size;
-                existing.clone()
-            } else {
-                allocated_bytes += allocation;
-                create_scene_buffer_reserved(
-                    device,
-                    queue,
-                    &format!("MuTracer {:?}", buffer.resource),
-                    &data,
-                    usage,
-                    allocation,
-                )
-            };
-            buffers.insert(buffer.id, gpu_buffer);
-        }
-        let mut textures = HashMap::new();
-        let mut views = HashMap::new();
-        for texture in &scene.textures {
-            let gpu_texture = device.create_texture(&wgpu::TextureDescriptor {
-                label: Some("MuTracer texture"),
-                size: wgpu::Extent3d {
-                    width: texture.width,
-                    height: texture.height,
-                    depth_or_array_layers: texture.depth,
-                },
-                mip_level_count: 1,
-                sample_count: 1,
-                dimension: wgpu::TextureDimension::D2,
-                format: texture.format,
-                usage: wgpu::TextureUsages::from_bits(texture.usage)
-                    .ok_or("Invalid texture usage")?,
-                view_formats: &[],
-            });
-            for write in &texture.writes {
-                queue.write_texture(
-                    wgpu::TexelCopyTextureInfo {
-                        texture: &gpu_texture,
-                        mip_level: 0,
-                        origin: write.origin,
-                        aspect: wgpu::TextureAspect::All,
-                    },
-                    &read(&write.resource)?,
-                    write.layout,
-                    write.size,
-                );
-            }
-            views.insert(
-                texture.id,
-                scene_texture_view(&scene, &gpu_texture, texture.id),
-            );
-            textures.insert(texture.id, gpu_texture);
-        }
-        let mut samplers = HashMap::new();
-        for sampler in &scene.samplers {
-            samplers.insert(
-                *sampler,
-                device.create_sampler(&wgpu::SamplerDescriptor {
-                    label: Some("MuTracer maps"),
-                    mag_filter: wgpu::FilterMode::Linear,
-                    min_filter: wgpu::FilterMode::Linear,
-                    ..Default::default()
-                }),
-            );
-        }
-        let hardware = if use_hwrt
+        let has_hardware = use_hwrt
             && !scene
                 .hwrt
                 .as_ref()
-                .is_some_and(|capture| capture.authoritative && capture.geometries.is_empty())
-        {
-            Some(hardware::prepare_reusing(
-                &device,
-                &queue,
-                scene.hwrt.as_ref().unwrap(),
-                assets,
-                Some(&buffers),
-                reusable_hw,
-            )?)
-        } else {
-            None
-        };
+                .is_some_and(|capture| capture.authoritative && capture.geometries.is_empty());
         let source = String::from_utf8(
             read(if use_hwrt {
                 scene
@@ -1097,15 +850,150 @@ impl GpuScene {
             })?
             .into_owned(),
         )?;
-        let shader_started = Instant::now();
-        let (compiled, cache_hit) = compile_pipeline(&gpu, &scene, source, hardware.is_some())?;
+        let mut buffers = HashMap::new();
+        let mut reused_bytes = 0u64;
+        let mut allocated_bytes = 0u64;
+        let mut textures = HashMap::new();
+        let mut views = HashMap::new();
+        let mut samplers = HashMap::new();
+        let checked = has_hardware
+            && gpu.info.backend == wgpu::Backend::Metal
+            && scene.entry_point == "main"
+            && matches!(
+                scene.hwrt.as_ref().and_then(|h| h.shader),
+                Some(AssetId::HardwareShader | AssetId::Packet(layout::resource::HWRT_SHADER))
+            );
+        let (compiled_result, hardware_result, compile_seconds) = std::thread::scope(|scope| {
+            let compile_handle = scope.spawn(|| {
+                let shader_started = Instant::now();
+                let result =
+                    compile_pipeline(&gpu, &scene, source, has_hardware, checked, !own_target, 0)
+                        .map_err(|e| e.to_string());
+                (result, shader_started.elapsed().as_secs_f64())
+            });
+            let upload_result: Result<Option<hardware::Resources>> = (|| {
+                for buffer in &scene.buffers {
+                    if !own_target && target_ids.contains(&buffer.id) {
+                        continue;
+                    }
+                    let data = read(&buffer.resource)?;
+                    if data.len() as u64 != buffer.size {
+                        return Err("Capture buffer length mismatch".into());
+                    }
+                    let mut usage = wgpu::BufferUsages::from_bits(buffer.usage)
+                        .ok_or("Invalid buffer usage")?;
+                    if use_hwrt
+                        && buffer.id == 3
+                        && scene.native_layout.as_ref().is_some_and(|l| l.indexed)
+                    {
+                        usage |= wgpu::BufferUsages::BLAS_INPUT;
+                    }
+                    usage |= wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::COPY_SRC;
+                    let allocation = match (buffer.id, scene.native_layout.as_ref()) {
+                        (1, Some(layout)) => layout.bvh_capacity_bytes.unwrap_or(data.len()) as u64,
+                        (2, Some(layout)) => layout
+                            .instance_capacity
+                            .unwrap_or(0)
+                            .saturating_mul(160)
+                            .max(data.len()) as u64,
+                        (3, Some(layout)) => {
+                            layout.attribute_capacity_bytes.unwrap_or(data.len()) as u64
+                        }
+                        _ => data.len() as u64,
+                    };
+                    let existing = reusable
+                        .and_then(|buffers| buffers.get(&buffer.id))
+                        .filter(|b| b.size() == allocation && b.usage() == usage);
+                    let gpu_buffer = if let Some(existing) = existing {
+                        write_scene_buffer(queue, existing, &data);
+                        reused_bytes += buffer.size;
+                        existing.clone()
+                    } else {
+                        allocated_bytes += allocation;
+                        create_scene_buffer_reserved(
+                            device,
+                            queue,
+                            &format!("MuTracer {:?}", buffer.resource),
+                            &data,
+                            usage,
+                            allocation,
+                        )
+                    };
+                    buffers.insert(buffer.id, gpu_buffer);
+                }
+                for texture in &scene.textures {
+                    let gpu_texture = device.create_texture(&wgpu::TextureDescriptor {
+                        label: Some("MuTracer texture"),
+                        size: wgpu::Extent3d {
+                            width: texture.width,
+                            height: texture.height,
+                            depth_or_array_layers: texture.depth,
+                        },
+                        mip_level_count: 1,
+                        sample_count: 1,
+                        dimension: wgpu::TextureDimension::D2,
+                        format: texture.format,
+                        usage: wgpu::TextureUsages::from_bits(texture.usage)
+                            .ok_or("Invalid texture usage")?,
+                        view_formats: &[],
+                    });
+                    for write in &texture.writes {
+                        queue.write_texture(
+                            wgpu::TexelCopyTextureInfo {
+                                texture: &gpu_texture,
+                                mip_level: 0,
+                                origin: write.origin,
+                                aspect: wgpu::TextureAspect::All,
+                            },
+                            &read(&write.resource)?,
+                            write.layout,
+                            write.size,
+                        );
+                    }
+                    views.insert(
+                        texture.id,
+                        scene_texture_view(&scene, &gpu_texture, texture.id),
+                    );
+                    textures.insert(texture.id, gpu_texture);
+                }
+                for sampler in &scene.samplers {
+                    samplers.insert(
+                        *sampler,
+                        device.create_sampler(&wgpu::SamplerDescriptor {
+                            label: Some("MuTracer maps"),
+                            mag_filter: wgpu::FilterMode::Linear,
+                            min_filter: wgpu::FilterMode::Linear,
+                            ..Default::default()
+                        }),
+                    );
+                }
+                let hardware = if has_hardware {
+                    Some(hardware::prepare_reusing(
+                        &device,
+                        &queue,
+                        scene.hwrt.as_ref().unwrap(),
+                        assets,
+                        Some(&buffers),
+                        reusable_hw,
+                    )?)
+                } else {
+                    None
+                };
+                Ok(hardware)
+            })();
+            let (compiled_result, compile_seconds) = compile_handle
+                .join()
+                .unwrap_or_else(|_| (Err("Shader pipeline thread panicked".to_string()), 0.0));
+            (compiled_result, upload_result, compile_seconds)
+        });
+        let hardware = hardware_result?;
+        let (compiled, cache_hit) = compiled_result?;
         let CachedPipeline {
             aov_pipelines,
             layouts,
             pipeline,
             _shader: depth_shader,
         } = compiled;
-        let compile_seconds = shader_started.elapsed().as_secs_f64();
         if std::env::var_os("MUTRACER_NATIVE_PROFILE").is_some_and(|v| v == "1") {
             native_log!(
                 "{}",
@@ -1113,13 +1001,8 @@ impl GpuScene {
                 "reusedBufferBytes": reused_bytes,"allocatedBufferBytes": allocated_bytes}})
             );
         }
-        let independent_views: Vec<_> = (0..scene
-            .textures
-            .iter()
-            .filter(|t| t.id >= layout::resource::MATERIAL_TEXTURE_BASE)
-            .count())
-            .map(|i| &views[&(layout::resource::MATERIAL_TEXTURE_BASE + i)])
-            .collect();
+        let independent_views = independent_texture_views(&scene, &views);
+        let probe = probe::Probe::new(&gpu, checked && own_target)?;
         let groups: Vec<_> = scene
             .bind_groups
             .iter()
@@ -1150,6 +1033,11 @@ impl GpuScene {
                         },
                     })
                     .collect();
+                if index == layout::group::OUTPUT
+                    && let Some(p) = &probe
+                {
+                    entries.extend(p.entries());
+                }
                 if index == layout::group::SCENE {
                     if let Some(resources) = &hardware {
                         entries.extend([
@@ -1173,13 +1061,24 @@ impl GpuScene {
             .collect();
         let display_trace = read(&AssetId::Packet(scene.rt_uniform))?.into_owned();
         let mut groups = groups;
+        let scene_id = gpu_schedule::next_scene_id();
         let target = if own_target {
             let target_buffers = target_ids
                 .into_iter()
                 .filter_map(|id| buffers.remove(&id).map(|b| (id, b)))
                 .collect();
+            let raster = Raster::new(
+                [scene.width, scene.height],
+                layout::continuation::EDGE as u32,
+            )
+            .with_fragment(pipeline.fragment());
             Some(Target {
-                workgroup_size: 8,
+                probe,
+                continuation: None,
+                sample_targets: None,
+                pixel_list: None,
+                scene_id,
+                raster,
                 caustic_sequence_offset: 0,
                 caustics: None,
                 aov_shader: depth_shader.clone(),
@@ -1193,13 +1092,10 @@ impl GpuScene {
                     groups[layout::group::OUTPUT].clone(),
                 ],
                 samples: 0,
-                frames: runtime::frames(options.bounces, options.seed)?,
-                sampling_batch: sampling_batch::for_target(&gpu, use_hwrt, &display_trace, false),
+                frame: runtime::FrameTemplate::new(None, options.bounces, options.seed)?,
+                sampling_batch: raster.sampling_batch(&display_trace),
                 frame_inputs: None,
-                #[cfg(test)]
-                dispatch_audit: (std::env::var_os("MUTRACER_NATIVE_DISPATCH_AUDIT").as_deref()
-                    == Some(std::ffi::OsStr::new("1")))
-                .then(|| DispatchAudit::new(device)),
+                reflected_radiance: None,
             })
         } else {
             None
@@ -1207,6 +1103,9 @@ impl GpuScene {
         groups.truncate(layout::group::FRAME);
         Ok((
             Self {
+                id: scene_id,
+                checked,
+                continuation: Default::default(),
                 aov_pipelines,
                 depth_shader,
                 depth_pipeline: Default::default(),
@@ -1227,39 +1126,6 @@ impl GpuScene {
             target,
         ))
     }
-    fn add_samples(&self, target: &mut Target, additional: u32) -> Result<()> {
-        let timer =
-            profiling::GpuTimer::new(&self.gpu.device, target.timer_pairs(additional), false);
-        let completion =
-            self.dispatch_target(target, target.samples, additional, timer.as_ref())?;
-        crate::GpuDevice::wait(&self.gpu.device)?;
-        let repaired = match completion.require_success("blocking render") {
-            Ok(()) => false,
-            Err(error) => {
-                self.repair_target(
-                    target,
-                    target.samples,
-                    target.samples + additional,
-                    &completion,
-                    error,
-                )?;
-                true
-            }
-        };
-        if profiling::gpu_enabled() {
-            let gpu_ms = timer
-                .filter(|_| !repaired)
-                .as_ref()
-                .and_then(|t| t.optional_milliseconds(&self.gpu.device, &self.gpu.queue));
-            native_log!(
-                "{}",
-                json!({"nativeRenderProfile": {"firstSample": target.samples, "samples": additional, "kernelGpuMs": gpu_ms}})
-            );
-        }
-        target.samples += additional;
-        Ok(())
-    }
-    /// L1 coverage/background conversion; L0 remains a raw average.
     fn read_hdr(&self, target: &Target) -> Result<Vec<f32>> {
         hdr::read(
             &self.gpu,
@@ -1269,6 +1135,26 @@ impl GpuScene {
             display::Metadata::from_trace(&self.display_trace).opaque_background(),
         )
     }
+    fn storage_count(&self, reflected: bool, compact: bool) -> usize {
+        self.scene
+            .bind_groups
+            .iter()
+            .flat_map(|group| &group.layout)
+            .filter(|entry| {
+                matches!(
+                    entry.ty,
+                    wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Storage { .. },
+                        ..
+                    }
+                )
+            })
+            .count()
+            + usize::from(reflected)
+            + usize::from(compact)
+            + usize::from(self.hardware.is_some())
+            + usize::from(self.checked)
+    }
     /// Builds a render target from its AOT packet, reusing `previous` buffers of
     /// the same size. The accumulation restarts.
     fn target(
@@ -1277,9 +1163,23 @@ impl GpuScene {
         size: [u32; 2],
         previous: Option<Target>,
     ) -> Result<Target> {
+        let mut packet = packet;
+        let compiled = self.target_compiler().compile(&mut packet, false, None)?;
+        self.target_with_list(packet, size, previous, false, compiled)
+    }
+    /// With `pixel_list`, threads trace the entries of a compact list that
+    /// [`Self::set_sample_tiles`] fills from per-pixel targets.
+    fn target_with_list(
+        &self,
+        packet: scene::TargetPacket,
+        size: [u32; 2],
+        previous: Option<Target>,
+        pixel_list: bool,
+        compiled: Option<CachedPipeline>,
+    ) -> Result<Target> {
         with_error_scopes(
             &self.gpu.device,
-            || self.build_target(packet, size, previous),
+            || self.build_target(packet, size, previous, pixel_list, compiled),
             |error| error.to_string().into(),
         )
     }
@@ -1288,33 +1188,28 @@ impl GpuScene {
         packet: scene::TargetPacket,
         size: [u32; 2],
         previous: Option<Target>,
+        compact: bool,
+        compiled: Option<CachedPipeline>,
     ) -> Result<Target> {
         use layout::resource as res;
         crate::image_limits::validate_target(size, &self.gpu.device.limits())?;
-        if self.scene.bind_groups[layout::group::OUTPUT].entries.len() != 4 {
-            return Err("Render targets do not support instrumented scene outputs".into());
-        }
         let device = &self.gpu.device;
         let queue = &self.gpu.queue;
+        let guide_bytes = denoiser_inputs::guide_bytes(size, packet.captures_viewport());
         let caustic_packet = packet.caustics;
         let workgroup_size = caustic_packet
             .as_ref()
-            .map_or(8, |p| p.metadata.workgroup_size);
-        let target_scene = caustic_packet
-            .as_ref()
-            .map(|p| caustics::State::extend_scene(&self.scene, p))
-            .unwrap_or_else(|| self.scene.clone());
-        let (pipeline, layouts, aov_shader, aov_pipelines) = match packet.shader {
-            Some(source) => {
-                let (compiled, _) =
-                    compile_pipeline(&self.gpu, &target_scene, source, self.hardware.is_some())?;
-                (
-                    Some(compiled.pipeline),
-                    compiled.layouts,
-                    compiled._shader,
-                    compiled.aov_pipelines,
-                )
-            }
+            .map_or(layout::continuation::EDGE as u32, |p| {
+                p.metadata.workgroup_size
+            });
+        let camera_bytes = packet.camera.len() as u64;
+        let (pipeline, layouts, aov_shader, aov_pipelines) = match compiled {
+            Some(compiled) => (
+                Some(compiled.pipeline),
+                compiled.layouts,
+                compiled._shader,
+                compiled.aov_pipelines,
+            ),
             None => (
                 None,
                 self.layouts.clone(),
@@ -1322,6 +1217,7 @@ impl GpuScene {
                 self.aov_pipelines.clone(),
             ),
         };
+        let continuation = continuation::prepare(packet.volume, packet.scratch)?;
         let pixels = size[0] as u64 * size[1] as u64;
         let (mut reusable, mut frame_inputs) = previous
             .map(|t| (t.buffers, t.frame_inputs))
@@ -1332,11 +1228,11 @@ impl GpuScene {
         let mut buffers = HashMap::new();
         let mut clear = Vec::new();
         for (id, bytes) in [
-            (res::CAMERA, 144),
-            (res::TRACE_UNIFORM, layout::ray_uniform::BYTES as u64),
+            (res::CAMERA, camera_bytes),
+            (res::TRACE_UNIFORM, packet.trace.len() as u64),
             (res::COLOR, pixels * 16),
-            (res::NORMAL, pixels * 16),
-            (res::ALBEDO, pixels * 16),
+            (res::NORMAL, guide_bytes),
+            (res::ALBEDO, guide_bytes),
             (res::SHADOW_CATCHER, pixels * 48),
         ] {
             let usage = wgpu::BufferUsages::from_bits(
@@ -1348,7 +1244,8 @@ impl GpuScene {
                     .usage,
             )
             .ok_or("Invalid target buffer usage")?
-                | wgpu::BufferUsages::COPY_DST;
+                | wgpu::BufferUsages::COPY_DST
+                | wgpu::BufferUsages::COPY_SRC;
             let buffer = match reusable.remove(&id).filter(|b| b.size() == bytes) {
                 Some(buffer) => {
                     clear.push(id);
@@ -1363,6 +1260,10 @@ impl GpuScene {
             };
             buffers.insert(id, buffer);
         }
+        let probe = probe::Probe::new(&self.gpu, self.checked)?;
+        let caustic_setup =
+            (caustic_packet.is_some() && self.hwrt_shader && queue.observed.available())
+                .then(native_completion::Recording::new);
         queue.write_buffer(&buffers[&res::CAMERA], 0, &packet.camera);
         queue.write_buffer(&buffers[&res::TRACE_UNIFORM], 0, &packet.trace);
         if !clear.is_empty() {
@@ -1384,20 +1285,57 @@ impl GpuScene {
                     &self.samplers,
                     &buffers,
                     size,
+                    probe.as_ref(),
                 )
             })
             .transpose()?;
+        if let Some(recording) = caustic_setup {
+            queue.submit([]);
+            recording
+                .finish()
+                .verify_stage(&self.gpu, "caustic target initialization")?;
+        }
+        let pixel_list = compact.then(|| {
+            device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("Compact pixel list"),
+                size: (pixels + 1) * 4,
+                usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            })
+        });
+        let reflected_radiance = packet.capture_reflections.then(|| {
+            device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("Reflected radiance accumulation"),
+                size: pixels * 16,
+                usage: wgpu::BufferUsages::STORAGE
+                    | wgpu::BufferUsages::COPY_SRC
+                    | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            })
+        });
         let group = |index: usize, entries: &[(usize, &wgpu::Buffer)]| {
+            let mut entries: Vec<_> = entries
+                .iter()
+                .map(|(binding, buffer)| wgpu::BindGroupEntry {
+                    binding: *binding as u32,
+                    resource: buffer.as_entire_binding(),
+                })
+                .collect();
+            if index == layout::group::OUTPUT {
+                if let Some(p) = &probe {
+                    entries.extend(p.entries());
+                }
+                continuation::append_outputs(
+                    &mut entries,
+                    &continuation,
+                    &reflected_radiance,
+                    &pixel_list,
+                );
+            }
             device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some("MuTracer render target resources"),
                 layout: &layouts[index],
-                entries: &entries
-                    .iter()
-                    .map(|(binding, buffer)| wgpu::BindGroupEntry {
-                        binding: *binding as u32,
-                        resource: buffer.as_entire_binding(),
-                    })
-                    .collect::<Vec<_>>(),
+                entries: &entries,
             })
         };
         let frame = group(
@@ -1435,14 +1373,16 @@ impl GpuScene {
         let offset = layout::ray_uniform::SAMPLE_SEQUENCE_OFFSET;
         let caustic_sequence_offset =
             u32::from_le_bytes(packet.trace[offset..offset + 4].try_into().unwrap());
-        let sampling_batch = sampling_batch::for_target(
-            &self.gpu,
-            self.hwrt_shader,
-            &packet.trace,
-            caustics.is_some(),
-        );
+        let launch = pipeline.as_ref().unwrap_or(&self.pipeline);
+        let raster = Raster::new(size, workgroup_size).with_trace(launch, continuation.as_ref());
         Ok(Target {
-            workgroup_size,
+            probe,
+            continuation,
+            sample_targets: None,
+            pixel_list,
+            reflected_radiance,
+            scene_id: self.id,
+            raster,
             caustic_sequence_offset,
             caustics,
             aov_shader,
@@ -1453,15 +1393,93 @@ impl GpuScene {
             pipeline,
             groups: [frame, output],
             samples: 0,
-            sampling_batch,
-            frames: packet.frames,
+            sampling_batch: raster.sampling_batch(&packet.trace),
+            frame: packet.frame,
             frame_inputs,
-            #[cfg(test)]
-            dispatch_audit: (std::env::var_os("MUTRACER_NATIVE_DISPATCH_AUDIT").as_deref()
-                == Some(std::ffi::OsStr::new("1")))
-            .then(|| DispatchAudit::new(device)),
         })
     }
+    fn set_sample_tiles(&self, target: &mut Target, tiles: &[u32], tile: u32) -> Result<()> {
+        use layout::{group::TEXTURES, ray_uniform::ADAPTIVE_SAMPLING, resource};
+        with_error_scopes(
+            &self.gpu.device,
+            || {
+                let texture = self.gpu.device.create_texture(&wgpu::TextureDescriptor {
+                    label: Some("Offline sample targets"),
+                    size: wgpu::Extent3d {
+                        width: target.width,
+                        height: target.height,
+                        depth_or_array_layers: 1,
+                    },
+                    mip_level_count: 1,
+                    sample_count: 1,
+                    dimension: wgpu::TextureDimension::D2,
+                    format: wgpu::TextureFormat::R32Float,
+                    usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+                    view_formats: &[],
+                });
+                let group = self.texture_group(TEXTURES, Some((resource::DISPLACEMENT, &texture)));
+                let tile = tile.max(1) as usize;
+                let columns = (target.width as usize).div_ceil(tile);
+                let mut pixels = Vec::with_capacity((target.width * target.height) as usize);
+                for y in (0..target.height).rev() {
+                    let row = y as usize / tile * columns;
+                    for x in 0..target.width {
+                        pixels.push(tiles[row + x as usize / tile] as f32);
+                    }
+                }
+                if let Some(list) = &target.pixel_list {
+                    // Order by descending target, so each pass's remaining
+                    // pixels form a prefix and fill whole SIMD groups.
+                    let mut entries = pixels
+                        .iter()
+                        .enumerate()
+                        .filter(|(_, n)| **n > 0.)
+                        .map(|(i, n)| {
+                            let (x, y) = (i as u32 % target.width, i as u32 / target.width);
+                            (std::cmp::Reverse(*n as u32), x | y << 16)
+                        })
+                        .collect::<Vec<_>>();
+                    entries.sort_unstable();
+                    let mut words = Vec::with_capacity(entries.len() + 1);
+                    words.push(entries.len() as u32);
+                    words.extend(entries.into_iter().map(|(_, packed)| packed));
+                    self.gpu
+                        .queue
+                        .write_buffer(list, 0, bytemuck::cast_slice(&words));
+                }
+                self.gpu.queue.write_texture(
+                    texture.as_image_copy(),
+                    bytemuck::cast_slice(&pixels),
+                    wgpu::TexelCopyBufferLayout {
+                        offset: 0,
+                        bytes_per_row: Some(texture.width() * 4),
+                        rows_per_image: None,
+                    },
+                    texture.size(),
+                );
+
+                self.gpu.queue.write_buffer(
+                    &target.buffers[&resource::TRACE_UNIFORM],
+                    ADAPTIVE_SAMPLING as u64,
+                    &1i32.to_le_bytes(),
+                );
+                target
+                    .batch()
+                    .write_trace(ADAPTIVE_SAMPLING, &1i32.to_le_bytes());
+                target.sample_targets = Some(group);
+                Ok(())
+            },
+            |e| e.to_string().into(),
+        )
+    }
+
+    fn sample_texture_group<'a>(&'a self, target: &'a Target) -> &'a wgpu::BindGroup {
+        target
+            .sample_targets
+            .as_ref()
+            .unwrap_or(&self.groups[layout::group::TEXTURES])
+    }
+
     /// Submits samples `start..start + additional` of a target without waiting.
     fn dispatch_target(
         &self,
@@ -1470,144 +1488,29 @@ impl GpuScene {
         additional: u32,
         timer: Option<&profiling::GpuTimer>,
     ) -> Result<native_completion::Batch> {
+        self.dispatch_target_with_aov(target, start, additional, timer, None)
+    }
+
+    fn dispatch_target_with_aov(
+        &self,
+        target: &Target,
+        start: u32,
+        additional: u32,
+        timer: Option<&profiling::GpuTimer>,
+        aov: Option<&aov_scheduled::ScheduledAov>,
+    ) -> Result<native_completion::Batch> {
         let end = start
             .checked_add(additional)
             .ok_or("Sample count overflow")?;
         if additional == 0 || end > 16384 {
             return Err("Total samples must be 1..16384".into());
         }
-        if target.dispatches_per_buffer(additional) > 1 {
-            return self.dispatch_target_batched(target, start, additional, timer);
+        if target.batched() {
+            return self.dispatch_target_batched_with_aov(target, start, additional, timer, aov);
         }
-        let device = &self.gpu.device;
-        let queue = &self.gpu.queue;
-        let samples = start..end;
-        let groups = [
-            &self.groups[layout::group::SCENE],
-            target
-                .caustics
-                .as_ref()
-                .map(|c| &c.textures)
-                .unwrap_or(&self.groups[layout::group::TEXTURES]),
-            &target.groups[0],
-            &target.groups[1],
-        ];
-        let uniform = &target.buffers[&layout::resource::TRACE_UNIFORM];
-        let pipeline = target.pipeline.as_ref().unwrap_or(&self.pipeline);
-        let completion = native_completion::Recording::new();
-        #[cfg(test)]
-        let partial = {
-            let mut injection = self.gpu.recovery_test.lock().unwrap();
-            injection
-                .partial_sample
-                .filter(|s| (start..end).contains(s))
-                .inspect(|_| injection.partial_sample = None)
-        };
-        for sample in samples {
-            #[cfg(test)]
-            if partial.is_some_and(|s| sample > s) {
-                continue;
-            }
-            let frame = &target.frames[sample as usize];
-            queue.write_buffer(
-                uniform,
-                layout::ray_uniform::SAMPLE_COUNT as u64,
-                &frame[0..4],
-            );
-            queue.write_buffer(uniform, layout::ray_uniform::BOUNCES as u64, &frame[4..8]);
-            queue.write_buffer(
-                uniform,
-                layout::ray_uniform::SEQUENCE_SEED as u64,
-                &frame[8..12],
-            );
-            #[cfg(test)]
-            if let Some(audit) = &target.dispatch_audit {
-                queue.write_buffer(&audit.sample, 0, &sample.to_le_bytes());
-            }
-            let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                label: Some("MuTracer path trace sample"),
-            });
-            let pair = (sample - start) * target.caustics.as_ref().map_or(1, |c| c.pass_count());
-            let pt_pair = pair + target.caustics.as_ref().map_or(0, |c| c.pt_pair());
-            // Browser emission uses its f32 sampleCount, including the sequence offset.
-            let sample_count = f32::from_le_bytes(frame[..4].try_into().unwrap()).max(0.);
-            let batch = caustics::emission_batch(sample_count, target.caustic_sequence_offset);
-            if let Some(c) = &target.caustics {
-                c.before(
-                    &self.gpu,
-                    &mut encoder,
-                    [groups[0], groups[1], groups[2]],
-                    sample,
-                    batch,
-                    timer,
-                    pair,
-                );
-            }
-            {
-                let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
-                    label: Some("MuTracer path trace"),
-                    timestamp_writes: timer.map(|t| t.pass(pt_pair)),
-                    ..Default::default()
-                });
-                pass.set_pipeline(pipeline);
-                for (index, group) in groups.iter().enumerate() {
-                    pass.set_bind_group(index as u32, *group, &[]);
-                }
-                pass.dispatch_workgroups(
-                    target.width.div_ceil(target.workgroup_size),
-                    {
-                        let rows = target.height.div_ceil(target.workgroup_size);
-                        #[cfg(test)]
-                        let rows = if partial == Some(sample) {
-                            rows / 2
-                        } else {
-                            rows
-                        };
-                        rows
-                    },
-                    1,
-                );
-            }
-            if let Some(c) = &target.caustics {
-                c.after(
-                    &self.gpu,
-                    &mut encoder,
-                    [groups[0], groups[1], groups[2]],
-                    batch,
-                    timer,
-                    pt_pair + 1,
-                );
-            }
-            #[cfg(test)]
-            if let Some(audit) = &target.dispatch_audit {
-                let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
-                    label: Some("test-only command buffer completion marker"),
-                    timestamp_writes: None,
-                });
-                pass.set_pipeline(&audit.pipeline);
-                pass.set_bind_group(0, &audit.group, &[]);
-                pass.dispatch_workgroups(1, 1, 1);
-            }
-            if sample + 1 == end {
-                if let Some(t) = timer {
-                    t.resolve(&mut encoder);
-                }
-            }
-            queue.submit([encoder.finish()]);
-            #[cfg(test)]
-            {
-                self.gpu.recovery_test.lock().unwrap().submissions += 1;
-            }
-        }
-        #[allow(unused_mut)]
-        let mut batch = completion.finish();
-        #[cfg(test)]
-        if partial.is_some() {
-            batch.injected_error = Some("controlled partial flight failure".into());
-            batch.injected_kind = Some(crate::native_completion::FailureKind::Retry);
-        }
-        Ok(batch)
+        self.dispatch_single_samples_with_aov(target, start, end, timer, aov, None)
     }
+
     fn read_target(&self, target: &Target, kind: u32) -> Result<Vec<u8>> {
         if target.samples == 0 {
             return Err("No completed samples".into());
@@ -1621,39 +1524,8 @@ impl GpuScene {
             target.samples,
         )
     }
-    #[cfg(test)]
-    pub(crate) fn read_dispatch_audit(
-        &self,
-        target: &Target,
-        start: u32,
-        end: u32,
-    ) -> Result<Vec<u32>> {
-        let audit = target
-            .dispatch_audit
-            .as_ref()
-            .ok_or("Dispatch audit is not enabled")?;
-        if start > end || u64::from(end) > DispatchAudit::SAMPLES {
-            return Err("Dispatch audit sample range is invalid".into());
-        }
-        let bytes = self.gpu.queue.read_buffer(
-            &self.gpu.device,
-            audit.counts.slice(u64::from(start) * 4..u64::from(end) * 4),
-        )?;
-        Ok(bytemuck::pod_collect_to_vec(&bytes))
-    }
     fn reset_target(&self, target: &mut Target) -> Result<()> {
-        let mut encoder = self.gpu.device.create_command_encoder(&Default::default());
-        for id in layout::resource::COLOR..=layout::resource::SHADOW_CATCHER {
-            encoder.clear_buffer(&target.buffers[&id], 0, None);
-        }
-        #[cfg(test)]
-        if let Some(audit) = &target.dispatch_audit {
-            encoder.clear_buffer(&audit.counts, 0, None);
-        }
-        self.gpu.queue.submit([encoder.finish()]);
-        crate::GpuDevice::wait(&self.gpu.device)?;
-        target.samples = 0;
-        Ok(())
+        target.reset_accumulation(&self.gpu, false)
     }
     fn validate_lighting(
         &self,
@@ -1768,14 +1640,7 @@ impl GpuScene {
             .iter()
             .map(|(id, texture)| (*id, scene_texture_view(&self.scene, texture, *id)))
             .collect();
-        let independent_views: Vec<_> = (0..self
-            .scene
-            .textures
-            .iter()
-            .filter(|t| t.id >= layout::resource::MATERIAL_TEXTURE_BASE)
-            .count())
-            .map(|i| &views[&(layout::resource::MATERIAL_TEXTURE_BASE + i)])
-            .collect();
+        let independent_views = independent_texture_views(&self.scene, &views);
         for (index, group) in self.scene.bind_groups.iter().enumerate() {
             if !group
                 .entries
@@ -1824,7 +1689,7 @@ impl GpuScene {
                 .device
                 .create_bind_group(&wgpu::BindGroupDescriptor {
                     label: Some("MuTracer grown scene bindings"),
-                    layout: &self.pipeline.get_bind_group_layout(index as u32),
+                    layout: &self.layouts[index],
                     entries: &entries,
                 });
         }
@@ -1895,7 +1760,7 @@ impl GpuScene {
                         updates,
                         &self.buffers,
                     )?;
-                    let entries = [
+                    let entries = vec![
                         wgpu::BindGroupEntry {
                             binding: 0,
                             resource: self.buffers[&1].as_entire_binding(),
@@ -1926,7 +1791,7 @@ impl GpuScene {
                         .device
                         .create_bind_group(&wgpu::BindGroupDescriptor {
                             label: Some("MuTracer changed geometry bindings"),
-                            layout: &self.pipeline.get_bind_group_layout(0),
+                            layout: &self.layouts[0],
                             entries: &entries,
                         });
                     Ok(Some((resources, capture, group, None)))
@@ -1989,7 +1854,7 @@ impl GpuScene {
                     ]);
                     let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
                         label: Some("MuTracer updated geometry"),
-                        layout: &self.pipeline.get_bind_group_layout(0),
+                        layout: &self.layouts[0],
                         entries: &entries,
                     });
                     (resources, capture, group, attributes)
@@ -2073,9 +1938,9 @@ impl GpuScene {
                 let at = *offset as usize;
                 self.display_trace[at..at + data.len()].copy_from_slice(data);
                 // All persistent target-uniform changes pass through this upload.
-                // Per-sample metadata is patched separately from Target::frames.
-                if let Some(state) = target.and_then(|t| t.sampling_batch.as_ref()) {
-                    state.lock().unwrap().write_trace(at, data);
+                // Per-sample metadata is patched separately from Target::frame.
+                if let Some(target) = target {
+                    target.batch().write_trace(at, data);
                 }
             }
             if *id < layout::resource::ATLAS {
@@ -2123,21 +1988,57 @@ impl GpuScene {
         }
         Ok(())
     }
-    /// Rebuilds the bind groups that sample any of the `replaced` textures.
-    fn rebind_textures(&mut self, replaced: &[usize]) -> Result<()> {
+    fn texture_group(
+        &self,
+        index: usize,
+        replacement: Option<(usize, &wgpu::Texture)>,
+    ) -> wgpu::BindGroup {
+        let group = &self.scene.bind_groups[index];
         let views: HashMap<_, _> = self
             .textures
             .iter()
-            .map(|(id, texture)| (*id, scene_texture_view(&self.scene, texture, *id)))
+            .map(|(id, texture)| {
+                (
+                    *id,
+                    scene_texture_view(
+                        &self.scene,
+                        replacement
+                            .filter(|(key, _)| key == id)
+                            .map_or(texture, |(_, value)| value),
+                        *id,
+                    ),
+                )
+            })
             .collect();
-        let independent_views: Vec<_> = (0..self
-            .scene
-            .textures
+        let independent_views = independent_texture_views(&self.scene, &views);
+        let entries: Vec<_> = group
+            .entries
             .iter()
-            .filter(|t| t.id >= layout::resource::MATERIAL_TEXTURE_BASE)
-            .count())
-            .map(|i| &views[&(layout::resource::MATERIAL_TEXTURE_BASE + i)])
+            .map(|entry| wgpu::BindGroupEntry {
+                binding: entry.binding,
+                resource: match entry.kind {
+                    BindingKind::Buffer => self.buffers[&entry.id].as_entire_binding(),
+                    BindingKind::TextureArray(_) => {
+                        wgpu::BindingResource::TextureViewArray(&independent_views)
+                    }
+                    BindingKind::Texture => wgpu::BindingResource::TextureView(&views[&entry.id]),
+                    BindingKind::Sampler => {
+                        wgpu::BindingResource::Sampler(&self.samplers[&entry.id])
+                    }
+                },
+            })
             .collect();
+        self.gpu
+            .device
+            .create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("MuTracer scene textures"),
+                layout: &self.layouts[index],
+                entries: &entries,
+            })
+    }
+
+    /// Rebuilds the bind groups that sample any of the `replaced` textures.
+    fn rebind_textures(&mut self, replaced: &[usize]) -> Result<()> {
         for (index, group) in self.scene.bind_groups.iter().enumerate() {
             let uses = |entry: &Binding| match entry.kind {
                 BindingKind::Texture => replaced.contains(&entry.id),
@@ -2152,143 +2053,8 @@ impl GpuScene {
             if index == layout::group::SCENE {
                 return Err("Scene group textures cannot be resized".into());
             }
-            let entries: Vec<_> = group
-                .entries
-                .iter()
-                .map(|entry| wgpu::BindGroupEntry {
-                    binding: entry.binding,
-                    resource: match entry.kind {
-                        BindingKind::Buffer => self.buffers[&entry.id].as_entire_binding(),
-                        BindingKind::TextureArray(_) => {
-                            wgpu::BindingResource::TextureViewArray(&independent_views)
-                        }
-                        BindingKind::Texture => {
-                            wgpu::BindingResource::TextureView(&views[&entry.id])
-                        }
-                        BindingKind::Sampler => {
-                            wgpu::BindingResource::Sampler(&self.samplers[&entry.id])
-                        }
-                    },
-                })
-                .collect();
-            self.groups[index] = self
-                .gpu
-                .device
-                .create_bind_group(&wgpu::BindGroupDescriptor {
-                    label: Some("MuTracer capture resources"),
-                    layout: &self.pipeline.get_bind_group_layout(index as u32),
-                    entries: &entries,
-                });
+            self.groups[index] = self.texture_group(index, None);
         }
         Ok(())
     }
-}
-
-fn render_scene(
-    scene: Scene,
-    output: &Path,
-    options: &RenderOptions,
-    assets: &Assets,
-) -> Result<()> {
-    let samples = options.samples;
-    if samples == 0 || samples > 16384 {
-        return Err("Samples must be 1..16384".into());
-    }
-    fs::create_dir_all(output)?;
-    let start = Instant::now();
-    let use_hwrt = options.flags & 4 != 0;
-    let gpu = GpuDevice::new(use_hwrt)?;
-    let (gpu_scene, mut target) = GpuScene::new(scene, options, assets, gpu)?;
-    let compile_seconds = gpu_scene.compile_seconds;
-    let hardware_ray_query = gpu_scene.gpu.hardware_ray_query;
-    native_log!("Native pipeline ready in {compile_seconds:.2}s; tracing {samples} samples...");
-    let render_started = Instant::now();
-    gpu_scene.add_samples(&mut target, samples)?;
-    let scene = &gpu_scene.scene;
-    let info = &gpu_scene.gpu.info;
-    let averaged = gpu_scene.read_target(&target, 0)?;
-    let mapped = &averaged;
-    let mut aov_outputs = Vec::new();
-    for (name, id) in [
-        ("normal", layout::resource::NORMAL),
-        ("albedo", layout::resource::ALBEDO),
-    ] {
-        let values = read_average(
-            &gpu_scene.gpu.device,
-            &gpu_scene.gpu.queue,
-            target.buffers.get(&id).ok_or("Missing AOV buffer")?,
-            scene.width,
-            scene.height,
-            samples,
-        )?;
-        fs::write(output.join(format!("{name}.rgba32f")), values)?;
-        aov_outputs.push(name);
-    }
-    let hdr = mapped.clone();
-    let mut rgb = Vec::with_capacity(scene.width as usize * scene.height as usize * 3);
-    let mut minimum = f32::INFINITY;
-    let mut maximum = f32::NEG_INFINITY;
-    let mut mean = 0.0f64;
-    for pixel in mapped.chunks_exact(16) {
-        for channel in 0..4 {
-            let v = f32::from_le_bytes(pixel[channel * 4..channel * 4 + 4].try_into()?);
-            if !v.is_finite() {
-                return Err("Non-finite native HDR pixel".into());
-            }
-            if channel < 3 {
-                minimum = minimum.min(v);
-                maximum = maximum.max(v);
-                mean += v as f64;
-                // Preview only: Reinhard plus sRGB. HDR is the comparison artifact.
-                let linear = v.max(0.0) / (1.0 + v.max(0.0));
-                let srgb = if linear <= 0.0031308 {
-                    12.92 * linear
-                } else {
-                    1.055 * linear.powf(1.0 / 2.4) - 0.055
-                };
-                rgb.push((srgb.clamp(0.0, 1.0) * 255.0 + 0.5) as u8);
-            }
-        }
-    }
-    let render_seconds = render_started.elapsed().as_secs_f64();
-    fs::write(output.join("render.rgba32f"), &hdr)?;
-    // MuTracer's tracing coordinates have a bottom-left origin; PNG is top-left.
-    let row_bytes = scene.width as usize * 3;
-    for y in 0..scene.height as usize / 2 {
-        let opposite = scene.height as usize - 1 - y;
-        let (top, bottom) = rgb.split_at_mut(opposite * row_bytes);
-        top[y * row_bytes..(y + 1) * row_bytes].swap_with_slice(&mut bottom[..row_bytes]);
-    }
-    let mut png = png::Encoder::new(
-        fs::File::create(output.join("render.png"))?,
-        scene.width,
-        scene.height,
-    );
-    png.set_color(png::ColorType::Rgb);
-    png.set_depth(png::BitDepth::Eight);
-    png.write_header()?.write_image_data(&rgb)?;
-    fs::write(
-        output.join("result.json"),
-        serde_json::to_vec_pretty(&json!({
-            "width": scene.width, "height": scene.height, "samples": samples,
-            "adapter": info.name, "backend": format!("{:?}", info.backend),
-            "hardwareRayQuerySupported": hardware_ray_query, "hardwareRayTracingUsed": use_hwrt,
-            "intersectionBackend": if use_hwrt { "authoritative HWRT" } else { "software BVH" },
-            "shaderCompileSeconds": compile_seconds, "renderReadbackSeconds": render_seconds,
-            "totalSeconds": start.elapsed().as_secs_f64(), "rgbMin": minimum, "rgbMax": maximum,
-            "rgbMean": mean / (scene.width as f64 * scene.height as f64 * 3.0),
-            "finitePixels": scene.width as u64 * scene.height as u64,
-            "nativeSceneConstruction": true,
-            "aot": "native input decoding, shared scene assembly/BLAS/TLAS/attributes/materials/atlas/lights/camera/full WGSL, sampling and frame packing",
-            "nativeOptions": options,
-            "buildTimeJavaScript": "none for scene construction or rendering",
-            "runtime": "native Rust + scriptc machine code + wgpu; no Node/JS engine",
-            "preview": "Reinhard + sRGB; compare render.rgba32f for numerical validation",
-            "aovOutputs": aov_outputs,
-            "hdrLayout": "little-endian f32 RGBA, bottom row first; linear sample average",
-            "wholeLibraryNative": false
-        }))?,
-    )?;
-    native_log!("Saved {}", output.join("render.png").display());
-    Ok(())
 }

@@ -1,15 +1,16 @@
 # Denoising
 
-MuTracer has two built-in denoisers. Both filter the complete composed image using
-albedo and normal guides.
+MuTracer has two built-in denoisers that use albedo and normal guides.
 
-- **JNLM**: a built-in joint non-local means filter, on WebGPU and
-  WebGL 2. It needs no weight download. WebGPU downloads the filter on first use,
-  which can delay the first denoised result; loading failures report an engine error.
+- **JNLM**: a built-in joint non-local means filter. It needs no weight download. The filter loads on first use,
+  which can delay the first denoised result. JNLM filters the composed image.
 - **OIDN**: [Intel Open Image Denoise](https://www.openimagedenoise.org/)
   networks, run through [`oidn-webgpu`](https://github.com/pissang/oidn-webgpu),
   WebGPU only. They take longer and need weights, but are cleaner at one or
   two samples per pixel, for example for denoising while the camera moves.
+  The included models filter scene-linear HDR before exposure, tone mapping and
+  bloom. This helps resolve glass detail and limits the spread of fireflies.
+  Custom LDR weights filter the composed display-linear image.
 
 ```ts
 const engine = new Engine({canvas});
@@ -44,11 +45,40 @@ try {
 }
 ```
 
-OIDN is loaded lazily. On WebGL its configuration warns, leaves this render
-unfiltered and resolves; JNLM works on both backends. Loading failures of a
+OIDN is loaded lazily. Loading failures of a
 `denoiser` constructor option, and of reloads after device recovery, report
 through engine error events, as do inference failures. Replaced/disposed
 network prewarm results are discarded.
+
+## Reflection and transmission guides
+
+WebGPU OIDN can preserve reflections on smooth opaque surfaces even at zero
+metalness. It gives more weight to the surface texture as diffuse shading
+increases or reflections broaden. This costs no extra rays, but reflected
+detail can look noisy at low sample counts. In scenes with volumes, opaque
+nonmetals keep their own surface guides.
+
+Spatial WebGPU OIDN, OIDN 3 Temporal and custom temporal filters share
+reflection and transmission guides for fully covered clear glass and water
+at the first camera hit. They blend both paths when available. This can preserve
+fine reflections but soften detail behind the glass. For clear, unlayered thin
+glass with roughness up to 0.02, both guides can follow the stronger path at
+later smooth interfaces. This reduces grain on overlapping panes but can omit
+a weaker reflection. Each guide can cost up to five extra bounces per sample.
+Rough glass, solid glass and water cost up to five extra bounces in total
+per sample. Guide rays contribute no light to raw HDR.
+
+Spectral rendering and surface multiple scattering follow the sampled path.
+If a guide cannot reach a receiver, it can fall back to the glass surface.
+Glass with internal scattering and glass in scenes with volumes use the
+surface guide. Smooth metals use
+[reflected guides](./technical/metal-denoising-guides.md) tinted by the metal color.
+
+JNLM, unfiltered renders and custom spatial filters with default settings use
+the glass surface and keep the metal's own guide above roughness 0.02.
+The builtin temporal filter uses the guide rule of its `spatial` option.
+Changing the guide rule restarts accumulation.
+For past-only filters, see [OIDN 3 Temporal and manual preview](./temporal-denoising.md#oidn-3-temporal-and-manual-preview).
 
 ## Options
 
@@ -69,12 +99,16 @@ network prewarm results are discarded.
 | `model` | OIDN network: `'standard'` (default), `'small'` or `'cleanAuxLarge'` |
 | `weightsBaseUrl` | Directory containing the OIDN `.tza` files |
 | `schedule` | `'converged'` (default), `'progressive'`, or `'every-sample'` |
-| `maxTileSize` | Maximum output tile edge in pixels; default `512` |
+| `priority` | `'responsive'` splits work into GPU submissions. `'throughput'` submits the whole image if it fits and otherwise uses responsive mode. Defaults to `'throughput'` for every-sample renders and `'responsive'` otherwise |
+| `targetSubmitMs` | Target GPU time per responsive submission, in milliseconds. Default `16` |
 | `signal` | `AbortSignal` for the OIDN weight download; default undefined |
 | `weightsUrl` | Explicit custom network; mutually exclusive with model/base directory |
 | `aux`, `hdr`, `hdrTransfer` | Custom network metadata only; defaults true, true, `'pu'` |
 | `auxiliaryModelUrls` | Both prefilter URLs; defaults to packaged cleanAuxLarge filters, otherwise none |
-| `engine`, `precision`, `dynamicTile` | Defaults `'auto'`, `'auto'`, true; see custom networks below |
+| `precision` | `'auto'` uses FP16 when the device supports it. Choose `'fp16'` or `'fp32'` to override |
+| `experimental.engine` | `'auto'` (default) and `'wgsl'` use WGSL. Choose `'webnn'` to opt into WebNN |
+
+For WebGPU animation sequences, use [temporal denoising](./temporal-denoising.md).
 
 ## OIDN models
 
@@ -152,8 +186,7 @@ Larger search windows cost more but find more matching neighbors. Smaller
 patches preserve small color details. Lower albedo and normal tolerances
 reject more neighbors, protecting detail while retaining more noise. Extra
 passes remove broader noise patches and can soften detail. Invalid parameters
-reject before replacing the active filter. These settings work on both WebGPU
-and WebGL 2; OIDN rejects JNLM fields.
+reject before replacing the active filter. OIDN rejects JNLM fields.
 
 ## Custom OIDN networks
 
@@ -162,8 +195,7 @@ Load an explicit network file through the same built-in OIDN path:
 ```ts
 final.setDenoiser({
   type: 'oidn', weightsUrl: '/assets/custom.tza',
-  aux: true, hdr: true, hdrTransfer: 'pu',
-  engine: 'wgsl', precision: 'auto', dynamicTile: true
+  targetSubmitMs: 8
 });
 ```
 
@@ -174,24 +206,48 @@ never fall back to a CDN. `auxiliaryModelUrls: {albedo, normal}` optionally
 loads prefilters for either source; cleanAuxLarge supplies its packaged filters
 by default. Override both auxiliary URLs together.
 
-Execution settings are available for every OIDN configuration. `engine`
-defaults to `'auto'`; `'wgsl'` selects native GPU inference and `'webnn'` the
-experimental WebNN path. `precision` defaults to `'auto'` (FP16 when
-shader-f16 is available), with `'fp32'` and `'fp16'` overrides. `dynamicTile`
-defaults to `true`; use `false` for fixed tiles or an object with
-`minTileSize` (256), `initialTileSize` (432), `targetTileTimeMs` (16) and
-`adjustmentStep` (16).
+Legacy fixed tile sizes and `maxTileSize` now use automatic sizing. Replace
+`dynamicTile.targetTileTimeMs` with `targetSubmitMs` to tune submission
+duration. Use `experimental.engine` in place of `engine`.
 
-All implementation settings participate in the network cache key; `schedule`
-and download `signal` do not. Renders with different signals share a pending
-load; its initial request's signal controls that download. Loading failures
-reject the returned promise and can be retried by calling `setDenoiser(null)`
-and then the configuration again. Nested tile/URL settings are copied and frozen too.
+Renders with matching model and execution settings share the weight download.
+The first request’s signal controls that download. If loading fails, retry by
+calling `setDenoiser(null)` and then applying the configuration again.
 
-`@meimu/mutracer/oidn` contains only weight constants and the
-`resolveOIDNModelUrl` / `resolveOIDNAuxiliaryModelUrls` URL helpers. Loading
-functions and network handles are internal; configure them through Render.
-OIDN option types are exported from the main entry.
+## OIDN on GPU buffers
+
+Use the filter with images you already have on the engine's WebGPU device.
+
+```ts
+import {createOIDNFilter} from '@meimu/mutracer/oidn';
+
+const filter = await createOIDNFilter(engine, {model: 'cleanAuxLarge'});
+try {
+  await filter.denoise({width, height, color, albedo, normal, output}, {signal});
+} finally {
+  filter.dispose();
+}
+```
+
+Choose the same [model, weights and execution options](#custom-oidn-networks)
+as for built-in OIDN. The default model is `standard` and the default priority
+is `'responsive'`. Pass `{priority: 'throughput'}` to `filter.denoise` to
+request whole-image inference for a single image. For a color-only custom
+network, set `aux: false` and omit both guides. All other models require both guides.
+
+Buffers use the [custom denoiser layout](#custom-denoisers). Use linear RGB
+with HDR networks, linear albedo and encoded world-space normals. This filter
+preserves the supplied color space. Use the output's RGB and retain coverage
+separately.
+
+Inside a custom denoiser pass the callback's own `context.signal` to `denoise`
+so the call runs within the active filter. Omitting it or passing a derived
+signal such as `AbortSignal.any([...])` queues the call behind the callback that
+awaits it, which stops all denoising on the engine; the filter warns after five
+seconds. Calls on one engine run serially. Keep the
+buffers alive until the promise settles and discard the output if the signal
+aborts. After device recovery, recreate the buffers on the new device and
+reuse the filter.
 
 ## Custom denoisers
 
@@ -215,11 +271,17 @@ final.setDenoiser({
 });
 ```
 
-The required `type` and `denoiser` choose this branch; `schedule` defaults to
-`converged`. Optional `prepare({device, width, height})` runs before the first
-inference and whenever the instance's last prepared device or dimensions
-change. It can preallocate resources. A shared instance switching between
-render sizes is prepared again. `DenoiseInput` contains these buffers:
+Set `oidnGuides: true` on a custom filter that expects OIDN-style combined
+albedo and normal, such as an OIDN 3 Spatial adapter. This enables
+[reflection and transmission guides](#reflection-and-transmission-guides)
+without changing the buffer layout or requested surface AOVs. The default is
+`false`. For a model expecting signed normals, decode valid RGB as
+`2 * rgb - 1` and use zero for misses.
+
+The required `type` and `denoiser` select the filter. The schedule defaults
+to `converged`. Optional `prepare({device, width, height})` runs before the
+first inference and whenever the instance changes device or dimensions.
+`DenoiseInput` provides the following buffers.
 
 | Buffer | Data |
 | --- | --- |
@@ -266,8 +328,7 @@ Render/Engine disposal or cancellation of convergence. Results resolving after
 abort are discarded. The queue still waits for that promise to settle before
 lending shared buffers again, so respond promptly to abort. Current preparation
 and inference failures report through `engine.on('error', ...)`; stale jobs do
-not report obsolete failures. WebGL warns once per render and leaves it
-unfiltered.
+not report obsolete failures.
 
 A recovered engine may provide a new `input.device`. Rebuild device-owned
 resources when it changes; `prepare` is called again. Dispose caller-owned

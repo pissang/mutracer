@@ -3,8 +3,8 @@
 A browser app for trying MuTracer: drop a glTF/GLB (or a folder with a .gltf,
 its .bin and textures) or a Radiance .hdr, browse the scene tree, edit OpenPBR
 materials, lighting, camera and render settings, play glTF animations and
-export PNG or OpenEXR images. If a glTF image fails to load, the model still
-opens with a warning in the Lighting panel.
+export images, frame sequences or videos. If a glTF image fails to load,
+the model still opens with a warning in the Lighting panel.
 
 PBRT scenes can be opened from a `.pbrt` URL, by dropping a folder, or by
 selecting the scene together with its assets. Relative paths follow the main
@@ -32,7 +32,6 @@ separate numeric inputs to enter values outside those ranges. Selecting another
 mesh changes the range without changing the material's values. A map is required
 even when Scale is `0` and Bias is nonzero. Meshes without UVs automatically use
 triplanar coordinates when a height map is applied.
-Displacement requires WebGPU; its controls are disabled on WebGL 2.
 
 In the Poly Haven texture browser, enable Download displacement map before
 choosing a set to include its height map when available. This option is off by
@@ -48,7 +47,9 @@ flip an axis; zero samples a constant coordinate. Edits support undo/redo and
 are restored with the cached model.
 Uploaded images keep the UV transform and wrapping of the texture they replace.
 
-In the Export dialog, choose PNG to save the displayed image or EXR for
+## Export
+
+In **Export → Still**, choose PNG to save the displayed image or EXR for
 scene-linear HDR. **Download viewport** saves the current render at its
 existing resolution and sample count. For viewport EXR, select the Final
 output first. **Render** makes a new image at the selected size and sample
@@ -60,16 +61,55 @@ per pixel. It preserves HDR values and uses premultiplied alpha for transparent
 backgrounds. Denoising, tone mapping, display effects and diagnostic outputs
 apply to PNG export.
 
-The Code button next to Export shows the least `@meimu/mutracer` + Three.js
-code that renders the current view: model, lighting, background, ground,
-camera, and the render, denoiser and display settings that differ from the
-library defaults. Material edits and hidden objects are not included. A header
-comment states the library version, backend, omissions and placeholders, so
-the code can be handed to a coding agent as is. Scripts and agents driving the
-viewer in a browser can read the same code with `window.mutracerViewer.code()`.
+### Animation
+
+Choose **Turntable** to orbit the camera once around its target with the scene
+held at its current pose. Set the time for one revolution. For an animated
+glTF, select a clip in the playback bar first, then choose **Scene clip** to
+render it once from the start at its original speed.
+
+Set the frame rate, size and samples per frame. Choose **MP4** (H.264) or
+**WebM** (VP9 or VP8), then **Render video**. Preview the result and select
+**Save MP4** or **Save WebM** before leaving the preview. Saving uses the
+preview file without rendering again. Videos are silent and opaque. Odd
+dimensions get one extra pixel on the right or bottom.
+
+Available codecs and sizes depend on the browser or native WebView. On the
+web, video encoding requires HTTPS or localhost. For transparency or a device
+without a supported encoder, choose **PNG ZIP** or **EXR ZIP**. Use EXR
+for HDR. Select **Render ZIP**, then import the numbered files at the
+frame rate in the ZIP filename.
+
+The output must fit in memory. Animations can contain up to 65,534 frames
+and ZIP files must stay below 2 GiB. Cancelling discards the partial output.
+
+For videos and opaque PNG sequences on WebGPU or Native with **Final**
+output, **Temporal denoising** is on by default and combines neighboring
+frames with offline OIDN. Animations start at 8 samples per frame. Raise **Strength** for flicker on still surfaces and fine lines, or
+lower it for an earlier first frame and shorter trails on moving content.
+Reflection tracking turns on for scenes with smooth reflectors.
+
+**History budget** defaults to 4 GiB and excludes other rendering memory
+and the output file. Set it to zero to remove the budget. Device limits
+still apply. After the first frame, the progress panel shows the actual
+window radii and reflection tracking. If the windows were shortened, lower
+the resolution or raise the budget if GPU memory allows. Larger windows
+delay the first output.
+See [temporal denoising](../docs/temporal-denoising.md) for trade-offs.
+
+### Code
+
+**Code** generates a `@meimu/mutracer` and Three.js example for the
+current view, including the model, lighting, background, ground, camera and
+non-default render settings. It includes the current clip if it is playing.
+Material edits and visibility changes are omitted.
+Check the header for placeholders before running the example. Browser scripts
+can read it with `window.mutracerViewer.code()`.
 Copy for agent (or `window.mutracerViewer.agentMarkdown()`) wraps the code in
 Markdown with the model, a viewer link, the changed viewer settings and links
 to the usage guide.
+
+## Development
 
 ```bash
 npm run viewer          # http://localhost:3012
@@ -78,7 +118,7 @@ npm run typecheck:viewer
 npm run test:viewer       # source aliases; no prior build:lib needed
 ```
 
-Add `?webgl` to force the WebGL 2 backend. The URL keeps the example model,
+The URL keeps the example model,
 lighting, render and display settings so a view can be shared. URL parameters
 override saved preferences; for example, `?hdrOutputEnabled=true` opens with
 HDR output enabled. See [sharing viewer settings](../docs/viewer.md) for options
@@ -90,6 +130,11 @@ The viewer is deployed under `/viewer/` of the MuTracer site, together with
 the home page and the examples. See [`site/README.md`](../site/README.md).
 
 ## Structure
+
+The viewer and Node projects share [material presets and MaterialX
+documents](../cli/skills/mutracer-render/assets/studio/materials/).
+The [Node material guide](../cli/skills/mutracer-render/references/materials.md)
+lists the surfaces available in shot modules.
 
 ```
 src/
@@ -107,8 +152,7 @@ src/
                            and render edits
   engine/presets.ts        Example models and HDRIs with licenses
   engine/materialxSamples.ts
-                           Bundled MaterialX samples (assets/materialx/), also
-                           the importer's regression fixtures
+                           MaterialX samples and importer fixtures
   engine/graphEdit.ts      Node graph edits, palette, connection checks and
                            layout, derived from the engine's node tables
   engine/materialxExport.ts
@@ -116,7 +160,7 @@ src/
   components/graphEditor/  Node graph panel (@xyflow/react, loaded on demand)
   components/layout/       Desktop workspace (react-resizable-panels): panels as
                            dockable tabs, the saved layout, the viewport host
-  assets/thumbnails/       Example, material preset and MaterialX sample thumbnails
+  assets/thumbnails/       Material preset and MaterialX sample thumbnails
   dev/thumbnails.ts        Renders those thumbnails (development only)
   store.ts                 zustand store: settings, stats, tree, selection, UI
   components/              React UI (react-aria-components, lucide-react)
@@ -156,7 +200,7 @@ Notes:
   target and lens settings are saved locally for the current model and restored
   after loading, including the selected glTF camera. Unavailable/full storage
   does not prevent opening models.
-- Denoising defaults to OIDN on WebGPU and falls back to JNLM on WebGL 2.
+- Denoising defaults to OIDN.
   Switch between OIDN and JNLM in the bottom dock or the Render tab; each keeps
   its parameters, and the selected filter is saved across reloads.
 - OIDN weights are loaded from `/oidn/weights/` at the server root via an explicit
@@ -179,8 +223,8 @@ user view takes precedence. Invalid camera metadata falls back to automatic fit.
 
 Example models are loaded on demand. Downloads retry temporary network or server
 failures up to twice; samples hosted on jsDelivr use GitHub as the final fallback.
-Material spheres, the shader ball and the material shapes are procedural; Toy Car
-and Sheen Chair come from [Khronos glTF Sample Assets](https://github.com/KhronosGroup/glTF-Sample-Assets)
+Material spheres and the material shapes are procedural; Toy Car comes from
+[Khronos glTF Sample Assets](https://github.com/KhronosGroup/glTF-Sample-Assets)
 (CC0). Additional model previews and credits are available in
 [mutracer-assets](https://github.com/pissang/mutracer-assets).
 

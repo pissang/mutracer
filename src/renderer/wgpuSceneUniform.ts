@@ -1,6 +1,8 @@
+import {BOX_RECORD_FLOATS, VOLUME_FLOATS, isSingleVolumeBox, type PackedVolumes} from './volumeBox.js';
+import {MAX_VOLUMES} from '../scene/SceneVolume.js';
 import {matrixStorage} from '../math/storage.js';
 import type {ReadonlyMathArray} from '../math/types.js';
-import { getRectLightUOrV, getRectLightArea, getSphereLightArea, getSpotLightArea, getSpotLightRadiance, getLightDirection, getRigidLightFrame, validateSceneLights, getDiskLightArea, getCylinderLightArea, getAreaLightRadiance } from './lightsData.js';
+import { directionalConeWidth, getRectLightUOrV, getRectLightArea, getSphereLightArea, getSpotLightArea, getSpotLightRadiance, getLightDirection, getRigidLightFrame, validateSceneLights, getDiskLightArea, getCylinderLightArea, getAreaLightRadiance } from './lightsData.js';
 import { CONSTANT_DIRECTIONAL_LIGHT, CONSTANT_SPHERE_LIGHT, CONSTANT_RECT_LIGHT, CONSTANT_SPOT_LIGHT, CONSTANT_DISK_LIGHT, CONSTANT_CYLINDER_LIGHT } from './lightConstants.js';
 import type { AnalyticLightState as NativeAnalyticLight } from '../scene/lightState.js';
 import type DiskLight from '../scene/DiskLight.js';
@@ -15,6 +17,8 @@ function makeRayTraceUniformCore(RayTraceUniformValues: ArrayBuffer) {
   const RayTraceUniformViews = {
     outputSize: new Float32Array(RayTraceUniformValues, 0, 2),
     sampleCount: new Float32Array(RayTraceUniformValues, 8, 1),
+    // Zero keeps the original metal guide rule, also for hosts that never set it.
+    reflectedMetalGuides: new Uint32Array(RayTraceUniformValues, 12, 1),
     scaleOffset: new Float32Array(RayTraceUniformValues, 16, 4),
     lightsCount: new Int32Array(RayTraceUniformValues, 32, 1),
     transmissiveOutputAlphaMin: new Float32Array(RayTraceUniformValues, 36, 1),
@@ -62,9 +66,61 @@ function makeRayTraceUniformCore(RayTraceUniformValues: ArrayBuffer) {
     views: RayTraceUniformViews
   };
 }
+const TRACE_BASE_BYTES = 320;
 export function makeRayTraceUniform(runtimeVertexLayout = false) {
-  const result = makeRayTraceUniformCore(new ArrayBuffer(runtimeVertexLayout ? 352 : 320));
-  return {...result, vertexLayout: runtimeVertexLayout ? new Int32Array(result.buffer, 320, 8) : undefined};
+  const result = makeRayTraceUniformCore(new ArrayBuffer(TRACE_BASE_BYTES + (runtimeVertexLayout ? 32 : 0)));
+  return {...result, vertexLayout: runtimeVertexLayout ? new Int32Array(result.buffer, TRACE_BASE_BYTES, 8) : undefined};
+}
+
+// Retained edits must preserve the committed size and any fog records.
+export function copyTraceUniform(source: ArrayBuffer) {
+  const result = makeRayTraceUniformCore(new ArrayBuffer(source.byteLength));
+  new Uint8Array(result.buffer).set(new Uint8Array(source));
+  return result;
+}
+
+function volumeStride(tracking: boolean) {
+  return tracking ? VOLUME_FLOATS : BOX_RECORD_FLOATS;
+}
+
+export function makeVolumeTraceUniform(tracking = false) {
+  const offset = TRACE_BASE_BYTES + 16; // volumeCount and padding to mat4 alignment
+  const records = MAX_VOLUMES * volumeStride(tracking);
+  const uniform = makeRayTraceUniformCore(new ArrayBuffer(offset + records * 4));
+  return {...uniform, views: {...uniform.views,
+    volumeCount: new Int32Array(uniform.buffer, TRACE_BASE_BYTES, 1),
+    volumeRecords: new Float32Array(uniform.buffer, offset, records)
+  }};
+}
+
+// The browser's volume table and editing vertex layout both start
+// after the common prefix. Only one extension can be bound at a time.
+export function withSceneVolumes(previous: ReturnType<typeof makeRayTraceUniform>, volumes: PackedVolumes,
+  constants: Record<string, boolean | number>, runtimeVertexLayout: boolean,
+  singleBoxMode: 'scene' | 'target' = 'scene') {
+  const {count, hasNoise, data} = volumes;
+  // A target may defer specialization until it selects a continuation variant.
+  const singleBox = isSingleVolumeBox(volumes);
+  const stride = volumeStride(hasNoise);
+  const fog = count ? makeVolumeTraceUniform(hasNoise) : undefined;
+  const next = fog ? {...fog, vertexLayout: undefined} : makeRayTraceUniform(runtimeVertexLayout);
+  new Uint8Array(next.buffer, 0, TRACE_BASE_BYTES).set(new Uint8Array(previous.buffer, 0, TRACE_BASE_BYTES));
+  // The unbaked module key includes constant names. Omit inactive flags so
+  // all source variants have distinct keys even without their values.
+  delete constants.HAS_VOLUMES;
+  delete constants.SINGLE_VOLUME_BOX;
+  delete constants.HAS_VOLUME_NOISE;
+  if (fog) {
+    fog.views.volumeCount[0] = count;
+    for (let i = 0; i < count; i++) {
+      const start = i * VOLUME_FLOATS;
+      fog.views.volumeRecords.set(data.subarray(start, start + stride), i * stride);
+    }
+    constants.HAS_VOLUMES = true;
+    if (hasNoise) constants.HAS_VOLUME_NOISE = true;
+    else if (singleBox && singleBoxMode === 'scene') constants.SINGLE_VOLUME_BOX = true;
+  }
+  return {...next, singleBox};
 }
 
 export function packWgpuAnalyticLights(
@@ -143,6 +199,7 @@ export function packWgpuAnalyticLights(
         0
       ]);
     } else if (light.type === 'DirectionalLight') {
+      data[(off + 2) * 4 + 3] = directionalConeWidth(light);
       packVec3(off + 2, getLightDirection(light));
     }
     data[(off + 3) * 4 + 3] = light.type === 'SpotLight'

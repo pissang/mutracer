@@ -12,6 +12,28 @@ import { updateMeshInstances } from '../../src/renderer/prepareMeshBVH';
 import { updatePreparedGeometries } from '../../src/renderer/geometryUpdates';
 
 describe('Engine commits inputs', () => {
+  it('keeps accumulation for equivalent replacement cameras and detects subsequent parameter edits', () => {
+    const {engine, camera} = renderFixture();
+    const render = new Render(engine);
+    render.refine();
+    const count = render.samples;
+    const next = camera.clone();
+    next.name = 'New source';
+    next.transform = Array.from(next.transform);
+    engine.camera = next;
+    expect(engine.update()).toBe(false);
+    render.refine();
+    expect(render.samples).toBeGreaterThan(count);
+    for (const edit of [() => next.transform[12]++, () => next.fov++, () => next.focusDistance++, () => next.fStop++]) {
+      edit();
+      expect(engine.update()).toBe(true);
+      render.refine();
+      expect(render.samples).toBe(count);
+    }
+    engine.camera = undefined;
+    expect(engine.update()).toBe(true);
+    engine.dispose();
+  });
   it('classifies supported new geometry as append and falls back for material structure changes', () => {
     const {engine, pipeline} = renderFixture();
     const material = new OpenPBRMaterial(), first = new Mesh(createCubeGeometry(), material);
@@ -149,15 +171,4 @@ describe('Engine validation', () => {
     expect(error).toHaveBeenCalledOnce(); expect(error.mock.calls[0][0]).toBeInstanceOf(Error);
     expect(engine.lastError).toBeUndefined(); engine.dispose();
   });
-});
-
-it('keeps WebGL diagnostics from flushing pending driver work for the adapter name',()=>{
-  const {engine}=renderFixture({backend:'webgl'});
-  const getParameter=vi.fn(()=> 'fixture GPU'),getExtension=vi.fn(()=>({UNMASKED_RENDERER_WEBGL:1}));
-  const state=engine as unknown as {_webglRenderer:{gl:unknown;dispose:()=>void}};
-  state._webglRenderer={gl:{getParameter,getExtension},dispose:()=>{}};
-  expect(engine.getDiagnostics()?.adapterName).toBe('fixture GPU');
-  getParameter.mockImplementation(()=>{throw Error('synchronous driver flush during compilation');});
-  expect(engine.getDiagnostics()?.adapterName).toBe('fixture GPU');
-  expect(getParameter).toHaveBeenCalledOnce();expect(getExtension).toHaveBeenCalledOnce();engine.dispose();
 });

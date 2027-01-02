@@ -11,10 +11,9 @@ import {CommittedScene} from '../../src/renderer/committedScene';
 import {prepareSceneMeshes, selectVisibleInstances} from '../../src/renderer/scenePreparation';
 import {computeGeometryBounds} from '../../src/renderer/geometryBvhBounds';
 import WGPURayTracePass from '../../src/renderer/WGPURayTracePass';
-import WebGLRayTracePass from '../../src/renderer/WebGLRayTracePass';
 import type {Scene} from '../../src/scene/Scene';
 import type {TLASInstance} from '../../src/renderer/bvhAccel';
-import {installFakeDocument, installFakeGPU, installFakeWebGL} from '../helpers/fakeGPU';
+import {installFakeGPU} from '../helpers/fakeGPU';
 
 const macrotask = () => new Promise(resolve => setTimeout(resolve, 0));
 const emissive = () => new OpenPBRMaterial({emissionColor: [1, 1, 1], emissionLuminance: 2});
@@ -128,14 +127,13 @@ describe('visible instance selection', () => {
 describe('mesh visibility in the renderers', () => {
   afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 
-  it.each(['webgpu', 'webgl'] as const)('%s toggles visibility without preparing mesh data again', async backend => {
+  it.each(['webgpu'] as const)('%s toggles visibility without preparing mesh data again', async backend => {
     vi.spyOn(console, 'warn').mockImplementation(() => {});
-    const Pass = backend === 'webgpu' ? WGPURayTracePass : WebGLRayTracePass;
+    const Pass = WGPURayTracePass;
     const full = vi.spyOn(Pass.prototype as never, '_updateMeshData' as never);
     const membership = vi.spyOn(Pass.prototype as never, '_updateMeshMembership' as never);
     let canvas: HTMLCanvasElement, settle: () => void, lose: (() => void) | undefined;
-    if (backend === 'webgpu') { const gpu = installFakeGPU(); canvas = gpu.canvas; settle = () => gpu.settle(); lose = gpu.loseDevice; }
-    else { installFakeDocument(); const gl = installFakeWebGL(); canvas = gl.canvas; settle = () => gl.settle(); }
+     const gpu = installFakeGPU(); canvas = gpu.canvas; settle = () => gpu.settle(); lose = gpu.loseDevice;
     const engine = new Engine({canvas, backend});
     const camera = new Camera({projection: 'perspective', aspect: 4 / 3, fov: 50});
     camera.position = [3, 2, 4]; camera.lookAt([0, 0, 0]);

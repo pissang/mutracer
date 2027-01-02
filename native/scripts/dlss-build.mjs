@@ -4,7 +4,7 @@ import {copyFileSync,existsSync,mkdirSync,writeFileSync,readFileSync} from 'node
 import {createHash} from 'node:crypto';
 import {dirname,resolve} from 'node:path';
 import {fileURLToPath} from 'node:url';
-import {nativeToolchainEnv} from './platform.mjs';
+import {nativeToolchainEnv,viewerAppName} from './platform.mjs';
 if(process.platform!=='win32'||process.arch!=='x64')throw Error('The DLSS viewer currently supports Windows x64 Vulkan.');
 const root=resolve(dirname(fileURLToPath(import.meta.url)),'../..');
 const required=name=>{if(!process.env[name])throw Error(`Set ${name}. See native/webview-viewer/README.md.`);return resolve(process.env[name]);};
@@ -26,7 +26,7 @@ function run(command,args) {const result=spawnSync(command,args,{cwd:root,env,st
 const shim=resolve(out,'mutracer_ngx.dll');
 run('cl.exe',['/nologo','/std:c++20','/O2','/MT','/EHsc','/LD',`/I${resolve(sdk,'include')}`,`/I${vulkan}`,resolve(root,'native/webview-viewer/src/dlss/ngx.cpp'),library,`/Fo${resolve(out,'ngx.obj')}`,`/Fe${shim}`,'/link','advapi32.lib','user32.lib','shell32.lib','ole32.lib','version.lib','shlwapi.lib']);
 run(process.execPath,['native/scripts/viewer-build.mjs','--build-only']);
-const app=resolve(out,'MuTracer');
+const app=resolve(out,viewerAppName());
 copyFileSync(shim,resolve(app,'mutracer_ngx.dll'));
 copyFileSync(resolve(runtime,'nvngx_dlssd.dll'),resolve(app,'nvngx_dlssd.dll'));
 const notices=resolve(app,'licenses/NVIDIA-DLSS');mkdirSync(notices,{recursive:true});

@@ -1,197 +1,171 @@
 # MuTracer contributor and agent guide
 
-MuTracer is a browser path tracer published to npm as `@meimu/mutracer`. This file is for
-people and coding agents changing the library. For using it, read
-[`llms.txt`](./llms.txt) and [`docs/`](./docs).
+For usage, see [llms.txt](llms.txt) and [docs/](docs/). For setup and development
+commands, see [CONTRIBUTING.md](CONTRIBUTING.md#development).
+
+## Task handoff
+
+At the end of every task, explain what changed and why. For each substantive
+change, describe its effect and the specific problem or goal it addresses.
 
 ## Layout
 
-- `src/main.ts`: core API. `src/three.ts`: Three.js adapter. `src/materialx.ts`: MaterialX document parsing. `src/oidn.ts`: OIDN weight helpers.
-- `src/Engine.ts`: device, committed scene/camera and shared resources.
-- `src/Display.ts`: canvas, display settings and image export.
-- `src/Render.ts`: independent accumulation, denoising and convergence.
-- `src/scene/`: scene description classes (`Mesh`, `Geometry`,
-  `OpenPBRMaterial`, lights, `Camera`, `Texture`).
-- `src/renderer/`: backends. `WGPU*` files and `wgsl/` are WebGPU; `WebGL*`
-  files and `glsl/` are WebGL 2. Both backends share the CPU-side packing
-  (`MaterialTable`, `lightSampling`, `bvhAccel`, `prepareMeshBVH`).
-  `bvh.worker.ts` and `staticBvhPreparation.ts` prepare static BLASes.
-- `src/tinybvh/`: TinyBVH WebAssembly adapter and its checked-in `.wasm`.
-- `src/util/`: loaders, Three.js conversion, geometry helpers.
-- `examples/`: Vite examples (`npm run dev`). `tests/`: Vitest.
-- `viewer/`: React test-drive app (`npm run viewer`). Its dependencies are
-  devDependencies and never ship in the npm package.
-- `site/`: home page of the deployed site (`npm run site`). `npm run build:site`
-  builds it with the viewer and the examples into `dist-site/` for Cloudflare.
-- `native/`: experimental Rust/C SDK (shared TypeScript AOT core, Rust/wgpu host)
-  and the default `native/webview-viewer` app; usage starts at `native/llms.txt`, checks are
-  in `native/CONTRIBUTING.md`.
-- `LICENSES/`, `THIRD_PARTY_NOTICES.md`: third-party attributions.
+- `src/` contains the public APIs, scene objects and WebGPU renderer.
+- `native/` contains the Rust/C SDK, shared TypeScript AOT core and native viewer.
+- `viewer/` hosts the React web viewer and `site/` the project website.
+- `examples/` contains browser examples and `tools/` includes the PBRT importer.
+- `tests/` covers the library and GPU rendering. Viewer tests live in `viewer/tests/`.
+- `docs/` holds usage guides and `docs/technical/` holds contributor design notes.
 
 ## Checks
 
-While iterating, run the affected test files and the typecheck for the area being
-changed. `npm run test:related -- src/path.ts` selects library tests through static
-imports; `npm run test:viewer:related -- viewer/src/path.ts` does the same for the
-viewer. See [test selection and its limits](tests/README.md). Use explicit test
-files for generators, file-based fixtures and other dependencies outside that graph.
+- During iteration, typecheck the affected area and run [related tests](tests/README.md).
+  Select tests explicitly for generators, fixtures and other dependencies outside
+  the static import graph.
+- Before committing code, run the [full checks](CONTRIBUTING.md#development),
+  including the extra viewer or distribution checks when applicable. Repeat
+  passing checks only when their inputs change. Skip code checks for docs-only edits.
+- For native changes, follow [native validation](native/CONTRIBUTING.md#iteration).
+  Run the applicable full gate once before merge.
+- For shader, sampling or post-processing changes, compare WebGPU
+  `render.readPixels('hdr')` before and after on a real GPU with the same scene,
+  seed and sample count. See [Rendering changes](#rendering-changes) for parity checks.
+- Run browser GPU tests, captures and benchmarks in Chrome with `--headless=new`
+  and a temporary profile. Use a visible window only for presentation tests.
+  If unavailable, report the blocker. Never lock, sleep or suspend the session
+  or change display or power settings.
+- Record timings. Treat sub-millisecond CPU differences as regressions only when
+  reproducible and explained by the change. Report noise and known flaky tests
+  with evidence and continue.
 
-Run the full checks below once the change is ready to commit. After a passing
-check, rerun it only if its code, tests, dependencies or configuration change;
-documentation-only edits do not require repeating code checks.
+### Test cleanup
 
-```bash
-npm run typecheck
-npm run typecheck:examples
-npm run typecheck:viewer
-npm run typecheck:site
-npm test
-```
-
-`npm test` runs only library tests. For viewer changes, also run
-`npm run test:viewer` (the independent suite in `viewer/tests/`, using source aliases
-without requiring a prior library build).
-
-For native iteration, use the [focused native checks](native/CONTRIBUTING.md#iteration)
-before the final native validation.
-
-`npm run build` checks the bundled distribution; `npm run build:lib` builds
-`lib/` (the npm entry points) and copies the WebAssembly module.
-
-Unit tests do not cover GPU output. For changes to shaders, sampling or
-post-processing, render the examples (or a fixed-seed scene with a fixed
-sample count) on a real GPU before and after, and compare
-`render.readPixels('hdr')` pixels. Test both WebGPU and WebGL 2 (`?webgl`).
-
-Run browser GPU tests, captures and benchmarks in headless Chrome
-(`--headless=new`) with a temporary profile, so results do not depend on a
-visible window, focus or an unlocked screen. Use a visible window only for checks
-that need real presentation, such as native window and HDR surface tests.
-Never lock, sleep or suspend the session, or change display or power settings;
-if a check needs a visible, unlocked screen that is not available, record it as
-blocked.
-
-Scale verification to the change. While iterating on display, denoising or
-scheduling, run `npm run test:parity` and the affected tests only; run the complete
-native gate once, before merging. Record performance measurements, but do not let
-them block a change: sub-millisecond CPU frame timings are noisy, so treat a
-regression as real only when it reproduces and the diff explains it. Classify
-measurement noise and known flaky tests yourself and report the evidence instead
-of stopping for confirmation.
-
-## Site deployment
-
-- `main`: `npm run deploy` publishes `mutracer` at `mutracer.meimu-studio.com`.
-- `dev`: `npm run deploy:dev` publishes `mutracer-dev` at `mutracer-dev.meimu-studio.com`.
-- The `mutracer-dev` Workers Builds connection watches only `dev` and runs
-  `npm run deploy:dev`; leave its separate build command empty because Wrangler
-  already runs the type checks and site build.
+Use a scratch directory per thread. After last use, even on failure or cancellation,
+remove only this thread's temporary builds, caches, binaries, profiles, fixtures
+and frames, including MuTracer and OIDN outputs outside the repo. Never purge
+shared caches or whole evidence roots. Verify videos before deleting frames.
+Preserve sources, assets, weights, deliverables, reports, logs and review evidence.
+Before handoff or exit, verify cleanup and report links. List large leftovers
+with paths and reasons.
 
 ## Rules
 
-- Exports from `src/main.ts`, `src/three.ts`, `src/materialx.ts` and `src/oidn.ts` are public contracts. Keep
-  TSDoc with defaults on every public option. Treat renames or removals as
-  breaking changes.
-- Keep the two backends in sync: a material, light or sampling change usually
-  needs both the WGSL and the GLSL implementation. WebGPU-only features must
-  fail soft on WebGL.
-- Uniform and storage layouts are shared between TypeScript packing and shader
-  structs; update both and run the contract tests.
-- Write tests for behavior and public contracts (packing, parsing, lifecycle,
-  generated shader validity). Do not add tests that only restate source text.
-- Prefer existing APIs from the standard library, the platform, wgpu or crates
-  and packages already in the dependency tree over hand-written helpers. Do not
-  add a new dependency only to replace a few lines.
-- Use Three.js `GLTFLoader` with `THREESync` in examples and comparisons.
-- Keep examples small: procedural or CC0 assets only, no large models.
-- Avoid unnecessary secondary labels and descriptions. Let the layout do the explaining.
-- Code adapted from another project needs a compatible license, a source
-  comment, an entry in `THIRD_PARTY_NOTICES.md` and the license text in
-  `LICENSES/`. Do not copy code from sources whose license does not allow
-  redistribution under MIT.
+- Exports from `src/main.ts`, `src/three.ts`, `src/materialx.ts` and `src/oidn.ts`
+  are public contracts. Renames and removals are breaking changes. Document every
+  public option and default in TSDoc.
+- Prefer platform APIs and existing dependencies. Avoid new dependencies for
+  trivial helpers.
+- Keep copyleft code out of MuTracer and its dependencies. Use only modeling
+  runtimes and adapted code that allow MIT redistribution. Cite the source
+  in code, add a notice to `THIRD_PARTY_NOTICES.md` and include the license
+  in `LICENSES/`. Keep component-only notices with the component. List only
+  Web SDK licenses in the root `package.json` files array.
+- Use Three.js `GLTFLoader` with `THREESync` for glTF examples and comparisons.
+  Use only small procedural or CC0 assets in examples.
+- Keep one-off scripts and experiment evidence outside the repo. Put reusable
+  tests in `tests/` and drivers in `tests/scripts/`. Run them from a test or
+  package script, or document how to run them.
+
+## Code structure rules
+
+- Keep every implementation change in sync across all applicable platforms and
+  entry points, including features, fixes, optimizations and refactors. Check
+  WebGPU, native HWRT and native software, their SDKs, CLIs and viewers. Trace
+  the actual execution paths, including fallbacks. Update each affected path
+  and its regression tests in the same change, even when only one platform
+  exposed the problem.
+- Share core logic where possible. Where implementations must stay independent,
+  keep behavior and contracts aligned and verify parity. Report any blocked or
+  untested path, its reason and the next check. Treat missing implementations
+  as unfinished work.
+- Fix the owning abstraction. Report out-of-scope fixes instead of duplicating
+  paths, accessing private state or special-casing named scenes or backends.
+- Resolve options, defaults and deprecated aliases once at the API boundary.
+  Use only the normalized type internally.
+- Define limits, thresholds, alignments, flags and bindings once. Generate shared
+  TypeScript and shader constants from one source.
+- Express variants as typed generator options. Never patch generated text in
+  TypeScript or Rust.
+- Split mixed responsibilities before extending a function. Keep new TypeScript
+  and Rust files within 800 lines, excluding tests and generated files.
+- Test behavior and contracts through public APIs or injected dependencies.
+  Do not assert on source text or assign private fields in new tests.
+- [Structural checks](tests/unit/codeRules.test.ts) are the exception for source
+  inspection. Never expand exceptions or raise caps. Tighten them in the same
+  change when files shrink, exceptions disappear or private assignments decrease.
 
 ## Rendering changes
 
-- Changes to large WGSL value structs must update their [layout contracts and GPU benchmark evidence](docs/technical/megakernel-value-layouts.md).
-
-- Keep correctness fixes even when the visual change is small.
-- For an algorithm that both web and native implement, develop and evaluate it
-  on web first. Port it to native only after the web version passes review and
-  is merged, then validate native once against the merged web behavior. Do not
-  port, test or run native gates while the algorithm is still being tuned.
-- When matching a reference renderer or paper, treat the reference as the
-  behavior contract: align data semantics, pass order, random streams,
-  candidate counts, and scene and display settings before judging image
-  quality. Diagnose the remaining mismatches instead of withdrawing a
-  mechanism the reference uses.
-- Removing a rendering algorithm or image-quality mechanism is a maintainer
-  decision. Keep the implementation and the A/B evidence, report regressions,
-  and leave the decision to the maintainer.
-
-- Display composition, denoising order and scheduling changes must update
-  `tests/fixtures/display-order.json` or `display-schedule.json`, both independent
-  implementations and their execution/event tests. Run the real-GPU cross-backend
-  image comparison with `npm run test:parity`. Set
-  `MUTRACER_OIDN_DISPLAY_INPUT` to include the frozen highlight comparison; the
-  command explicitly reports that check as skipped when unset. Do not introduce a shared runtime frame plan or decision layer.
+- Update TypeScript packing and WGSL uniform or storage layouts together and
+  run contract tests. For large WGSL value structs, update [layout contracts
+  and GPU benchmarks](docs/technical/megakernel-value-layouts.md).
+- Plan features and optimizations for stills and animation on WebGPU, native
+  HWRT and native software across macOS, Windows and Linux (including Colab).
+  Include ordinary, spatially denoised and temporal rendering with single and
+  batched sampling.
+- Optimizations apply to all scenes and rendering paths by default. Do not add
+  restrictions or opt-in flags unless the user explicitly requests them.
+  Reuse shared code and treat blocked paths as unfinished work.
+- Verify which paths actually ran. Report fallbacks, performance and image
+  comparisons, and flag unsupported, deferred or untested paths explicitly.
+  Track each temporary gap, its reason and next step in the plan or a linked
+  issue. Report open gaps to the user at each handoff and before merge.
+- For display composition, denoising order or scheduling, keep Web and native
+  implementations independent, with no shared runtime frame plan. Update both,
+  their execution and event tests, and the relevant fixture in
+  `tests/fixtures/` (`display-order.json` or `display-schedule.json`).
+  During iteration run only affected tests and `npm run test:parity` on real GPUs.
+  Follow the [parity instructions](native/CONTRIBUTING.md#focused-regression-runs)
+  for the frozen highlight comparison.
+- When matching a paper or renderer, align data semantics, pass order, random
+  streams, candidate counts, scene and display settings before judging quality.
+  Investigate mismatches and keep even subtle correctness fixes. Only maintainers
+  decide to remove algorithms or quality features. Retain the implementation
+  and A/B evidence and report regressions.
 
 ## Documentation
 
-- `README.md` is the overview, `docs/` holds the guides and `llms.txt` is the
-  compact usage guide for coding agents. Keep `llms.txt` to one or two lines
-  per topic with links into `docs/`.
-- Document each behavior in one place and link to it elsewhere: scene update
-  rules in `docs/updates.md`, BVH preparation in `docs/bvh.md`, options and
-  defaults in TSDoc and `docs/api.md`.
-- Order each guide as usage, options, then caveats.
-- Native API reference lives on the declarations: the C headers in
-  `native/include/` and the Rust `///` comments in `native/host/src/` give each
-  call's and field's options, defaults, ranges, errors, ownership and thread
-  rules. `native/docs/` covers only workflows, behavior that spans several calls,
-  and costs and limits; it names the symbols instead of restating their details.
-  `native/docs/scene-format.md` stays the descriptor layout and validation
-  reference.
-- User-facing documentation (READMEs, `docs/`, `llms.txt` and public API comments)
-  covers only behavior, usage, costs and limits that affect user decisions. Put
-  internal implementation, maintenance and release details in code comments,
-  commit bodies or contributor guides.
-- Review edited documentation passages separately, including retained text;
-  remove details that do not affect usage and briefly report the review.
-- `docs/technical/` holds design notes for contributors: how an algorithm works,
-  why it was chosen and its limits. Keep usage in the guides.
-- Keep reusable documentation in `docs/`. Do not commit dated experiment logs
-  or scene-specific evidence there.
+- Limit user docs and public API comments to behavior, usage, costs and limits
+  that affect decisions. Keep implementation, maintenance and release details
+  in code comments, commit bodies or contributor guides.
+- Review each edited passage separately, sentence by sentence, including retained
+  text. Remove irrelevant details and briefly report the review.
+- Use `README.md` for the overview and `llms.txt` for one or two lines per topic
+  linking to guides. Order guides by usage, options and caveats. Link to the
+  canonical guide for [updates](docs/updates.md), [BVH](docs/bvh.md) or
+  [API defaults](docs/api.md) instead of repeating it.
+- Keep native API contracts on C declarations and Rust `///` comments.
+  Use `native/docs/` for workflows, cross-call behavior, costs and limits.
+  Document descriptor layouts and validation in [Scene format](native/docs/scene-format.md).
+- Index contributor design notes in [docs/technical/README.md](docs/technical/README.md)
+  and link them from the relevant usage guides.
 
 ## Multi-session tasks
 
-- Keep multi-stage tasks moving. When an item stalls, record what was tried
-  and the evidence, then continue with the next item. Collect unresolved items
-  and report them together at the end, so the maintainer can decide how to
-  proceed.
-- A task split across several sessions keeps one progress file beside its plan
-  in `plans/`. It is a snapshot of the current state, not a log. It holds only:
-  the status of each task with its commit, the remaining work in order, open
-  problems and known limitations with their evidence locations, the
-  maintainer's current decisions, fixed references (worktree, branch,
-  hardware, reference commits), and the handoff the next session needs, each
-  written once. Keep it within 150 lines and 15,000 characters.
-- When a session ends, rewrite the affected entries in place. Do not append
-  per-session narratives, restate rules or authorizations, or keep superseded
-  state or withdrawn decisions.
-- Put process details, failed attempts, command output, per-image numbers,
-  checksums and the reasoning behind each result in that session's evidence
-  directory outside the repository, as named by the plan, and link to it from
-  the progress file. Durable conclusions belong in `docs/` or the plan.
-- A new session reads this file, the plan and the progress file, then starts.
-  It looks up evidence directories or archived records only for the specific
-  item it needs.
+Read this guide, the plan and its progress file first. Consult evidence as needed.
+When blocked, record the evidence, continue independent work and report open
+issues together.
 
-## Commit messages
+Maintain one progress file beside the plan in `plans/` (up to 150 lines and
+15,000 characters). Rewrite it in place at handoff. Include task status and
+commits, ordered next steps, blockers and evidence links, current decisions,
+worktree, branch, hardware and reference commits. Keep logs and measurements
+in the plan's external evidence directory and durable conclusions in the plan
+or docs.
 
-- Keep the subject concise. Use the body when needed to explain the problem,
-  resulting behavior, implementation decisions and reasons for the change.
-- For viewer changes, include the `viewer` scope in the commit subject, for
-  example `fix(viewer): correct camera controls` or `feat(viewer): add model search`.
-- Do not include validation sections, check commands, test counts, pass/fail
-  summaries or documentation-review notes in commit messages. Report verification
-  in the task reply or evidence files instead.
+## Site deployment
+
+Use `npm run deploy` on `main` for `mutracer.meimu-studio.com` and
+`npm run deploy:dev` on `dev` for `mutracer-dev.meimu-studio.com`.
+Workers Builds for `mutracer-dev` watches only `dev`. Leave the build command
+empty and set the deploy command to `npm run deploy:dev`.
+
+## Commit messages and pull requests
+
+Keep subjects concise and use the `viewer` scope for viewer changes.
+Follow the [pull request template](.github/pull_request_template.md). Summarize
+what changed and why. Include `Try it` only when a usage example helps.
+
+Keep validation results and documentation review notes out of commit messages
+and pull request descriptions. Do not add a `Validation` section to a PR.
+Report these details in the task reply or evidence files.

@@ -101,6 +101,63 @@ fn float_attribute(
     }
     fallback()
 }
+fn bulk_indices(
+    accessor: gltf::Accessor<'_>,
+    buffers: &[gltf::buffer::Data],
+) -> Option<Arc<[u32]>> {
+    if accessor.sparse().is_some() || accessor.dimensions() != gltf::accessor::Dimensions::Scalar {
+        return None;
+    }
+    let view = accessor.view()?;
+    let width = match accessor.data_type() {
+        gltf::accessor::DataType::U8 => 1,
+        gltf::accessor::DataType::U16 => 2,
+        gltf::accessor::DataType::U32 => 4,
+        _ => return None,
+    };
+    if view.stride().unwrap_or(width) != width {
+        return None;
+    }
+    let buffer = &buffers.get(view.buffer().index())?.0;
+    let view_bytes = buffer.get(view.offset()..view.offset().checked_add(view.length())?)?;
+    let length = accessor.count().checked_mul(width)?;
+    let bytes = view_bytes.get(accessor.offset()..accessor.offset().checked_add(length)?)?;
+    match accessor.data_type() {
+        gltf::accessor::DataType::U32 => {
+            #[cfg(target_endian = "little")]
+            if let Ok(slice) = bytemuck::try_cast_slice::<u8, u32>(bytes) {
+                return Some(Arc::from(slice));
+            }
+            let mut out = Vec::with_capacity(accessor.count());
+            out.extend(
+                bytes
+                    .chunks_exact(4)
+                    .map(|b| u32::from_le_bytes(b.try_into().unwrap())),
+            );
+            Some(Arc::from(out))
+        }
+        gltf::accessor::DataType::U16 => {
+            let mut out = Vec::with_capacity(accessor.count());
+            #[cfg(target_endian = "little")]
+            if let Ok(slice) = bytemuck::try_cast_slice::<u8, u16>(bytes) {
+                out.extend(slice.iter().map(|&v| u32::from(v)));
+                return Some(Arc::from(out));
+            }
+            out.extend(
+                bytes
+                    .chunks_exact(2)
+                    .map(|b| u32::from(u16::from_le_bytes(b.try_into().unwrap()))),
+            );
+            Some(Arc::from(out))
+        }
+        gltf::accessor::DataType::U8 => {
+            let mut out = Vec::with_capacity(accessor.count());
+            out.extend(bytes.iter().map(|&v| u32::from(v)));
+            Some(Arc::from(out))
+        }
+        _ => None,
+    }
+}
 fn local_bounds(positions: &[f32]) -> (Vec3, Vec3) {
     let mut min = Vec3::splat(f32::INFINITY);
     let mut max = Vec3::splat(f32::NEG_INFINITY);
@@ -111,11 +168,38 @@ fn local_bounds(positions: &[f32]) -> (Vec3, Vec3) {
     }
     (min, max)
 }
+fn local_bounds_parallel(positions: &[f32], workers: usize) -> (Vec3, Vec3) {
+    let vertices = positions.len() / 3;
+    if workers <= 1 || vertices < 131_072 {
+        return local_bounds(positions);
+    }
+    let chunks = workers.min(vertices / 32_768).max(1);
+    let stride = vertices.div_ceil(chunks) * 3;
+    std::thread::scope(|scope| {
+        let handles: Vec<_> = positions
+            .chunks(stride)
+            .map(|chunk| scope.spawn(move || local_bounds(chunk)))
+            .collect();
+        let mut min = Vec3::splat(f32::INFINITY);
+        let mut max = Vec3::splat(f32::NEG_INFINITY);
+        for handle in handles {
+            let (cmin, cmax) = handle.join().expect("Import bounds worker panicked");
+            min = min.min(cmin);
+            max = max.max(cmax);
+        }
+        (min, max)
+    })
+}
 fn update_local_bounds(geometries: &mut [Geometry], workers: usize) {
-    if workers <= 1 || geometries.len() <= 1 {
+    if workers <= 1 {
         for geometry in geometries {
             (geometry.min, geometry.max) = local_bounds(&geometry.positions);
         }
+        return;
+    }
+    if geometries.len() == 1 {
+        let geometry = &mut geometries[0];
+        (geometry.min, geometry.max) = local_bounds_parallel(&geometry.positions, workers);
         return;
     }
     use std::sync::{
@@ -380,8 +464,7 @@ impl Model {
         );
         let vertices: usize = model.geometries.iter().map(|g| g.positions.len() / 3).sum();
         let bounds_workers = if parallel_bounds && vertices >= 131_072 {
-            std::thread::available_parallelism()
-                .map_or(1, |n| n.get().min(12).min(model.geometries.len()).max(1))
+            std::thread::available_parallelism().map_or(1, |n| n.get().min(12).max(1))
         } else {
             1
         };
@@ -396,15 +479,86 @@ impl Model {
             }
         }
         let world_bounds_started = profile.start();
-        let mut min = Vec3::splat(f32::INFINITY);
-        let mut max = Vec3::splat(f32::NEG_INFINITY);
-        for mesh in &model.meshes {
-            for p in model.geometries[mesh.geometry].positions.chunks_exact(3) {
-                let p = mesh.transform.transform_point3(Vec3::from_slice(p));
-                min = min.min(p);
-                max = max.max(p);
+        let (min, max) = if bounds_workers <= 1 {
+            let mut min = Vec3::splat(f32::INFINITY);
+            let mut max = Vec3::splat(f32::NEG_INFINITY);
+            for mesh in &model.meshes {
+                for p in model.geometries[mesh.geometry].positions.chunks_exact(3) {
+                    let p = mesh.transform.transform_point3(Vec3::from_slice(p));
+                    min = min.min(p);
+                    max = max.max(p);
+                }
             }
-        }
+            (min, max)
+        } else if model.meshes.len() == 1 {
+            let mesh = &model.meshes[0];
+            let positions = &model.geometries[mesh.geometry].positions;
+            let verts = positions.len() / 3;
+            let chunks = bounds_workers.min(verts / 32_768).max(1);
+            let stride = verts.div_ceil(chunks) * 3;
+            let transform = mesh.transform;
+            std::thread::scope(|scope| {
+                let handles: Vec<_> = positions
+                    .chunks(stride)
+                    .map(|chunk| {
+                        scope.spawn(move || {
+                            let mut min = Vec3::splat(f32::INFINITY);
+                            let mut max = Vec3::splat(f32::NEG_INFINITY);
+                            for p in chunk.chunks_exact(3) {
+                                let p = transform.transform_point3(Vec3::from_slice(p));
+                                min = min.min(p);
+                                max = max.max(p);
+                            }
+                            (min, max)
+                        })
+                    })
+                    .collect();
+                let mut min = Vec3::splat(f32::INFINITY);
+                let mut max = Vec3::splat(f32::NEG_INFINITY);
+                for h in handles {
+                    let (cmin, cmax) = h.join().expect("World bounds worker panicked");
+                    min = min.min(cmin);
+                    max = max.max(cmax);
+                }
+                (min, max)
+            })
+        } else {
+            use std::sync::atomic::{AtomicUsize, Ordering};
+            let next = AtomicUsize::new(0);
+            let meshes = &model.meshes;
+            let geometries = &*model.geometries;
+            std::thread::scope(|scope| {
+                let handles: Vec<_> = (0..bounds_workers.min(meshes.len()))
+                    .map(|_| {
+                        let next = &next;
+                        scope.spawn(move || {
+                            let mut min = Vec3::splat(f32::INFINITY);
+                            let mut max = Vec3::splat(f32::NEG_INFINITY);
+                            loop {
+                                let i = next.fetch_add(1, Ordering::Relaxed);
+                                let Some(mesh) = meshes.get(i) else {
+                                    break;
+                                };
+                                for p in geometries[mesh.geometry].positions.chunks_exact(3) {
+                                    let p = mesh.transform.transform_point3(Vec3::from_slice(p));
+                                    min = min.min(p);
+                                    max = max.max(p);
+                                }
+                            }
+                            (min, max)
+                        })
+                    })
+                    .collect();
+                let mut min = Vec3::splat(f32::INFINITY);
+                let mut max = Vec3::splat(f32::NEG_INFINITY);
+                for h in handles {
+                    let (cmin, cmax) = h.join().expect("World bounds worker panicked");
+                    min = min.min(cmin);
+                    max = max.max(cmax);
+                }
+                (min, max)
+            })
+        };
         let world_bounds_ms =
             world_bounds_started.map_or(0., |start| start.elapsed().as_secs_f64() * 1000.);
         model.center = (min + max) * 0.5;
@@ -809,14 +963,40 @@ impl Model {
                         },
                     )
                     .context("Mesh is missing POSITION")?;
-                    let input: Vec<u32> = reader
-                        .read_indices()
-                        .map(|i| i.into_u32().collect())
-                        .unwrap_or_else(|| (0..positions.len() as u32 / 3).collect());
-                    let mut indices = vec![];
-                    match primitive.mode() {
-                        gltf::mesh::Mode::Triangles => indices = input,
+                    let indices: Arc<[u32]> = match primitive.mode() {
+                        gltf::mesh::Mode::Triangles => {
+                            if profile.bulk {
+                                if let Some(data) =
+                                    primitive.indices().and_then(|a| bulk_indices(a, buffers))
+                                {
+                                    profile.bulk_attributes += 1;
+                                    profile.bulk_bytes += data.len() * 4;
+                                    data
+                                } else {
+                                    reader
+                                        .read_indices()
+                                        .map(|i| i.into_u32().collect::<Vec<_>>().into())
+                                        .unwrap_or_else(|| {
+                                            (0..positions.len() as u32 / 3)
+                                                .collect::<Vec<_>>()
+                                                .into()
+                                        })
+                                }
+                            } else {
+                                reader
+                                    .read_indices()
+                                    .map(|i| i.into_u32().collect::<Vec<_>>().into())
+                                    .unwrap_or_else(|| {
+                                        (0..positions.len() as u32 / 3).collect::<Vec<_>>().into()
+                                    })
+                            }
+                        }
                         gltf::mesh::Mode::TriangleStrip => {
+                            let input: Vec<u32> = reader
+                                .read_indices()
+                                .map(|i| i.into_u32().collect())
+                                .unwrap_or_else(|| (0..positions.len() as u32 / 3).collect());
+                            let mut indices = Vec::with_capacity(input.len().saturating_sub(2) * 3);
                             for i in 2..input.len() {
                                 indices.extend(if i % 2 == 0 {
                                     [input[i - 2], input[i - 1], input[i]]
@@ -824,16 +1004,23 @@ impl Model {
                                     [input[i - 1], input[i - 2], input[i]]
                                 });
                             }
+                            indices.into()
                         }
                         gltf::mesh::Mode::TriangleFan => {
+                            let input: Vec<u32> = reader
+                                .read_indices()
+                                .map(|i| i.into_u32().collect())
+                                .unwrap_or_else(|| (0..positions.len() as u32 / 3).collect());
+                            let mut indices = Vec::with_capacity(input.len().saturating_sub(2) * 3);
                             for i in 2..input.len() {
                                 indices.extend([input[0], input[i - 1], input[i]]);
                             }
+                            indices.into()
                         }
                         _ => bail!(
                             "Only triangle, triangle-strip and triangle-fan primitives are supported"
                         ),
-                    }
+                    };
                     let colors = float_attribute(
                         primitive.get(&gltf::Semantic::Colors(0)),
                         buffers,
@@ -860,7 +1047,7 @@ impl Model {
                         min: Vec3::ZERO,
                         max: Vec3::ZERO,
                         positions,
-                        indices: indices.into(),
+                        indices,
                         normals: float_attribute(
                             primitive.get(&gltf::Semantic::Normals),
                             buffers,
@@ -905,12 +1092,15 @@ impl Model {
                         profile.attributes_ms += start.elapsed().as_secs_f64() * 1000.;
                     }
                     let validation_started = profile.start();
+                    let vertex_count = geometry.positions.len() / 3;
                     ensure!(
                         geometry.indices.len() % 3 == 0
                             && geometry
                                 .indices
                                 .iter()
-                                .all(|&i| (i as usize) < geometry.positions.len() / 3),
+                                .copied()
+                                .max()
+                                .is_none_or(|m| (m as usize) < vertex_count),
                         "Invalid triangle indices"
                     );
                     if let Some(start) = validation_started {
@@ -1190,9 +1380,10 @@ mod tests {
             width: 1,
             height: 1,
         };
-        let mut model =
-            Model::load(&Path::new(env!("CARGO_MANIFEST_DIR")).join("../validation/assets/sample.glb"))
-                .unwrap();
+        let mut model = Model::load(
+            &Path::new(env!("CARGO_MANIFEST_DIR")).join("../validation/assets/sample.glb"),
+        )
+        .unwrap();
         let pixels = vec![image.pixels.clone()];
         for texture in document.textures() {
             model
@@ -1223,9 +1414,10 @@ mod tests {
             width: width as u32,
             height: height as u32,
         };
-        let mut model =
-            Model::load(&Path::new(env!("CARGO_MANIFEST_DIR")).join("../validation/assets/sample.glb"))
-                .unwrap();
+        let mut model = Model::load(
+            &Path::new(env!("CARGO_MANIFEST_DIR")).join("../validation/assets/sample.glb"),
+        )
+        .unwrap();
         let pixels = vec![image.pixels.clone()];
         for texture in document.textures() {
             model

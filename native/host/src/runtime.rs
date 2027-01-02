@@ -70,7 +70,9 @@ pub(super) fn run<T: Send + 'static>(body: impl FnOnce() -> T + Send + 'static) 
     if IS_RUNTIME.get() {
         return body();
     }
-    match request(body).recv().expect("MuTracer AOT reply lost") {
+    let result = request(body);
+    let _wait = crate::profiling::frame::waiting(crate::profiling::frame::Reason::Aot);
+    match result.recv().expect("MuTracer AOT reply lost") {
         Ok(value) => value,
         Err(panic) => std::panic::resume_unwind(panic),
     }
@@ -122,6 +124,7 @@ pub(super) fn call_with_loss<T: Send + 'static>(
         check.check().map_err(|e| e.to_string())?;
         body().map_err(|e| e.to_string())
     });
+    let _wait = crate::profiling::frame::waiting(crate::profiling::frame::Reason::Aot);
     loop {
         check_loss()?;
         loss.check()?;
@@ -140,41 +143,56 @@ pub(super) fn init() {
     run(|| ());
 }
 
-/// Pack the complete bounded sample sequence through TS before publication.
-/// Render submission therefore never waits behind a scene preparation message.
-pub(super) fn frames(bounces: f32, seed: u32) -> Result<Vec<[u8; 16]>> {
-    pack_frames(None, bounces, seed)
+/// The AOT frame command has one varying word, the zero-based sample index.
+/// Keep depth normalization and seed packing in the core. Preparing the template
+/// before publication keeps all submission paths independent of the AOT thread.
+#[derive(Debug, PartialEq, Eq)]
+pub(super) struct FrameTemplate([u8; 16]);
+
+impl FrameTemplate {
+    pub(super) fn new(
+        loss: Option<&crate::device_loss::DeviceLossNotifier>,
+        bounces: f32,
+        seed: u32,
+    ) -> Result<Self> {
+        let body = move || pack_frame(0, bounces, seed).map(Self);
+        match loss {
+            Some(loss) => call_with_loss(loss, body),
+            None => call(body),
+        }
+    }
+
+    pub(super) fn at(&self, sample: u32) -> [u8; 16] {
+        let mut frame = self.0;
+        frame[..4].copy_from_slice(&(sample as f32).to_le_bytes());
+        frame
+    }
 }
-pub(super) fn frames_with_loss(
-    loss: &crate::device_loss::DeviceLossNotifier,
-    bounces: f32,
-    seed: u32,
-) -> Result<Vec<[u8; 16]>> {
-    pack_frames(Some(loss), bounces, seed)
+
+// Only called on the AOT thread.
+fn pack_frame(sample: u32, bounces: f32, seed: u32) -> Result<[u8; 16]> {
+    let mut pointer = std::ptr::null();
+    let mut size = 0;
+    unsafe {
+        mt_core_frame(sample as f64, bounces as f64, seed, &mut pointer, &mut size);
+        let bytes = copy_core_result(pointer, size, 16)?;
+        mt_core_collect();
+        Ok(bytes.try_into().unwrap())
+    }
 }
-fn pack_frames(
-    loss: Option<&crate::device_loss::DeviceLossNotifier>,
-    bounces: f32,
-    seed: u32,
-) -> Result<Vec<[u8; 16]>> {
-    let body = move || {
-        let mut frames = Vec::with_capacity(16384);
-        for sample in 0..16384 {
-            let mut pointer = std::ptr::null();
-            let mut size = 0;
-            unsafe {
-                mt_core_frame(sample as f64, bounces as f64, seed, &mut pointer, &mut size);
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn template_matches_core_across_restarts_and_sample_limits() {
+        for (depth, seed) in [(0.0, 0), (6.5, 12345), (50.0, u32::MAX)] {
+            let template = FrameTemplate::new(None, depth, seed).unwrap();
+            for sample in [0, 1, 64, 16383, 0] {
+                let expected = call(move || pack_frame(sample, depth, seed)).unwrap();
+                assert_eq!(template.at(sample), expected);
             }
-            let bytes = unsafe { copy_core_result(pointer, size, 16)? };
-            frames.push(bytes.try_into().unwrap());
         }
-        unsafe {
-            mt_core_collect();
-        }
-        Ok(frames)
-    };
-    match loss {
-        Some(loss) => call_with_loss(loss, body),
-        None => call(body),
     }
 }

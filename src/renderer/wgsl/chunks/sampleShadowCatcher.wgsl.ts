@@ -27,8 +27,8 @@ const SHADOW_CATCHER_LIGHT_SAMPLES = ${SHADOW_CATCHER_LIGHT_SAMPLES}u;
 // but noisier, because the environment CDF dilates bright texels.
 fn sampleShadowCatcher(si: SurfaceInteraction, bounce: i32, path: ptr<function, Path>${queryPoints ? ', resume: bool' : ''}) -> vec2f {
   let viewDir = -(*path).ray.d;
-${queryPoints ? '  if (!resume) {\n' : ''}  ${state.init('counts', 'vec2f(0.0)')}
-${queryPoints ? `${state.init('candidate', '0u')} } var resumed = resume;\n` : ''}
+${queryPoints ? '  if (!resume) {\n' : ''}  ${state.init('counts', 'vec2f(0.0)', false, false)}
+${queryPoints ? `${state.init('candidate', '0u', false, false)} } var resumed = resume;\n` : ''}
   // The catcher table holds only the environment and analytic lights, as in
   // WebGL 2: emissive meshes are scene objects, not light in the plate.
   if (rtUniform.shadowCatcherChoiceCount > 0) {
@@ -49,8 +49,10 @@ ${queryPoints ? '      if (!resumed) {\n' : ''}      var lightSample: LightSampl
       if (lightSample.pdf > 0.0 && orientation >= 0.0) {
         if (dot(lightSample.emission, luminance) * abs(cosThetaL) > 0.0) {
           var ray: Ray;
-          initRay(&ray, si.position + EPS * lightDir, lightDir);
-${queryPoints ? /* wgsl */ `          requestSceneVisibility(ray, lightSample.dist - EPS, si.triangleIndex, si.instanceIndex, 2);
+          let origin = offsetSurfaceRay(si.position, si.faceNormal, lightDir, (*path).ray.o);
+          let distance = lightSample.dist - dot(origin - si.position, lightDir);
+          initRay(&ray, origin, lightDir);
+${queryPoints ? /* wgsl */ `          requestSceneVisibility(ray, distance, si.triangleIndex, si.instanceIndex, 2);
           return ${counts};
         }
       }
@@ -58,7 +60,7 @@ ${queryPoints ? /* wgsl */ `          requestSceneVisibility(ray, lightSample.di
       }
       resumed = false;
       let occluded = ${pendingQuery}.occluded;
-` : /* wgsl */ `          let occluded = intersectSceneShadow(ray, lightSample.dist - EPS, si.triangleIndex,si.instanceIndex);
+` : /* wgsl */ `          let occluded = intersectSceneShadow(ray, distance, si.triangleIndex,si.instanceIndex);
 `}          ${counts} += vec2f(select(0.0, 1.0, occluded), 1.0);
 ${queryPoints ? '' : '        }\n      }'}
     }

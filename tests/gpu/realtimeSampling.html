@@ -9,7 +9,7 @@
     event.target.disabled = true;
     try {
       document.querySelector('#result').textContent = JSON.stringify(await measureRealtimeSampling(
-        new URLSearchParams(location.search).has('webgl') ? 'webgl' : 'webgpu'), null, 2);
+        'webgpu'), null, 2);
     } catch (error) {document.querySelector('#result').textContent = String(error.stack ?? error);}
     finally {event.target.disabled = false;}
   };

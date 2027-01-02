@@ -9,6 +9,8 @@ export default class DirectionalLight extends SceneNode {
   color: ColorRGB = [1, 1, 1];
   /** Irradiance on a surface facing the light. Default `1`. */
   intensity: number = 1;
+  /** Angular diameter in radians, from 0 to π. Default `0` gives sharp shadows. */
+  angularDiameter: number = 0;
 
   /** Creates a light; omitted options retain the field defaults. */
   constructor(params: {
@@ -16,9 +18,12 @@ export default class DirectionalLight extends SceneNode {
     color?: ColorRGB;
     /** Irradiance on a surface facing the light. Default `1`. */
     intensity?: number;
+    /** Angular diameter in radians, from 0 to π. Default `0` gives sharp shadows. */
+    angularDiameter?: number;
   } = {}) {
     super();
     this.color = params.color ?? [1, 1, 1];
+    this.angularDiameter = params.angularDiameter ?? 0;
     this.intensity = params.intensity ?? 1;
   }
 }

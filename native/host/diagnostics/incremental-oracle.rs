@@ -192,6 +192,15 @@ fn edits() -> Vec<Edit> {
             add_f(b, p + 1, 0.01);
             true
         }),
+        ("toggle light", true, |b| {
+            if u(b, h::LIGHT_COUNT) < 2 {
+                return false;
+            }
+            let o = u(b, h::LIGHT_OFFSET) + l::INTENSITY;
+            let value = if get_f(b, o) > 0.0 { 0.0 } else { 1.0 };
+            set_f(b, o, value);
+            true
+        }),
         ("light intensity", true, |b| {
             if u(b, h::LIGHT_COUNT) == 0 {
                 return false;

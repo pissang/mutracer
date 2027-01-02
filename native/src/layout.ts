@@ -49,8 +49,45 @@ export const HEADER = {
   "MATERIAL_AOV_IDS": 25,
   "ENVIRONMENT_SETTINGS": 26,
   "GROUNDED_BACKGROUND": 27,
-  "RESERVED_END": 28,
+  "VOLUMES": 28,
+  "ENVIRONMENT_GRAPH": 29,
+  "CAMERA_GRAPH": 30,
+  "RESERVED_END": 31,
   "WORDS": 32
+} as const;
+export const VOLUME_LIGHT = {
+  "DEFAULT": 2,
+  "MAX": 4,
+  "SHIFT": 26,
+  "MASK": 469762048
+} as const;
+export const VOLUME = {
+  "MIN": 0,
+  "MAX": 3,
+  "COLOR": 6,
+  "DENSITY": 9,
+  "ANISOTROPY": 10,
+  "SHAPE": 11,
+  "HAS_TRANSFORM": 12,
+  "TRANSFORM": 13,
+  "HEIGHT_FALLOFF": 29,
+  "HAS_BASE_HEIGHT": 30,
+  "BASE_HEIGHT": 31,
+  "EDGE_FADE": 32,
+  "HAS_NOISE": 33,
+  "SIZE": 34,
+  "OCTAVES": 37,
+  "COVERAGE": 38,
+  "SOFTNESS": 39,
+  "OFFSET": 40,
+  "WARP": 43,
+  "RESERVED": 44,
+  "WORDS": 48
+} as const;
+export const VOLUME_TABLE = {
+  "COUNT": 0,
+  "DATA": 1,
+  "WORDS": 385
 } as const;
 export const GEOMETRY = {
   "VERTEX_COUNT": 0,
@@ -241,8 +278,12 @@ export const PACKET_ENTRY = {
   "BYTE_OFFSET": 7,
   "WORDS": 8
 } as const;
+export const VOLUME_SHAPE = {
+  "BOX": 0,
+  "ELLIPSOID": 1
+} as const;
 export const VERSION = {
-  "SCENE": 8,
+  "SCENE": 9,
   "RESOURCE_PACKET": 1,
   "RESOURCE_WRITES": 3,
   "TARGET_PACKET": 4,
@@ -304,9 +345,25 @@ export const FORMAT = {
   "R32_FLOAT": 3,
   "RG32_FLOAT": 4
 } as const;
+export const FRAME_INPUT_BINDING = {
+  "PIXELS": 4,
+  "BACKGROUND_MOTION": 5,
+  "CORRESPONDENCE": 6
+} as const;
+export const VIEWPORT = {
+  "CAPTURE_VARIANT": 32,
+  "GUIDE_RULE": 2,
+  "RECORD_VECTORS": 2,
+  "AOV_MASK": 1073743452,
+  "CENTER_BYTES": 32,
+  "PRIMARY_BYTES": 32,
+  "JITTER_BIT": 2147483648,
+  "SINGLE_SAMPLE_BIT": 536870912
+} as const;
 export const RAY_UNIFORM = {
   "OUTPUT_SIZE": 0,
   "SAMPLE_COUNT": 8,
+  "REFLECTED_METAL_GUIDES": 12,
   "SCALE_OFFSET": 16,
   "LIGHTS_COUNT": 32,
   "TRANSMISSIVE_OUTPUT_ALPHA_MIN": 36,
@@ -339,7 +396,11 @@ export const RAY_UNIFORM = {
   "ENVIRONMENT_ROTATION": 176,
   "BACKGROUND_MAP_TRANSFORM": 240,
   "BACKGROUND_MAP_ROTATION": 256,
-  "BYTES": 320
+  "VOLUME_COUNT": 320,
+  "VOLUME_RECORDS": 336,
+  "BYTES": 320,
+  "VOLUME_BYTES": 1104,
+  "TRACKING_BYTES": 1488
 } as const;
 export const UNIFORM_SIZE = {
   "CAMERA_BYTES": 144,
@@ -348,8 +409,51 @@ export const UNIFORM_SIZE = {
 export const HWRT_BINDING = {
   "ACCELERATION": 4,
   "INDICES": 5,
+  "PROBE": 4,
+  "MISS": 10,
   "DIAGNOSTIC": 7,
   "PATH_PARAMETERS": 8
+} as const;
+export const LIGHT_SAMPLING = {
+  "ALIAS": 4096,
+  "TREE": 8192
+} as const;
+export const CONTINUATION = {
+  "TARGET_PACKET": 7,
+  "QUERY_LAYERS": 32,
+  "BOX": 64,
+  "COMPACT": 128,
+  "COUNT": 256,
+  "SURFACE": 512,
+  "PROBE": 1024,
+  "ON": 2048,
+  "MATERIAL": 16384,
+  "SPATIAL_GUIDES": 32768,
+  "GRAPH_MIB": 128,
+  "GRAPH_MAX_MIB": 2048,
+  "GRAPH_HEADER": 176,
+  "GRAPH_RECEIPT": 48,
+  "GRAPH_STRIDE": 816,
+  "GRAPH_MIN_STRIDE": 192,
+  "GRAPH_BLOCK": 64,
+  "GRAPH_WAVES": 211,
+  "PROBE_GROUPS": 2048,
+  "PROBE_WORDS": 4,
+  "LIVE": 0,
+  "ELIGIBLE": 1,
+  "MEDIUM": 2,
+  "TAIL": 3,
+  "BINDING": 15,
+  "BYTES": 67108768,
+  "ARGS": 12,
+  "DRAW_ARGS": 16,
+  "RESUME_WIDTH": 1024,
+  "STRIDE": 128,
+  "HEADER": 32,
+  "DEFAULT_MIB": 64,
+  "CAPACITY": 524287,
+  "EDGE": 8,
+  "SURVEY_HEIGHT": 4
 } as const;
 export const GROUP = {
   "SCENE": 0,

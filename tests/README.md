@@ -31,21 +31,49 @@ scene with a fixed sample count, before and after a change (see
 
 `npm run dev` also serves [`gpu/jnlm.html`](./gpu/jnlm.html). Open
 `http://localhost:3001/tests/gpu/jnlm.html` in a browser with a real WebGPU
-adapter. It runs the actual WebGPU and WebGL 2 denoising passes on deterministic
+adapter. It runs the actual WebGPU denoising passes on deterministic
 fixtures, checking noise reduction, bright and dark texture contrast, normal
 detail, and coverage edges. These tests are separate from the Node test suite.
 
 [`gpu/progressiveRendering.html`](./gpu/progressiveRendering.html) measures ten
 preview/final round trips after warming both targets. It counts WebGPU
-`createTexture` / `createBuffer`, or WebGL `createTexture` / `createFramebuffer`
-with `?webgl`, and records `presentedTarget` / `presentedComplete` per frame.
+`createTexture` / `createBuffer`, and records `presentedTarget` / `presentedComplete` per frame.
 Preview resolution is held fixed during this probe; adaptive preview rebuilding
 is checked separately. The reusable `measureProgressiveSwitches` helper can also
 be run against each example's scene and camera. HDR equivalence requires a
 separate fixed-resolution, fixed-spp `render.converge` / `render.readPixels('hdr')`
 comparison against pixels captured before a refactor.
 
+[`gpu/lightTree.html`](./gpu/lightTree.html) checks WebGPU selection frequencies
+against hit MIS probabilities for near and far receivers, dark sources and
+spotlight cones. It compares automatic selection with forced strategies on
+both sides of the threshold while switching lights on and off.
+
 Use small generated fixtures; do not commit models or images for tests.
+
+Run `node tests/scripts/test-viewer-materialx.mjs` on a Metal or D3D12
+WebGPU device with Sobol sampling and material queue support. The test
+checks that a fixed graph edit compiles only `graphPass` and that depth,
+ID and roughness follow the visible layer. It then warms the Web viewer
+in headless Chrome, switches through every bundled MaterialX sample and
+restores the first. It reports import, first-sample and completion times.
+Each switch must dispatch the same graph pipeline for beauty and AOVs,
+reuse the warmed pipelines and produce a fresh image. Restoring the
+first material must reproduce its HDR pixels exactly.
+
+With the Vite test server running, call
+`await (await import('/tests/gpu/materialQueue.ts')).run()` in a fresh headless
+Chrome page. The suite compares HDR pixels across crops, target switches,
+metalness edits in fog, graph overrides of coat weight and normal, and removal
+and restoration of a normal map. It checks 32 transparent layers in fog and
+zero-length tangent fallback on anisotropic materials with and without a graph.
+A ray resumed after a transparent hit must see the next surface at the same
+distance. Returning from a smaller target must take one trace pass for one sample
+and reuse both the trace and material pipelines. The glass test enables
+denoising guides after a reference render. It checks pipeline reuse, unchanged
+HDR and the reflected and transmitted contributions to albedo with and
+without material sorting. Switching between stills and a temporal sequence
+twice checks that the second switch reuses the prepared pipelines.
 
 [`gpu/renderLoopEdits.html`](./gpu/renderLoopEdits.html) exposes
 `renderLoopEditTests.run(backend, textureBinding)`. On a real GPU, every edit must
@@ -61,21 +89,51 @@ edits on a generated scene. `parity` renders each edit incrementally and in a fr
 engine and compares HDR pixels, ID AOVs and picks.
 
 [`gpu/subsurfaceFurnace.html`](./gpu/subsurfaceFurnace.html) exposes
-`captureSubsurfaceFurnace('webgpu')` or `captureSubsurfaceFurnace('webgl')`.
+`captureSubsurfaceFurnace('webgpu')`.
 It checks conservative and gray SSS spheres and a closed cube against independent
 random-walk references.
 
-[`gpu/backfaceCulling.html`](./gpu/backfaceCulling.html) (and `?webgl`) puts
+[`gpu/backfaceCulling.html`](./gpu/backfaceCulling.html) puts
 culled single-sided backfaces in front of a lit, shadowed quad in several
 traversal orders and expects the HDR, guides and depth of the quad alone; it
 sets `window.backfaceResult` with any failures.
+
+[`gpu/analyticTransmission.html`](./gpu/analyticTransmission.html) exposes
+`captureWindowLighting()` to check WebGPU HDR variance and transmitted color
+under a small sphere light. Call `captureWindowLighting('environment')` for
+a concentrated HDR sky.
+An opaque wall behind the pane must block the light completely.
+
+[`gpu/alphaContinuation.html`](./gpu/alphaContinuation.html)
+reflects rays through zero-opacity and half-covered sheets. Walls behind a sheet
+must block the environment and lights, a sheet must not use up the last bounce,
+and a reflected half-covered emitter must match the same sheet seen directly.
+Moving a sheet between a diffuse receiver and a light, up to the light itself,
+must not change its light; it sets `window.alphaContinuationResult` with any
+failures.
+
+[`gpu/metalGuides.html`](./gpu/metalGuides.html) renders metal
+spheres of several roughness values inside a one-color box and checks the
+denoising guide albedo and normal against both
+[metal guide rules](../docs/technical/metal-denoising-guides.md); it sets
+`window.metalGuideResult` with any failures.
+
+`node tests/scripts/test-transmission-guides.mjs` runs
+[`gpu/transmissionGuides.html`](./gpu/transmissionGuides.html) on WebGPU. It checks fixed-sequence HDR equality with and without OIDN, reflected and transmitted guide weights at one sample per pixel,
+dark metals behind glass, rough and scattering glass. It also checks direct lighting through two thin
+panes with and without environment lighting. Tests cover lamps in front
+of the panes, emissive meshes, tint, Fresnel attenuation, blockers and
+bounce limits. Directional light tests cover partial transmission, UV
+masks, smooth coatings, thin films and fallback to ordinary scattering
+on rough and solid glass. The depth cases distinguish
+a receiver or miss on the fifth bounce from an unfinished walk. The page
+reports failures in `window.transmissionGuideResult`.
 
 [`gpu/shaderSource.html`](./gpu/shaderSource.html) exposes
 `shaderSourceTests.capture(layout, postProcess)` for before/after comparisons.
 It uses four OpenPBR layer materials, four background configurations, Sobol
 sampling with sequence offset 17 and 8 samples. Pass `true` for `postProcess`
-to include bloom/JNLM output and 48×32 → 30×20 → 48×32 scratch reuse; append
-`?webgl` to select WebGL 2. Capture results include HDR pixels, denoised pixels,
+to include bloom/JNLM output and 48×32 → 30×20 → 48×32 scratch reuse. Capture results include HDR pixels, denoised pixels,
 depth queries and renderer compilation diagnostics. Compare each backend and
 layout against its own baseline.
 
@@ -90,9 +148,32 @@ RGBA8/half-float storage and UDIM boundaries. Set
 shader generation; `MUTRACER_EDITING_QUERY_CASES` selects comma-separated path
 cases while retaining the filtering comparison.
 
+## Offline temporal detail
+
+Use a hardware WebGPU adapter and headless Chrome. For offline strength 1,
+call `temporal._setWindows({highFrequencyRetention: 'adaptive'})` before
+`attach()` to retain high frequencies based on three frames. Use `'fixed'`
+for the Gaussian comparison or omit the override for the regular result.
+Both modes require a stabilization window. Adaptive retention delays output
+by one additional frame.
+
+Run the captures in order with a fresh output directory. The comparisons check
+the protected short window, original and accumulated HDR, cuts, delayed output,
+short shots, budget fallback and display codes against CPU references.
+
+```bash
+export F2_OUTPUT="$(mktemp -d)"
+for variant in edges long fixed adaptive shortLong adaptiveShort oneLong adaptiveOne halfShort adaptiveHalf adaptiveBudget
+do
+  node tests/scripts/test-temporal-f2.mjs "$variant" || exit 1
+done
+node tests/scripts/compare-temporal-f2.mjs
+node tests/scripts/compare-temporal-adaptive-f2.mjs
+```
+
 ## Megakernel performance
 
-`node scripts/benchmark-megakernel.mjs --repeats 5 --output /tmp/megakernel.json`
+`node tests/scripts/benchmark-megakernel.mjs --repeats 5 --output /tmp/megakernel.json`
 runs fixed simple/spheres scenes in headless Chrome with a temporary profile.
 Use `--scene simple` or `--scene spheres` for one scene. It warms three 64-sample
 passes, then reports repeated time to 64 spp, per-sample GPU timestamp estimates,

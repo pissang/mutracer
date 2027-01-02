@@ -26,6 +26,9 @@
       "@meimu/mutracer/three": [
         "src/three.ts"
       ],
+      "@meimu/mutracer/temporal": [
+        "src/temporal.ts"
+      ],
       "@meimu/mutracer/oidn": [
         "src/oidn.ts"
       ]

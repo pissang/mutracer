@@ -13,7 +13,7 @@ const equal = (a: ArrayBufferView, b: ArrayBufferView) => {
 export async function runBenchmark() {
   const baseline = location.search.includes('baseline');
   const canvas = document.querySelector('canvas')!;
-  const engine = new Engine({canvas, backend: location.search.includes('webgl') ? 'webgl' : 'webgpu'});
+  const engine = new Engine({canvas, backend: 'webgpu'});
   const root = new THREE.Scene();
   const texture = new THREE.DataTexture(new Uint8Array([204, 128, 230, 255]), 1, 1);
   texture.needsUpdate = true;

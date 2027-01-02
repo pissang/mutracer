@@ -11,17 +11,14 @@ import {makeShaderDataDefinitions} from 'webgpu-utils';
 import {hasStochasticCausticCaster,causticCasterSpheres,casterDirectionPdf,causticCasterSphere,isCausticSpecular} from '../../src/renderer/caustics';
 import OpenPBRMaterial from '../../src/scene/OpenPBRMaterial';
 import rayTrace from '../../src/renderer/wgsl/rayTrace.compute';
-import fragment from '../../src/renderer/glsl/rayTrace.frag';
-import {makeRayTraceUniform} from '../../src/renderer/WGPURayTracePass';
+import {makeRayTraceUniform, makeVolumeTraceUniform} from '../../src/renderer/wgpuSceneUniform';
 import {gpu} from './shaderSourceFormattingFixture';
 registerMnee();
 const hash = (s: string) => createHash('sha256').update(s).digest('hex');
 describe('caustic contracts', () => {
   it('preserves the disabled shader across caustic switch settings', () => {
     expect(hash(rayTrace({hasDisplacement: false}))).toMatchSnapshot('WGSL off');
-    expect(hash(fragment().main)).toMatchSnapshot('GLSL off');
     expect(rayTrace({hasDisplacement: false, mnee: false, lightTracing: false})).toBe(rayTrace({hasDisplacement: false}));
-    expect(fragment(false).main).toBe(fragment().main);
   });
   it('preserves published light and photon transport sources', () => {
     for (const lightTracing of [false,true]) for (const photonMapping of [false,true]) {
@@ -32,7 +29,7 @@ describe('caustic contracts', () => {
     }
   });
   it('preserves the PM source through the internal opt-out', () => {
-    expect(hash(rayTrace({hasDisplacement:false,photonMapping:true,photonDirectSubset:false}))).toBe('bfe1904e80e4ab023e7f7a07f3c004e360a1074420d95ed91d79ea463ef8842e');
+    expect(hash(rayTrace({hasDisplacement:false,photonMapping:true,photonDirectSubset:false}))).toMatchSnapshot('photon-direct-subset disabled');
   });
   it.each(['lightTracing', 'photonMapping'] as const)('keeps web %s leaf boxes within the existing storage contract', mode => {
     gpu();
@@ -40,6 +37,20 @@ describe('caustic contracts', () => {
     expect(definitions.uniforms.caustic.size).toBe(CAUSTIC_UNIFORM_BYTES);
     expect(definitions.entryPoints.main.stage).toBe(4);
     expect(Object.keys(definitions.storages)).toHaveLength(mode === 'lightTracing' ? 5 : 4);
+  });
+  it('binds the same fog records for both photon emitters and the camera', () => {
+    gpu();
+    const constants = {NUM_MAPS: 1, NUM_UNIFORM_LIGHTS: 1, TLAS_STACK_SIZE: 8, BLAS_STACK_SIZE: 32, HAS_VOLUMES: true};
+    const uniform = makeVolumeTraceUniform();
+    for (const shader of [
+      causticLightCompute(constants, 1, false, 'lightTracing'),
+      causticLightCompute(constants, 1, false, 'photonMapping'),
+      rayTrace({hasDisplacement: false, hasVolumes: true, lightTracing: true, photonMapping: true})
+    ]) {
+      const {uniforms, structs} = makeShaderDataDefinitions(shader);
+      expect(uniforms.rtUniform.size).toBe(uniform.buffer.byteLength);
+      expect(structs.RayTraceUniform.fields.volumeRecords.offset).toBe(uniform.views.volumeRecords.byteOffset);
+    }
   });
   it('classifies resolved material combinations', () => {
     for (const [params, smooth] of [

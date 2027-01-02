@@ -9,14 +9,29 @@ const INV4PI = 0.07957747154594766;
 const INF = 1.0e+38;
 const ROUGHNESS_MIN = 0.001;
 
-// Ray Tracing Gems, Wachter/Binder: move along the geometric normal by
-// representable floats rather than stepping along the ray across a corner.
-fn offsetSurfaceRay(position: vec3f, geometricNormal: vec3f, direction: vec3f) -> vec3f {
+// Four float32 rounding units at the scale of the ray. The incoming point
+// supplies a scale when reconstruction cancels near the coordinate origin.
+fn rayRoundoff(position: vec3f, distance: f32) -> f32 {
+  let p = abs(position);
+  return max(max(p.x, max(p.y, p.z)), abs(distance)) * 4.7683716e-7;
+}
+
+fn surfaceRayRoundoff(position: vec3f, incomingOrigin: vec3f) -> f32 {
+  return rayRoundoff(max(abs(position), abs(incomingOrigin)), 0.0);
+}
+
+fn offsetSurfaceRay(position: vec3f, geometricNormal: vec3f, direction: vec3f, incomingOrigin: vec3f) -> vec3f {
   let normal = select(-geometricNormal, geometricNormal, dot(geometricNormal, direction) >= 0.0);
-  let integerOffset = vec3i(256.0 * normal);
-  let bits = bitcast<vec3i>(position);
-  let shifted = bitcast<vec3f>(bits + select(integerOffset, -integerOffset, position < vec3f(0.0)));
-  return select(shifted, position + normal / 65536.0, abs(position) < vec3f(1.0 / 32.0));
+  return position + normal * surfaceRayRoundoff(position, incomingOrigin);
+}
+
+// Include a coincident surface in the next query. The query excludes the
+// source instance and primitive. After a second hit at the interface, step
+// through it to keep the pair of surfaces from cycling.
+fn transmissionRayOrigin(position: vec3f, direction: vec3f, incomingOrigin: vec3f) -> vec3f {
+  let step = surfaceRayRoundoff(position, incomingOrigin);
+  let near = distance(incomingOrigin, position) <= 2.0 * step;
+  return position + select(-step, step, near) * direction;
 }
 
 `;

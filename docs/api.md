@@ -2,27 +2,38 @@
 
 Import the core API, including `MaterialGraph`, from `@meimu/mutracer`.
 The Three.js adapter uses `@meimu/mutracer/three` and OIDN weight helpers use `@meimu/mutracer/oidn`.
+For [Three.js animation export](./animation.md#web-editor), import `renderVideo` from
+`@meimu/mutracer/video` or `renderFrames` from `@meimu/mutracer/video/frames`.
+For frame-by-frame [temporal denoising](./temporal-denoising.md), use `@meimu/mutracer/temporal`.
 To read a `.mtlx` document, import `parseMaterialX` from `@meimu/mutracer/materialx`. See [MaterialX parsing](materialx.md).
 See [progressive rendering](./progressive-rendering.md) for complete examples.
 
 ## Engine
 
-`new Engine({canvas?, backend?, device?, textureBinding?, shaderPrefetch?})` manages the device and one GPU
+`new Engine({canvas?, backend?, device?, lightSampling?, pathCompaction?, textureBinding?, shaderPrefetch?})` manages the device and one GPU
 scene. `scene` and `camera` default to undefined. Assign them and call
-`update()` to commit edits before rendering; see [updates](./updates.md).
+[`update()`](./updates.md) to commit edits before rendering.
 
 | Setting | Default | Meaning |
 | --- | --- | --- |
 | `canvas` | new HTML canvas, or OffscreenCanvas without document | Accepts either canvas type; default `engine.display.canvas` |
 | `device` | undefined | Caller-owned WebGPU device; see [requirements](#device-requirements) |
-| `backend` | `'auto'` | Automatic WebGPU/WebGL selection; `'webgpu'` requires WebGPU; `'webgl'` forces WebGL 2. WebGL code loads during `init()` only when selected; loading failures reject initialization |
+| `backend` | `'auto'` | Both `'auto'` and `'webgpu'` require WebGPU. Initialization rejects if unavailable |
+| `lightSampling` | `'auto'` | WebGPU uses spatial selection (`'tree'`) at 32 or more positive-power analytic lights and power sampling (`'alias'`) below that. Environment and emissive meshes do not count. |
+| `pathCompaction` | `false` | Try `true` for scenes with many long paths. Uses up to 64 MiB extra per engine and can slow simpler scenes. Requires WebGPU, full-frame RGB Sobol sampling and at least six bounces. Unsupported settings such as volumes, spatial light sampling, bindless textures, caustics and separate reflection capture fall back to ordinary tracing. |
 | `textureBinding` | `'atlas'` | Constructor-only; `'auto'` tries experimental WebGPU bindless textures, with atlas fallback; see [texture bindings](#texture-bindings) |
-| `shaderPrefetch` | `'off'` | Constructor-only; `'editing'` prepares material/graph editing shaders in the background, starting at device initialization where supported; see [editing prefetch](./updates.md#editing-prefetch) for reuse, capacities and costs |
+| `shaderPrefetch` | `'off'` | WebGPU only, fixed at construction. Use `'idle'` to prepare common material edits after rendering pauses or `'editing'` for interactive material and graph editing. See [editing prefetch](./updates.md#editing-prefetch) |
 | `bvhBuilder` | `'builtin'` | JavaScript or `'tinybvh'` WebAssembly |
 | `bvhWorkerCount` | `'auto'` | Hardware concurrency minus one, clamped 1–4; or positive integer |
 | `bvhLayout` | `'bvh2'` | Static TinyBVH layout; see [BVH](./bvh.md) |
 | `bvhSpatialSplits` | `false` | TinyBVH spatial splits |
 | `textureAtlasBudgetBytes` | 384 MiB | Material texture budget |
+
+Spatial selection can reduce noise when many local lights compete with a directional light.
+For tightly grouped lights, `'alias'` can converge faster. To fix the strategy, set
+`lightSampling` to `'alias'` or `'tree'` at construction. The tree requires at least two
+analytic lights. In `'auto'` mode, switching lights on or off across the threshold can trigger
+shader compilation. Check `engine.getDiagnostics()?.lightSampling?.strategy` on WebGPU.
 
 | Method / property | Meaning |
 | --- | --- |
@@ -31,16 +42,16 @@ scene. `scene` and `camera` default to undefined. Assign them and call
 | `prepare(scene, {onProgress?, signal?})` | Optional CPU preparation for a future scene; options default undefined |
 | `init()` / `info` | Shared initialization promise and `EngineInfo`; info initially undefined |
 | `setDevice(device)` | Replace a caller-owned device; see [device loss](#device-loss) |
-| `backend` / `device` | Actual backend; device undefined before init and on WebGL |
+| `backend` / `device` | Actual backend; device undefined before init |
 | `lastError` | Most recent synchronous engine/render error; initially undefined |
 | `getDiagnostics()` | Device, scene, compilation, timing, resident-target diagnostics; available after init or CPU preparation |
 | `readDepthSamples(area)` | Depth query using the committed engine camera; see [depth sampling](#depth-sampling) |
 | `on(name, listener)` | Subscribe; returns unsubscribe |
 | `dispose()` | Release renders, GPU resources, Workers and owned denoisers |
 
-`init()` is optional: `update()` and `refine()` initialize lazily. Concurrent
-calls share a promise. `EngineInfo` includes backend, adapterName, optional
-webgpuFallbackReason and limits for texture layers/dimensions.
+`init()` is optional. `update()` and `refine()` initialize lazily. Concurrent
+calls share a promise. `EngineInfo` includes `backend`, `adapterName` and
+limits for texture layers and dimensions.
 Events are `progress` (`{stage: 'device' | 'bvh' | 'shaders', progress}`),
 `error` (`Error`), and `devicelost` (`{reason, recovering}`). Each error object
 is reported once; console errors are deduplicated by message. Invalid light
@@ -55,7 +66,7 @@ for the active mode, fallback reason, scale and estimated texture bytes.
 
 Bindless requires a resource-table feature enabled on the device and sufficient
 device limits. Chrome currently exposes an experimental implementation behind
-Unsafe WebGPU Support. Devices without it, including WebGL 2, use atlas textures.
+Unsafe WebGPU Support. Devices without it use atlas textures.
 Caller-owned devices must enable `sampling-resource-table` or
 `chromium-experimental-sampling-resource-table` when available;
 `getRecommendedDeviceDescriptor()` does not request these experimental features.
@@ -76,9 +87,7 @@ for UV transforms, filtering, storage cost and loader limitations.
 
 ### Device requirements
 
-`EngineParams.device` defaults to undefined (the library's shared device). A
-supplied device implies WebGPU, even with `backend: 'auto'`, and cannot be
-combined with `backend: 'webgl'`. `init()` rejects unsupported limits through
+`EngineParams.device` defaults to undefined (the library's shared device). `init()` rejects unsupported limits through
 `lastError` and the `error` event, listing each required and actual value. The
 device is caller-owned; `dispose()` does not destroy it or share it with other
 engines implicitly. Adapter name uses `device.adapterInfo` when available,
@@ -100,8 +109,7 @@ Core kernels need 0 bytes of workgroup shared memory. Actual scene, image and
 texture sizes impose larger buffer and texture limits. OIDN shares this same
 device and can require more buffer capacity and workgroup shared memory for
 its convolution tiles; the recommended descriptor requests adapter maxima.
-Use smaller OIDN tiles or automatic precision when appropriate; network
-initialization reports incompatible configurations.
+Network initialization reports incompatible configurations.
 
 ### Device loss
 
@@ -120,15 +128,11 @@ only engines originally constructed with `device` accept setDevice. The
 replacement is also caller-owned. Custom denoisers detect changes in
 `input.device` / `prepare({device})` and rebuild their own resources.
 
-WebGL context loss also reports `devicelost` with reason `webglcontextlost` and
-`recovering: true`. Rendering waits in `preparing` until the browser dispatches
-`webglcontextrestored`, then rebuilds resources and restarts all renders.
-
 ## Render
 
 `new Render(engine, options?)` creates one independent accumulation. All renders
-use the engine's committed scene/camera. Options are mutable except fixed
-constructor dimensions. Image-quality changes restart only this render;
+use the engine's committed scene/camera. Fixed dimensions and the region are
+set at construction. Image-quality changes restart only this render;
 budget and display changes retain samples. Batch assignments use
 `Object.assign(render, settings)` with `RenderSettings`, or constructor options.
 `maxSamples` changes restart accumulation only with `samplingPattern: 'zsobol'`;
@@ -137,31 +141,53 @@ other sequences retain their completed samples.
 | Option | Default | Meaning |
 | --- | --- | --- |
 | `maxSamples` | `2048` | Complete sample budget |
-| `aovResolution` | `'render'` | `'display'` traces AOVs at canvas size on WebGPU, capped at 4 samples regardless of `aovSamples`; requires a scale-based render. WebGL falls back with one warning |
+| `aovResolution` | `'render'` | `'display'` traces AOVs at canvas size on WebGPU, capped at 4 samples regardless of `aovSamples`; requires a scale-based render. |
 | `aovs` / `aovSamples` | `[]` / `16` | Optional [surface outputs](#surface-outputs) / independent positive integer sample cap |
 | `bounces` / `clamping` | `3` / `0` | Scattering depth / per-sample radiance clamp; 0 disables clamping |
 | `samplingPattern` | `'sobol'` | Sobol, ZSobol or random; see [sampling](./sampling.md) |
 | `caustics` | `undefined` | Optional caustics; all estimators default to off. See [caustics](#caustics) |
-| `directLightCandidates` | `4` | WebGPU light candidates, clamped 1–16; ignored on WebGL |
+| `directLightCandidates` | `4` | WebGPU light candidates per vertex. Use a number (clamped to 1–16) or `'auto'`. |
+| `volumeLightSamples` | `2` | WebGPU direct lighting samples along a camera ray through fog. Use 1–4 or `'auto'` for one or two based on optical thickness. |
 | `bevel` / `bevelSamples` | `true` / `8` | Bevel shading / probes, clamped 1–32 |
 | `dispersionWavelengths` | `3` | One continuous wavelength per RGB channel, or one randomly chosen channel |
-| `alphaBlendStrategy` | `'stochastic'` | WebGPU primary BLEND policy; ignored on WebGL |
+| `alphaBlendStrategy` | `'stochastic'` | WebGPU primary BLEND policy |
 | `transmissiveOutputAlphaMin` | `1` | Path-depth alpha rule over transparent backgrounds; changes restart this render |
 | `resolutionScale` | `1` | Relative to display canvas; exclusive with fixed width/height |
-| `width` / `height` | undefined | Paired fixed constructor dimensions; `toBlob`, `readPixels` and the getters return exactly this size |
+| `width` / `height` | undefined | Paired fixed dimensions of the full frame |
+| `region` | undefined | Integer `{x, y, width, height}` rectangle inside a fixed frame, measured from its top-left. See [render a region](./progressive-rendering.md#render-a-region) |
 | `adaptiveResolution` | `false` | `{targetFrameMs, minScale}` for scale-based renders; both required, positive, minScale ≤ resolutionScale |
 | `timeBudgetMs` / `maxTiles` | `21` / `Infinity` | Target tile time / maximum tile grid size per sample (rounded up to a rectangular grid); fewer tiles make larger tiles, without limiting work per frame or call |
 | `batchSamples` | `false` | Let one refine submit several samples within an estimated timeBudgetMs; one sample or tile can exceed it; see [sample batching](./progressive-rendering.md#sample-batching). `allowMultipleSamplesPerFrame` is a deprecated alias |
 | `fallback` | `null` | Single-level Render on the same engine |
 | `denoiser` | `null` | Per-render configuration; read back through the frozen `denoiser` getter and change with `setDenoiser()`; see [denoising](./denoising.md) |
 
-`bounces` is rounded and clamped to [1, 50] on WebGPU or [1, 20] on WebGL;
-NaN becomes 1. Paths allow at most `min(bounces * 3, 50)` events on WebGPU
-or `min(bounces * 3, 20)` on WebGL, including transmission,
-alpha skips and escape checks. Opaque paths also terminate at their scattering
-limit. The event budget can truncate deep transparent paths before the requested
-scattering depth. On Intel Mac WebGL, the event limit is `min(bounces, 3)`, doubled
-for scenes with transmission or alpha, with earlier scattering termination.
+Read `render.directLightCandidates` to save the requested number or `'auto'`.
+For a numeric display, read `render.effectiveDirectLightCandidates` after
+`refine()` or `converge()`. It uses the last submitted settings and current
+lighting. It returns `undefined` before submission or while the
+render's scene or camera is out of date.
+
+With `directLightCandidates: 'auto'`, WebGPU counts only sources that contribute
+to light sampling. It uses one candidate for a lone directional light with or
+without environment lighting, or for a lone zero-radius sphere or spot light
+without environment lighting. Scenes lit exclusively by 16 or more analytic
+lights use eight candidates, which can lower direct-light noise at a higher cost
+per sample. All other lighting combinations use four.
+
+WebGPU samples direct fog lighting twice by default at any camera sample
+count, with or without denoising. Set `volumeLightSamples` to `1` to save
+lighting and shadow queries. This setting does not increase camera or
+surface samples. With procedural fog, `'auto'` can oversample sparse areas.
+
+Extra samples apply to Sobol and ZSobol rays through fog that reach an
+opaque background or an opaque, non-transmitting standard or unlit surface.
+Spectral rendering and caustic estimators do not use this setting.
+
+`bounces` is rounded and clamped to [1, 50]. NaN becomes 1. Paths allow at most
+`min(bounces * 3, 50)` events, including transmission,
+alpha skips and escape checks. Opaque paths scatter at the first surface and at
+most `bounces` further surfaces; alpha skips do not count toward that depth. The event budget can
+truncate deep transparent paths before the requested scattering depth.
 See [caustic path-length limits](./caustics.md#limits) when comparing renderers.
 
 | Method / property | Meaning |
@@ -175,10 +201,10 @@ See [caustic path-length limits](./caustics.md#limits) when comparing renderers.
 | `on('sample', listener)` | Complete samples: `{samples, isFirstFrame, frameTimeMs}`; returns unsubscribe |
 | `samples` | Complete samples since restart; stale engine inputs report 0 |
 | `gpuSampleTimeMs` | Deprecated; use `refineUntil` for custom frame loops. Latest WebGPU full beauty sample estimate in ms, extrapolated from tile GPU time when tiled; undefined without timestamps, for stale inputs or during converge |
-| `whenReadyToRefine()` | Deprecated; use `refineUntil`. Wait for WebGPU sampling capacity and return `true` if sampling was queued; return `false` immediately with no sampling, on WebGL, or for only denoising, display or offline convergence work; submits no work; throws after disposal |
+| `whenReadyToRefine()` | Deprecated; use `refineUntil`. Wait for WebGPU sampling capacity and return `true` if sampling was queued; return `false` immediately with no sampling or for only denoising, display or offline convergence work; submits no work; throws after disposal |
 | `converged` | `samples >= maxSamples`, independently of filtering |
 | `status` | Preparing, compiling, converging, denoising, finished or error |
-| `setDenoiser(options)` | Replace the denoiser configuration; resolves when the filter is ready |
+| `setDenoiser(options)` | Replace the denoiser configuration; resolves when the filter is ready. Switching between OIDN and another choice restarts accumulation |
 | `restart()` | Discard this accumulation |
 | `dispose()` | Release this render and its denoiser lease |
 
@@ -202,20 +228,40 @@ fallback is not traced again. Fallback chains and cycles are rejected.
 
 | Option | Default | Meaning |
 | --- | --- | --- |
-| `samples` | required | Fixed spp, or adaptive cap |
+| `samples` | required | Uniform spp, an error-based sampling cap, or average spp in fixed-budget mode |
 | `camera` | committed camera | Copied override for this call; does not change engine.camera |
 | `samplesPerBatch` | `8` | Samples per submission |
 | `targetBatchTimeMs` | undefined | Adapt batch sizes on WebGPU |
-| `adaptiveSampling` | undefined | Two-stage variance allocation on WebGPU, with a shader download on first use; WebGL falls back to fixed spp |
-| `sampleSequenceOffset` | `0` | Sequence base; disjoint ranges for independent frames |
+| `roulette` | `'standard'` | On WebGPU, `'sqrt'` keeps more dim indirect paths alive. This can reduce noise at the cost of longer renders. |
+| `adaptiveSampling` | undefined | On WebGPU, pass `true` for a fixed budget or an object for detailed settings. Omit it or pass `false` for uniform spp. |
+| `sampleSequenceOffset` | Next range in a temporal sequence, otherwise `0` | First sample index for this convergence |
 | `previewIntervalMs` | undefined | Minimum delay between intermediate resolved images; never implicitly presents |
 | `onProgress` | undefined | `{stage: 'pilot' | 'final' | 'denoising', samples, targetSamples}` |
 | `signal` | undefined | Cancellation signal |
 | `timeoutMs` | `600000` | Timeout per stage |
 
 Resolves `{samples, averageSamplesPerPixel, pilotSamples, adaptiveSampling,
-varianceHistory?}` after filtering. It rejects if engine input revisions change.
-The same render cannot refine concurrently; other renders remain usable.
+varianceHistory?}` after filtering. The same render cannot refine concurrently.
+Other renders remain usable.
+
+`adaptiveSampling: true` is shorthand for `adaptiveSampling: {fixedBudget: true}`.
+At 64 spp each tile gets 48–80 samples, including the first 48 used to estimate
+noise. Use `{fixedBudget: true, minSamples: 56}` to raise the minimum to 56.
+Larger `pilotSamples` also raise the minimum up to the requested average.
+This mode selects the tile size and ignores error thresholds, confidence and
+previous variance history. It can take longer than uniform sampling and reduce
+detail in quieter areas.
+
+An object without `fixedBudget: true`, including `{}`, uses error thresholds.
+The pilot costs extra samples and `samples` caps the final pass. Both adaptive
+modes load a shader on first use. The result reports the largest tile count
+in `samples` and the average in `averageSamplesPerPixel`.
+
+On WebGPU, sampling starts once the committed material graphs are ready.
+A cold first frame can therefore take longer. Graph runtime loading or shader
+compilation failures reject convergence, as do changes to committed engine
+inputs. In a [temporal sequence](#temporaldenoiser), call `await sequence.push()`
+before restarting the render or adding preview samples.
 
 ### Caustics
 
@@ -224,17 +270,28 @@ render.caustics = {lightTracing: {photonsPerSample: 32768}};
 render.caustics = undefined; // Disable every estimator.
 ```
 
-Changing any caustic option restarts accumulation. All estimators are experimental;
+Changing any caustic option restarts accumulation;
 see the [caustics guide](./caustics.md) for choosing estimators, supported paths,
 rendering cost and image-quality limitations.
 
 | Option | Default | Meaning |
 | --- | --- | --- |
-| `lightTracing` | `false` | `true` or an object enables directly visible caustic light paths on WebGPU; ignored on WebGL 2 |
+| `lightTracing` | `false` | `true` or an object enables directly visible caustic light paths on WebGPU |
 | `lightTracing.photonsPerSample` | pixel count / 4 | Emitted photons per sample, rounded to a positive integer and capped by the device dispatch limit |
-| `photonMapping` | `false` | `true` or an object enables progressive caustic photon mapping on WebGPU; ignored on WebGL 2. See [PM-only denoising limits](./caustics.md#limits) |
+| `photonMapping` | `false` | `true` or an object enables progressive caustic photon mapping on WebGPU. See [PM-only denoising limits](./caustics.md#limits) |
 | `photonMapping.photonsPerSample` | pixel count / 4, at most 262144 | Emitted photons per batch; 28 bytes each plus up to 13 MiB of overhead. Positive finite values are rounded to at least 1 and reduced to fit device limits and a 128 MiB batch budget; other values use the default |
 | `photonMapping.initialRadius` | 3% of the caster bounding sphere radius | Positive first-batch gather radius in scene units, independent of `photonsPerSample`; shrinks as batches accumulate. Smaller radii preserve detail but require more photons |
+
+## TemporalDenoiser
+
+Start a sequence with `const sequence = temporal.begin(render)` before the first
+`converge()`. After each convergence, `await sequence.push()` returns a
+borrowed frame or `undefined` while the builtin filter waits for future frames.
+Use the frame with `engine.display.present(frame)` or `await engine.display.toBlob(frame)`
+on the final channel before advancing. Call `sequence.reset()` before a cut.
+
+Iterate `sequence.flush()` to collect delayed frames and close the sequence.
+Use `sequence.dispose()` to discard pending output. See [filter options and examples](./temporal-denoising.md).
 
 ## RenderLoop and Sync
 
@@ -288,8 +345,10 @@ quality defaults to the browser encoder value.
 
 | Setting | Default |
 | --- | --- |
-| `toneMapping` | `'agx'` (`aces`, `cineon`, `reinhard`, `linear` also supported) |
+| `toneMapping` | `'agx'` for SDR. Other choices are `aces`, `cineon`, `reinhard` and `linear` |
+| [`agxContrast`](#agx-contrast) | `1` (Blender Base) |
 | `toneMappingExposure`, `contrast`, `saturation` | `1` |
+| [`autoExposure`](#automatic-exposure) | `undefined` (off) |
 | `temperature`, `tint`, `vignette` | `0` |
 | `bloomIntensity`, `bloomThreshold`, `bloomRadius` | `0`, `1`, `0.6` |
 | `hdrOutputEnabled` | `false`; WebGPU only |
@@ -312,9 +371,8 @@ engine.display.present(render);
 ```
 
 Ordinary setting fields remain enumerable and read back the assigned value.
-For example, `bevelSamples` and `directLightCandidates` are clamped when
-submitted, without rewriting the assigned field. Existing accessors for
-resolution, fallback and worker count retain their validation rules.
+Numeric `bevelSamples`, `directLightCandidates` and `volumeLightSamples` values are clamped at submission.
+Resolution, fallback and worker count validate values on assignment.
 
 `DenoiserOptions` is a union of `JNLMDenoiserOptions`, `OIDNDenoiserOptions`
 and `CustomDenoiserOptions`,
@@ -328,26 +386,86 @@ plus abort signal/schedule.
 The packed buffer formats, ownership, cancellation, device changes and display
 semantics are documented in [Custom denoisers](./denoising.md#custom-denoisers).
 
+### Automatic exposure
+
+```ts
+const display = engine.display;
+display.autoExposure = {metering: 'focus', focusPoint: [0.4, 0.5]};
+display.present(render);
+```
+
+Set `autoExposure = {}` for center weighting or `undefined` to return to manual
+exposure. `actualExposure` is the linear multiplier `toneMappingExposure * 2 ** EV`
+before tone mapping. A +1 EV offset doubles the multiplier and −1 halves it.
+Metering leaves scene-linear HDR samples and history intact.
+
+| Option | Default | Effect |
+| --- | --- | --- |
+| `metering` | `'centerWeighted'` | `'average'` weights the whole image equally. `'focus'` favors a screen point while retaining surrounding light. |
+| `focusPoint` | `[0.5, 0.5]` | Pass the focus UI position in [0, 1] from the top left. Available depth and focus distance add weight near the focal plane. Glass can put the first hit in front of the subject. |
+| `compensation` | `0` | Bias in stops before limiting the automatic offset. |
+| `minEV`, `maxEV` | `-6`, `6` | Lower and upper offset limits. |
+| `speedUp`, `speedDown` | `3`, `1.5` | Maximum EV/s to darken as the scene brightens and to brighten as it darkens. Adaptation slows near the target. |
+| `highlightProtection` | `0.5` | Higher values in [0, 1] reduce exposure for broad highlights. Small bright areas can still clip. |
+| `locked` | `false` | Hold the first or current automatic offset independently of focus. |
+| `time` | Elapsed seconds for `present()`, frame index / 24 for builtin temporal output | For other frame rates, supply timeline seconds before each builtin `push()`. |
+
+Repeated `present()` calls apply the latest completed reading. For same-frame
+offline output, await `display.updateExposure(render, index / fps)` before
+presenting or exporting. Call `display.resetExposure()` at a cut or to resume
+real-time metering.
+
+Builtin temporal frames carry their own `exposureEV` through the output delay.
+Call `sequence.reset()` between shots. OIDN 3 and custom temporal frames use
+the current display exposure.
+
+Metering uses scene-linear HDR, preferring filtered color where available.
+Focus with a depth AOV can require a full image readback. The builtin temporal
+filter uses screen weighting without depth.
+Prefer HDR denoising because display-space filters can retain an earlier exposure.
+
+### AgX contrast
+
+The default `agx` tone mapper approximates Blender’s AgX sRGB view.
+The result differs from Three.js.
+
+```ts
+engine.display.toneMapping = 'agx';
+engine.display.agxContrast = 1.4;
+engine.display.present(render);
+```
+
+Raise `agxContrast` for deeper shadows and brighter highlights around 18% gray.
+It applies after the general `contrast` and `saturation` controls.
+
+Blender’s seven contrast settings, from Very Low to Very High, correspond to
+`0.7`, `0.8`, `0.9`, `1` (Base), `1.2`, `1.4` and `1.57`. Saturation compensation
+varies linearly between those values and stays constant beyond either end.
+
+The display clamps finite values to 0.5–2 and uses 1 for non-finite values.
+Highly saturated colors can differ from Blender even at Base contrast.
+`agxContrast` has no effect on other tone mappers, active HDR output or
+`readPixels('hdr')`.
+
 ### Pixel outputs
 
 `readPixels(kind = 'hdr')` returns `{ width, height, data }`. `data` is a
 `Uint32Array` for `id` and a `Float32Array` for every other kind.
-Pixels are RGBA with the top row first. Dimensions describe the internal render
-texture, which WebGPU rounds up to multiples of 16. Before a pipeline exists,
-beauty and OIDN-guide reads return an empty image; AOV reads reject.
+Pixels are RGBA with the top row first. Fixed-size renders return the requested
+dimensions or the [region](./progressive-rendering.md#render-a-region) dimensions.
+Scale-based renders can include padding to multiples of 16. Before a pipeline
+exists, beauty and OIDN-guide reads return an empty image and AOV reads reject.
 
 | Kind | Values |
 | --- | --- |
 | `hdr` | Original linear HDR samples, unchanged by denoising |
-| `denoised` | Completed output: custom WebGPU filters return native resolved HDR ray color before display background/catcher composition; built-in WebGPU filters normally return display-linear after composition/tone mapping; WebGL JNLM returns tone mapped, display encoded colors |
+| `denoised` | With built-in filters, `readPixels` normally returns display-linear color after tone mapping. The included [OIDN models](./denoising.md) filter scene-linear HDR before tone mapping. Custom filters return linear HDR before background and shadow catcher composition. |
 | `albedo` | Native linear albedo guide and coverage alpha |
 | `normal` | Native normal guide: RGB encoded as `normal * 0.5 + 0.5`, alpha indicates valid surface data |
 
-On WebGPU, the optional OIDN alpha postfilter operates on display colors;
-its final native output is also display encoded. Readback preserves these
-existing pipeline semantics. If no denoiser is attached or denoising has not
-completed, `denoised` returns `hdr` and warns once per render. The method
-makes a CPU copy and can be costly; avoid calling it every animation frame.
+If the denoiser is off or its first result is pending, `denoised` returns
+`hdr` and warns once per render. Readback copies pixels to the CPU. For
+per-frame GPU access, use [output textures](#gpu-output-and-display-passes).
 
 ### Surface outputs
 
@@ -373,8 +491,7 @@ beauty and denoiser guides keep the render dimensions. Accumulated outputs stop 
 `min(samples, aovSamples)`; center outputs need one sample. Display mode caps
 accumulated outputs at 4, follows canvas resizes and rejects fixed-size renders.
 During tracing, display mode starts after the first beauty sample and adds one AOV sample per frame; the frame that reaches
-`maxSamples` completes the rest. WebGL falls back to render dimensions and warns
-once per render. Each kind has the same meaning in both modes.
+`maxSamples` completes the rest. Each kind has the same meaning in both modes.
 Custom denoiser AOV inputs require `'render'` resolution.
 
 | Kind | RGBA contents |
@@ -390,7 +507,7 @@ Custom denoiser AOV inputs require `'render'` resolution.
 | `diffuseColor` | Diffuse texture color: base weight × base color × (1 − metalness), tinted by coat color; valid coverage |
 | `specularColor` | Specular texture color: metal base color plus dielectric specular color × F0, tinted by coat color; valid coverage |
 | `id` | Object, local instance (0 for ordinary meshes), material, source triangle index; background is `0xFFFFFFFF` in all channels |
-| `motion` | Previous position minus current position in pixels, x right and y down; z = 0, alpha = 3 for valid history or 0 otherwise |
+| `motion` | Previous position minus current position in pixels, x right and y down; z = the same point's previous-frame camera-forward depth in scene units, or 0 when invalid; alpha = 3 for valid history or 0 otherwise |
 
 Depth, position, roughness, reflectance and color average independent jittered primary
 rays, including depth of field. RGB values use hit-count normalization; alpha is hit coverage over all AOV samples. Reflectance
@@ -416,11 +533,14 @@ triangle order. A ray exactly on a shared edge can select either adjacent
 triangle; host/GPU rounding can choose different IDs at that boundary.
 
 Motion history belongs to each render and advances when it produces an AOV
-frame. Camera pose and rigid object transforms can reproject across updates.
-The first frame, changed dimensions or projection, missing identities, changed
-topology or vertex positions, and failed visibility correspondence invalidate
-motion. Device recovery also clears history. Deformed vertices have no motion
-estimate; validity 0 must not be treated as a stationary surface.
+frame. Camera pose, projection changes, rigid object transforms and geometry
+vertex updates with unchanged topology can reproject across frames; report
+vertex-only edits with `Geometry.markVerticesUpdated()`. The first frame,
+changed dimensions, missing identities, topology changes, and failed visibility
+correspondence invalidate motion. Device recovery also clears history. Motion
+validity 0 must not be treated as a stationary surface. Requesting motion keeps
+a previous CPU copy of each geometry's positions (about 12 bytes per vertex);
+deformed geometry adds about 12 GPU bytes per vertex to that frame's scene data.
 
 Reflectance outputs are separate from the existing OIDN `albedo` guide.
 Coat, fuzz, anisotropy, subsurface/volume scattering, bevel, thin film,
@@ -437,7 +557,7 @@ the same applies to `specularAlbedo` and `specularColor`.
 Reading a kind absent from `render.aovs` rejects. A custom denoiser can request
 its own [AOV inputs](./denoising.md#custom-denoisers). With neither request there
 are no AOV allocations or passes. Enabling any kind normally costs about 128 GPU bytes
-per AOV pixel on WebGPU or 192 on WebGL, plus scene identity/history data.
+per AOV pixel, plus scene identity/history data.
 Requesting any of the three center surface outputs adds 32 bytes per AOV pixel;
 they share one trace with ID and motion.
 WebGPU display mode requesting only `depth`, `diffuseColor` and/or `specularColor` costs
@@ -448,7 +568,7 @@ each custom denoiser AOV snapshot adds 16 bytes per pixel. A render may retain o
 reusable snapshot per kind between denoising calls. Readback adds a CPU copy.
 WebGPU dimensions remain subject to device buffer limits. A full-frame AOV
 sample runs independently of tile/adaptive sampling and may exceed the render's
-time budget at large resolutions. WebGL requires `EXT_color_buffer_float`.
+time budget at large resolutions.
 
 ### AOV visualization
 
@@ -494,8 +614,7 @@ AOVs together. Use `render.refine(kind)` for a surface-only step and
 These mappings also apply to PNG export. Raw `render.readPixels(kind)` retains
 the [surface formats](#surface-outputs) above. WebGPU HDR presentation decodes
 the mapped colors to linear light; the visualization stays within SDR white.
-Visualization retains an extra 8 GPU bytes per render pixel on WebGPU or 4 on
-WebGL until the AOV resources are resized or disposed.
+Visualization retains an extra 8 GPU bytes per render pixel until the AOV resources are resized or disposed.
 
 ### Depth sampling
 
@@ -514,8 +633,7 @@ skipped; glass and partially transparent surfaces use their front surface.
 
 Missed and out-of-viewport samples are `0`. Before GPU scene preparation
 completes, or while another depth query is in flight, the result is
-`undefined`; retry after a later rendered frame. Queries are asynchronous on
-WebGPU and WebGL 2 and do not change accumulated rendering samples. Callers
+`undefined`; retry after a later rendered frame. Queries are asynchronous and do not change accumulated rendering samples. Callers
 should discard results when their scene, camera or sampling area changes
 while a query is pending. GPU failures reject the promise.
 
@@ -526,7 +644,7 @@ Public spatial values use `Vec2` (`[number, number] | Float32Array`), `Vec3` (`[
 
 | Export | Description |
 | --- | --- |
-| `Scene` | `{ meshes: (Mesh \| InstancedMesh)[], lights, background? }`; see below |
+| `Scene` | `{ meshes: (Mesh \| InstancedMesh)[], lights, background?, volumes? }` |
 | `Mesh` | `new Mesh(geometry, material \| material[])`, `transform`; `visible` (default `true`) hides the mesh as if removed while keeping it resident; see [visibility](./updates.md#visibility) |
 | `InstancedMesh`, `InstancedMeshOptions` | `new InstancedMesh(geometry, material \| material[], {count, transforms?, colors?})`; local Float32 column-major matrices default to identity, multiplied by inherited transform; count selects the active prefix; `colors` defaults to undefined (white linear RGB); `markUpdated(): this` notifies both matrices and colors; `markTransformsUpdated(start = 0, count = this.count - start): this` and `markColorsUpdated(start = 0, count = this.count - start): this` notify each separately. Each advances version once, initially 0. See [updates and costs](./updates.md#instanced-meshes) |
 | `Geometry`, `GeometryAttribute` | Triangle data: required `position`; optional `normal` and `indices` are generated at construction; `vertexCount` / `triangleCount` getters; optional `uv`, `uv1`, `tangent`, `color`, `materialIndex` (raw per-vertex indices, itemSize 1; all three corners of each triangle must match; invalid indices fall back to material 0 with one warning); `dynamic` (default `false`) for [deforming geometry](./updates.md#dynamic-geometry) |
@@ -535,7 +653,7 @@ Public spatial values use `Vec2` (`[number, number] | Float32Array`), `Vec3` (`[
 | `ProceduralSky`, `ProceduralSkyOptions` | Clear-sky environment texture; [usage and options](#proceduralsky) |
 | `Camera` | `new Camera({ projection: 'perspective', ... })` or orthographic; `position`, `lookAt()`, `copy(source)`, `clone()`; aspect defaults to automatic; depth of field with `fStop`, `focusDistance`, `sensorHeight`, `metersPerUnit` ([details](./getting-started.md#depth-of-field)) |
 | `RectLight`, `DiskLight`, `CylinderLight`, `SphereLight`, `SpotLight`, `DirectionalLight`, `EnvironmentLight`, `AmbientLight` | Parameter-object constructors; analytic lights use rigid transforms. Disk/cylinder `normalize` defaults to false; `treatAsLine` defaults to false and is an ignored interchange hint. At most 1,024 analytic lights. See [lights](./getting-started.md#lights) |
-| `EnvironmentLight` | `new EnvironmentLight({map, intensity?})`; `intensity` defaults to `1`, scales environment radiance, and accepts `0` to disable lighting. Ambient lights and explicit background textures retain their own brightness. `transform` rotates the environment from local to world space (identity by default); translation and positive axis scale are ignored. An explicit background texture keeps its own orientation |
+| `EnvironmentLight` | `new EnvironmentLight({map, intensity?, radianceGraph?, cameraGraph?})`. The intensity defaults to 1 and disables environment lighting at 0. Ambient lights and explicit background textures keep their own intensity. The identity transform is the default. Rotation maps local directions to world space. Translation and positive axis scale are ignored. An explicit background keeps its own orientation. See [directional graphs](./material-graphs.md#environment-lighting) |
 | `IESProfile`, `parseIESProfile(text)` | Photometric profiles for `SpotLight` |
 | `SceneBackground` | `[r, g, b, a]`, `Texture`, `EquirectBackground` (`{type: 'Equirect', map, transform?, intensity?}`) or `GroundedSkyboxBackground`. Equirect `transform`: column-major map-to-world rotation (default identity); translation and positive axis scale are ignored. Grounded `rotation`: radians around +Y (default `0`). `intensity` on either: nonnegative RGB multiplier, default `1`. These affect only the background; ground stays level and alpha is preserved |
 
@@ -565,7 +683,7 @@ rows ordered from top to bottom. `Uint8Array` and `Uint8ClampedArray` store
 values above 1. Set `texture.colorSpace` to `'srgb'` or `'linear'` to override
 color decoding. Data slots (roughness, normal, coat weight, etc.) always read
 channels directly, normalizing bytes to [0, 1]. These sources can share a material
-texture array with Canvas images and other image sources on both backends.
+texture array with Canvas images and other image sources.
 
 Material arrays containing float/integer HDR sources use half-float storage (finite
 range up to 65504, rounded to half-float precision) and twice the bytes per
@@ -583,6 +701,53 @@ different precision.
 and `markUpdated(): this`. `Geometry` also has the read-only `topologyVersion`
 (initially `0`) and `markVerticesUpdated(): this`, which advances only
 `version`. See [scene updates](./updates.md) for when to call each.
+
+### SceneVolume
+
+On WebGPU, `scene.volumes` holds bounded media such as fog and smoke, separate
+from `scene.meshes`. The list is empty by default. Edit values in place and
+call `engine.update()`.
+
+```ts
+scene.volumes = [{
+  bounds: {min: [-16, -5, -11.5], max: [10, 15, 9]},
+  density: 0.01, color: [0.91, 0.87, 0.79], anisotropy: 0.25,
+  noise: {size: [8, 1.5, 8], coverage: 0.6, warp: 0.5},
+  edgeFade: 0.2
+}];
+engine.update();
+```
+
+| Field | Meaning |
+| --- | --- |
+| `bounds`, `shape` | Required local `min` and `max` with positive extent on each axis. Default `'box'`, or use `'ellipsoid'` inscribed in the bounds. |
+| `transform` | Invertible affine local-to-world matrix. Default identity. |
+| `density` | Required nonnegative extinction per world unit at the base height before noise and edge fading. |
+| `color` | Linear scattering albedo in [0, 1]. Black absorbs all extinguished light. Default white. |
+| `anisotropy` | Scattering direction in [−0.999, 0.999]. Positive values favor forward scattering. Default 0. |
+| `heightFalloff`, `baseHeight` | Nonnegative exponential decay along world +Y. Default 0 (uniform). The base height defaults to the lowest world Y of the shape. |
+| `edgeFade` | Fade inward from the boundary over a fraction of the radius or half-extent, 0–1. Default 0. Works without noise. |
+| `noise.size` | Largest feature size per world axis. Three positive values required when using `noise`. Omit `noise` for a smooth medium. |
+| `noise.octaves` | Detail layers, integer 1–6. Default 4. |
+| `noise.coverage` | Approximate filled fraction, 0–1. Default 0.5. |
+| `noise.softness` | Transition width, 0–1. Default 0.3. Zero gives a hard cutoff. |
+| `noise.offset` | World-space sampling offset. Default `[0, 0, 0]`. |
+| `noise.warp` | Nonnegative distortion strength in multiples of the feature size. Default 0. |
+
+Overlapping media add extinction and scattering. Volumes do not fill the
+inside of solids that use transmission or subsurface scattering; for a medium
+inside a surface, use the material's [interior media](./materials.md#inputs).
+
+Noise stays in world space when you move the boundary. Animate `noise.offset`
+for drift; each edit restarts accumulation. Noise and edge fading lower the
+average density. The first volume with `noise` or a positive `edgeFade` can
+pause WebGPU to compile a shader. It also switches shadows through volumes to
+stochastic sampling, which costs render time and adds noise. More octaves and
+positive warp cost more. Very dense media with small, sparse features can lose
+detail.
+
+A scene currently supports up to eight volumes (`MAX_VOLUMES`). See the [WebGPU fog example](../examples/volumes.html) and
+[Three.js volume conversion](./threejs.md#volumes).
 
 ### ProceduralSky
 
@@ -610,8 +775,7 @@ With Three.js, pass the sky as the `environment` option to `THREESync` or
 `fromTHREEScene`; the Three.js scene still supplies intensity and rotation.
 
 WebGPU downloads and prepares the sky renderer on first use before sampling; loading failures report an engine error.
-Higher resolutions use more memory and can exceed device limits. Frequent
-time edits can be slower with WebGL 2. Dispose the engine when finished;
+Higher resolutions use more memory and can exceed device limits. Dispose the engine when finished;
 `ProceduralSky` needs no separate disposal.
 
 This is a clear atmosphere without clouds, stars, moonlight or artificial
@@ -622,11 +786,12 @@ for environments and backgrounds, not material texture slots.
 
 | Export | Description |
 | --- | --- |
-| `createPlaneGeometry`, `createCubeGeometry`, `createSphereGeometry`, `createCurvePlaneGeometry` | Procedural geometry (plane is 2×2 in XZ, cube and sphere span −1..1) |
+| `createPlaneGeometry`, `createCubeGeometry`, `createSphereGeometry`, `createCurvePlaneGeometry` | The default plane is 2×2 in XZ. The cube spans −0.5 to 0.5 and the unit sphere spans −1 to 1. |
 | `generateVertexNormals`, `generateVertexTangents` | Attribute generation |
 | `computeMeshesBoundingBox(meshes)` | World-space bounds |
 | `loadRGBE(url)`, `parseRGBE(buffer)` | Radiance `.hdr` → float `Texture` |
 | `THREESync` | Keeps a `THREE.Scene` in sync: `new THREESync(engine, {scene?, camera?, controls?, updateControls?})`; RenderLoop calls update; dispose when done; conversion hooks `convertMaterial` / `convertLight`; see [Three.js](./threejs.md#custom-conversion) |
+| `THREEVolumeOverride` | Type for [`material.userData.mutracerVolume`](./threejs.md#volumes) in `@meimu/mutracer/three`. |
 | `fromTHREECamera(camera, options?)` | Converts a Three.js camera; one-shot conversion; THREESync retains and updates cameras. Reads `focus` and the film height; `FromTHREECameraOptions` sets `fStop` (default `0`), `focusDistance` and `metersPerUnit` (default `1`) |
 | `fromTHREEScene` | One-shot Three.js scene conversion with FromTHREESceneOptions conversion hooks; every call reruns hooks and creates fresh default objects |
 | `FromTHREESceneOptions` | Optional `environment` overrides the Three.js environment with a MuTracer `Texture` or `ProceduralSky` (default undefined); optional `onMeshConverted(mesh, source, group, groupIndex)` callback; default: none |
@@ -637,16 +802,20 @@ for environments and backgrounds, not material texture slots.
 `OIDN_WEIGHTS_PACKAGE_VERSION`, `DEFAULT_OIDN_WEIGHTS_BASE_URL`,
 `DEFAULT_OIDN_WEIGHTS_PACKAGE_BASE_URL`) and `resolveOIDNModelUrl` /
 `resolveOIDNAuxiliaryModelUrls`. Configure packaged/custom OIDN networks,
-execution engines, precision and dynamic tiles through `render.setDenoiser()`;
-see [denoising](./denoising.md#custom-oidn-networks). The main entry exports
-`OIDNEngine`, `OIDNPrecision`, `OIDNHDRTransfer`, `OIDNDynamicTileOptions`,
+execution engines, precision and GPU-sharing priority through `render.setDenoiser()`.
+See [denoising](./denoising.md#custom-oidn-networks). The subpath also exports
+`createOIDNFilter(engine, options?) → Promise<OIDNFilter>`. Use
+`filter.denoise(input, {signal, priority}?) → Promise<void>` and `filter.dispose()` with
+[caller-owned GPU buffers](./denoising.md#oidn-on-gpu-buffers).
+The main entry exports
+`OIDNPriority`, `OIDNEngine`, `OIDNPrecision`, `OIDNHDRTransfer`, `OIDNDynamicTileOptions`,
 `OIDNDynamicTileSetting` and `OIDNAuxiliaryModelUrls` as types.
 
 ## GPU output and display passes
 
 `render.getOutputTexture(kind)` borrows native HDR or the latest display image;
 `render.getAovTexture('diffuseColor' | 'specularColor' | 'depth')` borrows raw
-linear AOV textures at their own resolution after sampling; WebGL returns undefined.
+linear AOV textures at their own resolution after sampling.
 `display.addPostProcess(pass, options?)` returns unregister and runs on every present/export.
 Both are WebGPU-only. `options.outputSize` defaults to preserving input dimensions;
 the final display texture and export can differ from the render size. Fixed renders

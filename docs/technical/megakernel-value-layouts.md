@@ -6,7 +6,7 @@ GPU benchmark:
 
 ```bash
 npx vitest run tests/unit/shaderValueLayouts.test.ts
-node scripts/benchmark-megakernel.mjs --repeats 5 --output /tmp/megakernel.json
+node tests/scripts/benchmark-megakernel.mjs --repeats 5 --output /tmp/megakernel.json
 ```
 
 Compare the same machine, browser, scene and sample stream before and after the
@@ -19,24 +19,49 @@ the GPU comparison even when the size contract passes.
 ## Contracts
 
 The test reflects generated default and graph-specialized WGSL with compact and
-uncompressed vertices, with and without scene alpha. The frame profiles below
-include scene alpha; omitting its mode removes one resolved-material member
-without changing these byte totals:
+uncompressed vertices, with and without scene alpha. The profiles below
+include scene alpha. Omitting it removes one resolved-material member without
+changing its byte total. Alpha continuation keeps the scattering origin and
+stores the lower bound and source order in `Ray`. The corresponding hit values
+fit in `SurfaceInteraction` padding.
 
 | Value type | Frames off: members / bytes | Tangent and coat frames: members / bytes |
 | --- | --- | --- |
 | `OpenPbrResolvedMaterial` | 41 / 272 | 51 / 400 |
 | `OpenPbrPreparedBsdf` | 22 / 528 | 25 / 736 |
-| `SurfaceInteraction` | 21 / 192 | 26 / 272 |
-| `Path` | 10 / 96 | 10 / 96 |
+| `Ray` | 4 / 32 | 4 / 32 |
+| `SurfaceInteraction` | 23 / 192 | 28 / 272 |
+| `Path` | 11 / 96 | 11 / 96 |
 
-Boolean counts are also pinned: replacing a boolean with an equal-sized integer
-can change compilation even when member count and total size remain unchanged.
-These are WGSL layouts, not register counts or Metal ABI sizes. WGSL gives
-`bool` the same 4-byte size/alignment as `u32`; the reflection test substitutes
-that type in declarations only because the current reflection dependency reports
-zero-sized non-host-shareable booleans. See the
+Compact material queues add one `barycentricZ` member in the padding
+after `mediumType`. The byte sizes above stay unchanged. The compact
+`GraphHit` stores all three weights and the local hit point on WebGPU
+and both native tracers. Recomputing the third weight from the first two
+can change UV interpolation through rounding. Projected UVs use the local
+point directly, avoiding a round trip through world space. Two additional
+scalar outputs still fit in 64 bytes. A third scalar needs another 16-byte row.
+
+WebGPU spatial light selection adds the unoffset scattering position to
+`Path` (12 members, 112 bytes) for replaying the selection probability on a
+light hit. The ordinary power sampler keeps the layout above.
+
+The native fog variant stores one additional boolean in the padding of
+each of `SurfaceInteraction` and `Path`. Their byte sizes stay unchanged.
+Only scenes with active fog extend the trace uniform with a 16-byte
+count block and eight 96-byte box records.
+
+The test also pins boolean counts because replacing a boolean with an integer
+can change compilation even when member count and byte size stay constant.
+WGSL gives `bool` and `u32` the same 4-byte size and alignment. The reflection
+library reports zero bytes for non-host-shareable booleans, so the size check
+substitutes `u32` in declarations. See the
 [WGSL layout rules](https://gpuweb.github.io/gpuweb/wgsl/#alignment-and-size).
+
+In browser RGB kernels with transmission support and no volumes, a 32-byte
+`GuidePair` in `RayTraceAuxiliary` carries the missing albedo, normal, blend
+share and eligibility flag. The extra walk uses the prepared BSDF at the
+camera vertex. Only the blended guides reach the continuation queue. The
+trace buffer bindings and the value layouts in the table stay unchanged.
 
 ## Editing continuation storage
 
@@ -63,17 +88,18 @@ separately for the edited scenes.
 WGSL allocation sizes do not establish actual GPU registers, spills or occupancy.
 
 The D3D12 universal graph interpreter represents its complete `MXResult` as
-27 vector slots (432 WGSL bytes) rather than 27 named fields (208 bytes).
+29 vector slots (464 WGSL bytes). The named layout uses 29 fields (224 bytes).
 Terminal bytecode already carries the slot index, so Store writes the slot
-directly; consumers retain the terminal's scalar or RGB interpretation.
+directly. Consumers retain the terminal's scalar or RGB interpretation.
 Other shapes keep named fields. The logical instruction register budget stays
 at 16. Five additional browser slots hold the context's UV, object position,
 normal, tangent and bitangent. CPU packing redirects geometry operands to those
 slots, and the shared opacity boundary refreshes its three frame values.
 Shader installation repacks the private instruction copies for the installed
-shape; its shader key distinguishes the slot encoding from an equal family/terminal
+shape. Its shader key distinguishes the slot encoding from an equal family/terminal
 union in a natural shape. Cached logical programs retain their portable encoding.
-This representation needs both cold compilation and GPU timestamp comparisons: eager context loads
+This representation needs both cold compilation and GPU timestamp comparisons:
+eager context loads
 and indexed values can change rendering cost even when compilation improves.
 Compare full-frame timestamps at matching sample indices across interleaved
 variants, including arithmetic-only graphs as well as complex materials.
@@ -81,9 +107,7 @@ variants, including arithmetic-only graphs as well as complex materials.
 The unified RGB integrator also uses a two-element **function-local**
 `SurfaceInteraction` array, indexed at runtime through the guard value of four.
 Only slot zero is live under that contract. Its nominal 544 WGSL bytes replace a
-272-byte scalar local; the 26-member surface type, resolved material, prepared
-BSDF and path layouts remain unchanged. Traversal and shading receive the same
-slot, rather than keeping another active surface or a traversal cursor.
+272-byte scalar local. Traversal and shading use the same slot.
 `editingQueries.test.ts` compares the complete value definitions and bindings of
 both generated shapes, including bevel, displacement and production formatting.
 Use the editing/direct HDR and timestamp comparisons when changing this storage:
@@ -96,6 +120,12 @@ value type changes. Primary-surface instrumentation keeps scalar material/path
 locals so its local names retain their meaning. The extra array elements do not
 carry another material or path; compare both HDR output and GPU timestamps when
 changing their addressability.
+
+The optional offline radiance variant adds a `vec3f` reflected value to the
+sample auxiliary result, the direct-light candidate and the continuation
+result. It uses the unchanged `Path` and `OpenPbrPreparedBsdf` values.
+The native target binds one additional 16 B/px accumulation buffer. See the
+[reflection window](./temporal-reflection-motion.md) for the GPU comparison.
 
 ## Compiler sensitivity and measured headroom
 

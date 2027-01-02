@@ -3,7 +3,7 @@ import {Engine, Render, RenderLoop} from '../../src/main.js';
 import { THREESync, fromTHREECamera } from '../../src/three.js';
 
 async function captureMotionLoop() {
-  const engine = new Engine({canvas: document.createElement('canvas'), backend: location.search.includes('webgl') ? 'webgl' : 'webgpu'});
+  const engine = new Engine({canvas: document.createElement('canvas'), backend: 'webgpu'});
   engine.display.setSize(96, 64);
   engine.display.channel = 'motion';
   const scene = new THREE.Scene();

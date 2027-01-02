@@ -16,7 +16,7 @@ describe('shader generation independent of source formatting', () => {
         const options = {hasDisplacement: false, hasAlpha, hasSceneAlpha: hasAlpha,
           hasAnisotropyDirections: full, hasCoatNormals: full, blasLayoutMask: full ? 15 : 1,
           spectral, sceneCapabilities: full ? 0x7fffff : 0, materialCapabilities: full ? 3 : 0,
-          lightCapabilities: full ? 31 : 1, dynamicEnvironment};
+          lightTree: full, lightCapabilities: full ? 31 : 1, transparentShadows: full, compactVertices: full, dynamicEnvironment};
         const source = rayTrace(options), compact = compactRayTrace(options);
         expect(tokens(compact)).toEqual(tokens(source));
         expect(renameShaderIdentifiers(compact, shaderIdentifierMap)).toBe(compact);
@@ -25,6 +25,21 @@ describe('shader generation independent of source formatting', () => {
         expect(parsed.uniforms.rtUniform.size).toBe(makeRayTraceUniform().buffer.byteLength);
       }
     }
+  });
+
+  it.each([0, 1, 2])('preserves paired OIDN trace bindings after compression (sampling %s)', samplingPattern => {
+    gpu();
+    const options = {hasDisplacement: false, hasAlpha: true, hasSceneAlpha: true, hasCoatNormals: true,
+      transmissionDenoisingGuides: true, transparentShadows: true, compactVertices: true, radianceOutputs: true, cameraProjectionInverse: true, samplingPattern};
+    const reference = makeShaderDataDefinitions(compactRayTrace(options));
+    const paired = {...options, pairedTransmissionGuides: true, opaqueReflectionGuides: true};
+    const compact = compactRayTrace(paired);
+    expect(tokens(compact)).toEqual(tokens(rayTrace(paired)));
+    expect(renameShaderIdentifiers(compact, shaderIdentifierMap)).toBe(compact);
+    const parsed = makeShaderDataDefinitions(compact);
+    expect(parsed.uniforms).toEqual(reference.uniforms);
+    expect(parsed.storages).toEqual(reference.storages);
+    expect(Object.keys(parsed.entryPoints)).toEqual(Object.keys(reference.entryPoints));
   });
 
   it('keeps all runtime flags addressable in the same shader, including combinations', () => {
@@ -71,10 +86,10 @@ describe('shader generation independent of source formatting', () => {
       const {WGPUFullQuadPass} = loader('src/renderer/WGPUFullQuadPass.ts');
       const compose = loader('src/renderer/wgsl/compose.frag.wgsl.ts');
       const pass = new WGPUFullQuadPass('formatting', device, {
-        inputs: ['colorTex', 'bloomTex', 'flatBackgroundMaskTex', 'foregroundTex', 'catcherBackgroundTex', 'shadowCatcherTex'],
+        inputs: ['colorTex', 'bloomTex', 'flatBackgroundMaskTex', 'foregroundTex', 'catcherBackgroundTex', 'guideBackgroundTex', 'shadowCatcherTex'],
         outputs: ['color', 'denoiseColor'], samplers: {linearSampler: {}},
         fsDefine: compose.composeDefine,
-        fsMain: compose.composeMain + compose.compositeDenoiseOutputMain
+        fsMain: compose.createComposeMain('srgb', scratch, {toneLayout: 'packed', temporalCoverage: true}) + compose.compositeDenoiseOutputMain
       });
       if (scratch) pass.reserveCapacity();
       return pass._getFullFs();
@@ -106,21 +121,6 @@ describe('shader generation independent of source formatting', () => {
     expect(compact[1].includes('sample_colorTex_linearSampler(uv2')).toBe(true);
   });
 
-  it.each([false, true])('preserves explicit GLSL sampling and region selection (scratch=%s)', scratch => {
-    function code(loader: ReturnType<typeof shaderSourceLoader>) {
-      const {WebGLFullQuadPass} = loader('src/renderer/WebGLFullQuadPass.ts');
-      const {brightFragment} = loader('src/renderer/glsl/webglPipeline.frag.ts');
-      const pass = new WebGLFullQuadPass('formatting', {}, {shader: brightFragment});
-      if (scratch) pass.reserveCapacity();
-      const shader = pass._bindings.shader;
-      return {source: shader.functions.map((fn: () => string) => fn()).join('\n') + shader.main, uniforms: shader.uniforms};
-    }
-    const source = code(original), compact = code(stripped);
-    expect(tokens(compact.source)).toEqual(tokens(source.source));
-    expect('colorTexRegionSize' in compact.uniforms).toBe(scratch);
-    expect(compact.source).toContain('ivec2 colorTexRegion()');
-    expect(compact.source).toContain('sample_colorTex(');
-  });
 });
 
 describe('display upscale shaders independent of source formatting', () => {

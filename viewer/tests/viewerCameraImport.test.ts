@@ -19,7 +19,10 @@ vi.mock('../src/engine/environment', async (importOriginal) => ({
   ...await importOriginal<typeof import('../src/engine/environment')>(),
   loadHDR: vi.fn()
 }));
+import { loaders, setupSketch } from '../src/engine/sketchModule';
 import { WebEngine } from '../src/engine/WebEngine';
+import { StationaryPreview, TemporalPreviewResolution } from '../src/engine/temporalPreviewPolicy';
+import type { ViewerHostAdapter } from '../src/engine/viewerHostAdapter';
 import { Environment, loadHDR, type EquirectData } from '../src/engine/environment';
 import { DEFAULT_SETTINGS, VIEWER_AOVS, setSettings, useViewer, type Settings } from '../src/store';
 
@@ -28,6 +31,7 @@ import { DEFAULT_SETTINGS, VIEWER_AOVS, setSettings, useViewer, type Settings } 
 function engine() {
   const viewer = Object.create(WebEngine.prototype);
   Object.assign(viewer, {
+    navigationInput: { clear: vi.fn() },
     pickRequest: 0, pickObjects: new Map(), pickMaterials: new Map(),
     upscalePass: Object.assign(vi.fn(), {dispose: vi.fn()}),
     initialURLSettings: readURLSettings(), loadToken: 0, envToken: 0, model: null, modelId: null, modelCameras: [],
@@ -35,9 +39,12 @@ function engine() {
     canvas: { clientWidth: 800, clientHeight: 600 }, needsResize: false,
     perspectiveCamera: new THREE.PerspectiveCamera(35, 4 / 3),
     orthographicCamera: new THREE.OrthographicCamera(),
-    controls: { target: new THREE.Vector3(), update: vi.fn() },
-    materials: { flush: vi.fn(), setModel: vi.fn() },
+    controls: { orbitUp: new THREE.Vector3(0, 1, 0), target: new THREE.Vector3(), update: vi.fn(), dispose: vi.fn() },
+    materials: { flush: vi.fn(), setModel: vi.fn() }, lights: { setModel: vi.fn() },
     loop: { removeSync: vi.fn(), addSync: vi.fn() }, sync: { dispose: vi.fn() },
+    handoff: { cancel: vi.fn(), settingsChanged: vi.fn() },
+    temporalResolution: new TemporalPreviewResolution(),
+    stationary: new StationaryPreview(),
     createSync: () => ({ dispose: vi.fn() }),
     applyStudioRig: vi.fn(), applyBackground: vi.fn(), requestAutofocus: vi.fn(),
     saveCamera: vi.fn(), restoreCamera: vi.fn(() => false)
@@ -63,7 +70,7 @@ function model(count: number): LoadedModel {
 
 beforeEach(() => {
   Object.assign(location,{search:'',hash:''});
-  useViewer.setState({ settings: { ...DEFAULT_SETTINGS }, toast: null, cameras: [] });
+  useViewer.setState({ settings: { ...DEFAULT_SETTINGS }, navigationMode: 'orbit', toast: null, cameras: [] });
 });
 
 describe('AOV preview settings', () => {
@@ -81,7 +88,44 @@ describe('AOV preview settings', () => {
   );
 });
 
+it('updates the preview budget without changing the final render budget', () => {
+  const viewer = engine();
+  const final = {timeBudgetMs: 21}, preview = {timeBudgetMs: 100, adaptiveResolution: undefined as unknown};
+  Object.assign(viewer, {engine: {display: {canvas: {height: 1}}}, final, preview});
+  const apply = viewer as unknown as {applySettings(s: Settings, previous: Settings): void};
+  apply.applySettings({...DEFAULT_SETTINGS, previewFrameBudgetMs: 160}, DEFAULT_SETTINGS);
+  expect(preview.timeBudgetMs).toBe(160);
+  expect(preview.adaptiveResolution).toMatchObject({targetFrameMs: 160});
+  expect(final.timeBudgetMs).toBe(21);
+});
+
 describe('imported camera choice', () => {
+  it('preserves a Z-up sketch pose on orbit handoff and restores Y-up for the next model', async () => {
+    const viewer = engine();
+    const ownerDocument = new EventTarget();
+    const canvas = Object.assign(new EventTarget(), {
+      style: {}, clientWidth: 800, clientHeight: 600, ownerDocument, getRootNode: () => ownerDocument
+    });
+    Object.assign(viewer, { canvas, resize: vi.fn(), scheduleCameraSave: vi.fn(), scene: new THREE.Scene(), studioRig: new THREE.Group() });
+    const camera = new THREE.PerspectiveCamera(45, 4 / 3);
+    camera.position.set(0, -6, 2);
+    camera.up.set(0, 0, 1);
+    camera.lookAt(0, 0, 0);
+    const scene = new THREE.Scene();
+    scene.add(model(0).root);
+    const data = await setupSketch({ output: {}, setup: () => ({ scene, camera }), frame() {} },
+      'Workshop', loaders('https://viewer.example.com/workshop.mjs', new AbortController().signal));
+    await viewer.loadModel(data);
+    const orbit = viewer as unknown as { controls: OrbitControls; beginOrbit(): void };
+    orbit.beginOrbit();
+    expect(orbit.controls.object.quaternion.angleTo(camera.quaternion)).toBeCloseTo(0);
+    orbit.controls.rotateLeft(.2);
+    expect(orbit.controls.object.position.z).toBeCloseTo(2);
+    await viewer.loadModel(model(0));
+    expect(orbit.controls.object.up.toArray()).toEqual([0, 1, 0]);
+    orbit.controls.dispose();
+  });
+
   it.each((['perspective', 'orthographic'] as const).flatMap(projection => (['load', 'fit', 'reset'] as const).map(action => ({projection, action}))))('clears reflected camera state: $projection, $action', async ({projection, action}) => {
     const viewer = engine();
     const data = model(0);
@@ -107,7 +151,7 @@ describe('imported camera choice', () => {
       orbit.perspectiveCamera.scale.x = orbit.orthographicCamera.scale.x = -1;
       if (action === 'fit') viewer.fit();
       else {
-        Object.assign(viewer, { materials: { resetAll: vi.fn() } });
+        Object.assign(viewer, { materials: { resetAll: vi.fn() }, lights: { resetAll: vi.fn() } });
         const unsubscribe = useViewer.subscribe((next, previous) => {
           if (next.settings.projection !== previous.settings.projection) {
             orbit.switchProjection(previous.settings.projection === 'perspective' ? orbit.perspectiveCamera : orbit.orthographicCamera);
@@ -132,7 +176,9 @@ describe('imported camera choice', () => {
     expect(orbit.activeCamera().matrixWorld.determinant()).toBeGreaterThan(0);
   });
 
-  it.each((['perspective', 'orthographic'] as const).flatMap(projection => [false, true].map(reflected => ({projection, reflected}))))('continues orbiting a transformed scene camera: $projection, reflected=$reflected', async ({projection, reflected}) => {
+  it.each((['perspective', 'orthographic'] as const).flatMap(projection =>
+    [false, true].flatMap(reflected => [false, true].map(isNative => ({projection, reflected, isNative})))
+  ))('continues orbiting a transformed scene camera: $projection, reflected=$reflected, native=$isNative', async ({projection, reflected, isNative}) => {
     const viewer = engine();
     const data = model(0);
     const source = projection === 'perspective'
@@ -151,6 +197,8 @@ describe('imported camera choice', () => {
     await viewer.loadModel(data);
     const orbit = viewer as unknown as {
       beginOrbit(): void;
+      bindHostViewport(): void;
+      host: ViewerHostAdapter;
       applySettings(settings: Settings, previous: Settings): void;
       activeCamera(): THREE.PerspectiveCamera | THREE.OrthographicCamera;
       perspectiveCamera: THREE.PerspectiveCamera;
@@ -162,20 +210,28 @@ describe('imported camera choice', () => {
     orbit.controls = controls;
     Object.assign(viewer, { engine: { display: { canvas: { height: 1 } } }, final: {}, preview: {}, focusQueryVersion: 0 });
     viewer.applyModelCamera(source.uuid);
+    Object.assign(orbit.host, {isNative});
+    const cut = vi.spyOn(orbit.host, 'cutTemporalPreview');
     // Exercise the real settings path that previously disabled scene-camera input.
     controls.enabled = false;
     orbit.applySettings(useViewer.getState().settings, { ...useViewer.getState().settings, cameraIndex: -1 });
+    expect(cut).toHaveBeenCalledOnce();
     expect(controls.enabled).toBe(true);
     controls.addEventListener('start', () => orbit.beginOrbit());
     source.updateWorldMatrix(true, false);
     const position = source.getWorldPosition(new THREE.Vector3());
     const direction = source.getWorldDirection(new THREE.Vector3());
     const sourceMatrix = source.matrixWorld.clone();
+    const bind = vi.spyOn(orbit.host, 'bindViewport');
+    orbit.bindHostViewport();
+    const viewport = bind.mock.calls[0][1];
+    const initialTarget = viewport.getCameraTarget(true);
     const unsubscribe = useViewer.subscribe((state, previous) => {
       if (state.settings !== previous.settings) orbit.applySettings(state.settings, previous.settings);
     });
     try { controls.dispatchEvent({ type: 'start' }); } finally { unsubscribe(); }
     const camera = orbit.activeCamera();
+    expect(cut).toHaveBeenCalledOnce();
     expect(useViewer.getState().settings).toMatchObject({ cameraIndex: -1, projection });
     expect(camera).not.toBe(source);
     expect(camera.position.distanceTo(position)).toBeLessThan(1e-8);
@@ -187,6 +243,8 @@ describe('imported camera choice', () => {
     expect(camera.near).toBe(source.near);
     expect(camera.far).toBe(source.far);
     expect(controls.object).toBe(camera);
+    expect(controls.target.toArray()).toEqual(initialTarget);
+    expect(viewport.getCameraTarget(false)).toEqual(controls.target.toArray());
     expect(controls.enabled).toBe(true);
     expect(controls.enableDamping).toBe(true);
     if (camera instanceof THREE.PerspectiveCamera) expect(camera.fov).toBe(53);
@@ -383,6 +441,25 @@ describe('imported camera choice', () => {
     expect(useViewer.getState().settings.groundShadow).toBe(false);
     expect(useViewer.getState().toast).toBeNull();
   });
+
+  it('refreshes the author credit for a cached research scene', async () => {
+    const viewer = engine();
+    const data = model(0);
+    const saved: CachedModel = {
+      id: 'preset:research-breakfast-room',
+      meta: {
+        name: data.name,
+        presetId: 'research-breakfast-room',
+        credit: 'Wig42 · glTF conversion: ErfanMo77',
+        sourceUrl: 'https://github.com/ErfanMo77/gltf-research-scenes/tree/main/scenes/breakfast-room'
+      }
+    };
+    await viewer.load(data.name, async () => data, saved.meta, saved, false);
+    expect(useViewer.getState().model).toMatchObject({
+      credit: 'Breakfast Room · Wig42',
+      sourceUrl: 'https://blendswap.com/blend/13363'
+    });
+  });
 });
 
 describe('initial link and preset precedence',()=>{
@@ -399,6 +476,22 @@ describe('initial link and preset precedence',()=>{
   await refreshed.load('Cornell',async()=>model(1),meta);
   expect(useViewer.getState().settings).toMatchObject(url);
  });
+ it('combines catalog bloom with sketch exposure and releases both on exit',async()=>{
+  const viewer=engine()
+  Object.assign(viewer,{scene:new THREE.Scene(),studioRig:new THREE.Group()})
+  const scene=new THREE.Scene()
+  scene.add(model(0).root)
+  const data=await setupSketch({
+   output:{display:{toneMappingExposure:.72}},
+   setup:()=>({scene,camera:new THREE.PerspectiveCamera()}),frame(){}
+  },'Workshop',loaders('https://viewer.example.com/workshop.mjs',new AbortController().signal))
+  await viewer.load('Workshop',async()=>data,{presetId:'marble-works',credit:null,sourceUrl:null})
+  expect(useViewer.getState().settings.bloomIntensity).toBeGreaterThan(0)
+  expect(useViewer.getState().settings.exposure).toBe(.72)
+  await viewer.loadModel(model(0))
+  for(const key of ['bloomIntensity','bloomThreshold','bloomRadius','exposure'] as const)
+   expect(useViewer.getState().settings[key]).toBe(DEFAULT_SETTINGS[key])
+ })
  it('consumes initial overrides so switching models still resets Cornell caustics',async()=>{
   Object.assign(location,{hash:'#caustics=true&causticLightTracing=false&causticPhotonMapping=true'});
   const viewer=engine();setSettings(readURLSettings());
@@ -435,30 +528,5 @@ describe('initial link and preset precedence',()=>{
   const replacement=model(0);replacement.lighting=data.lighting;
   await viewer.loadModel(replacement);
   expect(useViewer.getState().settings).toMatchObject({lighting:'environment',envId:'model',envIntensity:1,envRotation:0});
- });
-});
-
-describe('display upscale policy',()=>{
- it.each(['webgpu','webgl'])('enables display AOVs only for reduced beauty on %s',backend=>{
-  const remove=vi.fn(), add=vi.fn(()=>remove),dispose=vi.fn();
-  const viewer=Object.assign(Object.create(WebEngine.prototype),{
-   engine:{backend,display:{addPostProcess:add}},final:{resolutionScale:.5},
-   settings:{...DEFAULT_SETTINGS},upscalePass:Object.assign(vi.fn(),{dispose})
-  });
-  viewer.configureUpscale();
-  expect(viewer.final.aovs).toEqual(backend==='webgpu'?['depth','diffuseColor','specularColor']:[]);
-  expect(add).toHaveBeenCalledTimes(backend==='webgpu'?1:0);
-  viewer.settings.displayUpscale=false;viewer.configureUpscale();
-  expect(viewer.final.aovs).toEqual([]);expect(dispose).toHaveBeenCalled();
-  if(backend==='webgpu')expect(remove).toHaveBeenCalledOnce();
- });
- it('keeps the pass for a reduced preview but traces no detail AOVs for a full-resolution final',()=>{
-  const add=vi.fn(()=>vi.fn());
-  const viewer=Object.assign(Object.create(WebEngine.prototype),{
-   engine:{backend:'webgpu',display:{addPostProcess:add}},final:{resolutionScale:1},
-   settings:{...DEFAULT_SETTINGS},upscalePass:Object.assign(vi.fn(),{dispose:vi.fn()})
-  });
-  viewer.configureUpscale();
-  expect(add).toHaveBeenCalledOnce();expect(viewer.final.aovs).toEqual([]);expect(viewer.final.aovResolution).toBe('render');
  });
 });

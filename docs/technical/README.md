@@ -1,0 +1,42 @@
+# Technical notes
+
+Design notes for contributors: how an algorithm works, why it was chosen and its
+limits. Usage stays in the [guides](../).
+
+- [Acceleration structures](./acceleration.md): TLAS and BLAS defaults,
+  coincident hits, rejected alternatives.
+- [Surface color AOVs](./aovs.md): reflectance versus color outputs, names and storage.
+- [Caustic estimators](./caustics.md): path partition, light tracing and photon mapping.
+- [Continuous-wavelength dispersion](./continuous-spectrum.md): spectral
+  response, sampling, shared prefixes.
+- [Display upscale](./display-upscale.md): EASU and albedo detail compensation.
+- [Follow-ups](./follow-ups.md): deferred work and options decided against.
+- [Material graph specialization](./material-graph-codegen.md) covers inline
+  evaluation, deferred queues, editing pipelines and interpreter tiers.
+- [Metal denoising guides](./metal-denoising-guides.md) covers reflected
+  surfaces, paired glass branches and viewport capture.
+- [Megakernel value layouts](./megakernel-value-layouts.md): WGSL value
+  contracts and compiler sensitivity.
+- [Motion AOV](./motion-aov.md): previous-frame correspondence, visibility and
+  deformation.
+- [OpenPBR implementation](./openpbr.md): data flow, BSDF, energy tables, medium
+  boundaries and acceptance rules.
+- [Temporal preview performance](./preview-performance.md): frame cost,
+  measurement, traversal limits and rejected speedups.
+- [Path guiding findings](./path-guiding-findings.md): evaluated guides,
+  ceiling measurement and why guiding was not adopted.
+- [Removed radiance cache](./radiance-cache.md): historical design and measurements.
+- [Conditional ReSTIR PT findings](./restir-pt-findings.md): suffix replay,
+  geometric reconnection and why ordinary PT stayed the baseline.
+- [PBRT import mapping](./pbrt-import.md): coordinate, material, light and
+  comparison conversions.
+- [Temporal denoising](./temporal-denoising.md): window, correspondence chain,
+  memory and regression gates.
+- [Reflection motion](./temporal-reflection-motion.md) in the offline window.
+- [Stationary-surface stabilization](./temporal-stability.md): long display-space
+  window, surface keys and the lighting path.
+- [Flicker and ghosting findings](./temporal-flicker-ghosting.md): error sources,
+  adopted and rejected fixes, open problems and evaluation lessons.
+- [Tile scheduling](./tiling.md): GPU-time tile prediction and unattainable budgets.
+
+See also [Native Metal HWRT sample misses](../../native/CONTRIBUTING.md#metal-hwrt-sample-miss).

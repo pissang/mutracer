@@ -12,16 +12,23 @@ C ABI can change between versions.
 | --- | --- | --- |
 | macOS arm64 (14.0+) | Metal | Supported; GPU rendering verified |
 | Linux x64 | Vulkan | Supported; hardware-specific behavior and performance unverified |
-| Windows x64 | DX12 or Vulkan | MSVC SDK, Software/HWRT and viewer verified on RTX 4060; same-device GPU export available; strict image-parity issues remain |
+| Windows x64 | DX12 or Vulkan | Release packages; GPU rendering unverified. Some images differ from the browser reference |
 
 [Built-in denoising](docs/denoising.md) supports oidn-webgpu on the rendering GPU
 and optional OIDN with a caller-supplied runtime.
 
 ## Native viewer
 
-`npm run native:viewer` builds and opens the default native viewer, with model,
-MaterialX, environment, animation and export controls. See
-[viewer usage and limits](webview-viewer/README.md).
+MuTracer Viewer is the web viewer as a desktop app, with model, MaterialX,
+environment, animation and export controls. Download it from the
+[native releases](https://github.com/pissang/mutracer/releases?q=native-v&expanded=true)
+for macOS arm64, Linux x64 and Windows x64, or build it with `npm run native:viewer`. See
+[installation, usage and limits](webview-viewer/README.md).
+
+## Native video CLI
+
+Use the [video CLI](cli/README.md) to render animated shots on the native GPU,
+preview motion, resume frames after interruption and encode MP4.
 
 ## APIs
 
@@ -43,13 +50,11 @@ and lifetime. The guides cover workflows and behavior across calls.
 
 ## Build and link
 
-The crate is now `mutracer-native` (Rust `mutracer_native`), replacing
-`mutracer-native-probe` (`mutracer_native_probe`); C consumers link `mutracer`
-instead of `mutracer_native_probe`. The CMake target names are unchanged.
-
 ### Precompiled C SDK
 
-Extract the SDK archive for your OS and CPU architecture, then set
+Download `MuTracer-SDK-VERSION-PLATFORM` for macOS arm64, Linux x64 or Windows x64 from the
+[native releases](https://github.com/pissang/mutracer/releases?q=native-v&expanded=true).
+Extract the archive, then set
 `CMAKE_PREFIX_PATH` to its root. You need CMake 3.20+ and a C compiler; Node,
 npm, scriptc and Rust are not required.
 
@@ -74,7 +79,7 @@ executable or add that directory to `PATH`.
 
 ### Build from source
 
-Requirements: Node with the project's npm dependencies, stable Rust, a C++20
+Build with Node 24+, the project's npm dependencies, stable Rust, a C++20
 compiler and scriptc 0.4.4 from `native/toolchain`. Windows also needs the
 [MSVC toolchain setup](CONTRIBUTING.md#windows). Linux shared SDK builds also
 require patchelf.
@@ -124,8 +129,7 @@ scene.add_mesh(Mesh::new(geometry, material))?;
 let engine = api::Engine::new(Default::default())?;
 let render = api::Render::new(&engine, api::RenderSettings {
     max_samples: 8,
-    size: api::RenderSize::Fixed { width: 64, height: 48 },
-    ..Default::default()
+    ..api::RenderSettings::fixed(64, 48)
 })?;
 engine.set_scene_object(&scene)?;
 engine.update()?;
@@ -275,12 +279,27 @@ Acceleration structures add build time and memory; any speedup depends on the
 scene and hardware. Coplanar or overlapping surfaces can resolve to different
 triangles in the two backends.
 
-Known issue: with Metal HWRT, a sample can occasionally see an empty scene or
-fail to accumulate without reporting an error. It has been observed at small
-render sizes while other applications use the GPU. It can cause an abnormal
-preview frame, a small bias in offline images and byte-level differences between
-runs; it is not detected or retried. For reproducible output, render twice and
-compare. Software rendering can also lose samples during GPU recovery.
+On macOS, Metal HWRT uses fragment shaders by default to reduce the risk
+of GPU resets when other apps are using the GPU. Other GPU workloads
+can experience longer waits during heavy renders. Caustic light tracing
+on this path needs an extra 16 bytes per light photon per target.
+To switch back to compute shaders for troubleshooting, set
+`MUTRACER_METAL_FRAGMENT_HWRT=0` before starting the application.
+This setting has no effect on software traversal or other backends.
+
+Both Metal HWRT paths can automatically group long paths to speed up later
+renders of similar views. The first render can take longer, and grouping
+can use an extra 64–512 MiB per target. For one-off images or limited
+GPU memory, set `MUTRACER_NATIVE_VOLUME_CONTINUATION=off` before startup
+to disable automatic grouping.
+
+Metal HWRT can miss intersections even when the GPU reports success. The SDK
+can [retry interrupted work](docs/context.md#jobs) after a detected miss
+or a reported tracing hang. On observed Metal queues, saving completed
+samples for recovery uses additional GPU memory and bandwidth.
+
+Short bursts of misses can escape detection and produce incorrect images.
+For critical output, compare independent renders or use software BVH traversal.
 
 ## Limitations
 

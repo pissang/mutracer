@@ -200,6 +200,30 @@ describe('WGPURayTracePass output resource lifetime', () => {
     pass.dispose();
   });
 
+  it('isolates adaptive target textures and releases them with their owner', () => {
+    const device = {
+      createBuffer: () => ({destroy: vi.fn()}),
+      createTexture: vi.fn(({size}) => ({width: size[0], height: size[1], destroy: vi.fn()})),
+      createSampler: () => ({}), queue: {writeBuffer() {}, writeTexture() {}}
+    };
+    const pass = new WGPURayTracePass(device as unknown as GPUDevice);
+    const first = {}, second = {};
+    const map = {width: 16, height: 16, data: new Float32Array(256)};
+    pass.useTarget(first);
+    pass.setAdaptiveSamplingTargets(map);
+    const firstTexture = device.createTexture.mock.results.at(-1)!.value;
+    pass.useTarget(second);
+    expect(pass.getTargetMemoryBytes(second)).toBe(0);
+    pass.setAdaptiveSamplingTargets(map);
+    const secondTexture = device.createTexture.mock.results.at(-1)!.value;
+    expect(secondTexture).not.toBe(firstTexture);
+    pass.releaseTarget(first);
+    expect(firstTexture.destroy).toHaveBeenCalledOnce();
+    expect(secondTexture.destroy).not.toHaveBeenCalled();
+    pass.dispose();
+    expect(secondTexture.destroy).toHaveBeenCalledOnce();
+  });
+
   it('grows a stale empty Materials buffer to one WGSL material element', () => {
     const staleBuffer = { size: 200, destroy: vi.fn() };
     const mapped = new ArrayBuffer(400);

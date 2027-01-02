@@ -1,5 +1,4 @@
-/** Mode indices understood by applyToneMapping. */
-export const TONE_MAPPING_MODES: Readonly<Record<string, number>> = {agx: 0, aces: 1, cineon: 2, reinhard: 3, linear: 4};
+import {agxToneMapping} from '../agxShader.js';
 
 export const linearToSrgbDefine = /* wgsl */ `
 fn linearToSrgb(color: vec3f) -> vec3f {
@@ -42,40 +41,7 @@ fn acesToneMapping(inputColor: vec3f) -> vec3f {
   let color = inputMatrix * (inputColor / 0.6);
   return clamp(outputMatrix * rrtAndOdtFit(color), vec3f(0.0), vec3f(1.0));
 }
-fn agxDefaultContrastApprox(value: vec3f) -> vec3f {
-  let value2 = value * value;
-  let value4 = value2 * value2;
-  return 15.5 * value4 * value2 - 40.14 * value4 * value
-    + 31.96 * value4 - 6.868 * value2 * value
-    + 0.4298 * value2 + 0.1191 * value - 0.00232;
-}
-fn agxToneMapping(inputColor: vec3f) -> vec3f {
-  let linearRec2020ToLinearSrgb = mat3x3f(
-    vec3f(1.6605, -0.1246, -0.0182),
-    vec3f(-0.5876, 1.1329, -0.1006),
-    vec3f(-0.0728, -0.0083, 1.1187)
-  );
-  let linearSrgbToLinearRec2020 = mat3x3f(
-    vec3f(0.6274, 0.0691, 0.0164),
-    vec3f(0.3293, 0.9195, 0.0880),
-    vec3f(0.0433, 0.0113, 0.8956)
-  );
-  let insetMatrix = mat3x3f(
-    vec3f(0.856627153315983, 0.137318972929847, 0.11189821299995),
-    vec3f(0.0951212405381588, 0.761241990602591, 0.0767994186031903),
-    vec3f(0.0482516061458583, 0.101439036467562, 0.811302368396859)
-  );
-  let outsetMatrix = mat3x3f(
-    vec3f(1.1271005818144368, -0.1413297634984383, -0.14132976349843826),
-    vec3f(-0.11060664309660323, 1.157823702216272, -0.11060664309660294),
-    vec3f(-0.016493938717834573, -0.016493938717834257, 1.2519364065950405)
-  );
-  var color = insetMatrix * (linearSrgbToLinearRec2020 * inputColor);
-  color = clamp((log2(max(color, vec3f(1e-10))) + 12.47393) / 16.5, vec3f(0.0), vec3f(1.0));
-  color = outsetMatrix * agxDefaultContrastApprox(color);
-  color = pow(max(color, vec3f(0.0)), vec3f(2.2));
-  return clamp(linearRec2020ToLinearSrgb * color, vec3f(0.0), vec3f(1.0));
-}
+${agxToneMapping()}
 fn applyToneMapping(color: vec3f) -> vec3f {
   let toneMappingMode = i32(toneMappingParams.x);
   if (toneMappingMode == 1) { return acesToneMapping(color); }
@@ -102,10 +68,14 @@ fn gradeColor(inputColor: vec3f) -> vec3f {
 }
 `;
 
-export function createComposeMain(sdrEncoding: 'gamma22' | 'srgb' = 'srgb'): string {
+export function createComposeMain(sdrEncoding: 'gamma22' | 'srgb' = 'srgb', region = false,
+  {temporalCoverage = false, toneLayout = 'separate'}: {temporalCoverage?: boolean; toneLayout?: 'packed' | 'separate'} = {}
+): string {
   return /* wgsl */ `
 
-var finalColor = load_colorTex(uv, 0);
+${toneLayout === 'packed' ? `let exposure = toneMappingParams.z;
+let hdrOutputEnabled = toneMappingParams.w;
+` : ''}var finalColor = load_colorTex(uv, 0);
 var bloomTexel = vec4(0.0);
 if (bloomIntensity > 0.0) {
   bloomTexel = load_bloomTex(uv, 0) * bloomIntensity;
@@ -113,7 +83,7 @@ if (bloomIntensity > 0.0) {
 }
 
 var gradedColor = gradeColor(finalColor.rgb * exposure);
-let vignetteEdge = smoothstep(0.2, 0.72, distance(vec2f(uv) / vec2f(colorTexRegion()), vec2f(0.5)));
+let vignetteEdge = smoothstep(0.2, 0.72, distance(${region ? 'select(vec2f(uv) / vec2f(colorTexRegion()), (vec2f(uv) + rasterWindow.xy) / max(rasterWindow.zw, vec2f(1.0)), rasterWindow.z > 0.0)' : 'vec2f(uv) / vec2f(colorTexRegion())'}, vec2f(0.5)));
 gradedColor *= 1.0 - toneMappingParams.y * vignetteEdge;
 let hdrOutput = hdrOutputEnabled > 0.5;
 if (!hdrOutput) {
@@ -127,11 +97,11 @@ let encodedDisplay = select(
 var displayColor = encodedDisplay;
 if (flatBackgroundColor.a > 0.5) {
   let surfaceCoverage = clamp(
-    load_flatBackgroundMaskTex(uv, 0).a,
+    ${temporalCoverage ? 'select(load_flatBackgroundMaskTex(uv, 0).a, finalColor.a, useTemporalCoverage > .5)' : 'load_flatBackgroundMaskTex(uv, 0).a'},
     0.0,
     1.0
   );
-  let flatBackgroundDisplay = linearToSrgb(max(flatBackgroundColor.rgb, vec3f(0.0)));
+${temporalCoverage ? '  if (useTemporalCoverage > .5) { finalColor.a = 1.; }\n' : ''}  let flatBackgroundDisplay = linearToSrgb(max(flatBackgroundColor.rgb, vec3f(0.0)));
   displayColor = mix(flatBackgroundDisplay, encodedDisplay, surfaceCoverage);
   if (bloomIntensity > 0.0) {
     var unbloomedColor = gradeColor(
@@ -228,7 +198,9 @@ let rawAlbedo = load_flatBackgroundMaskTex(uv, 0);
 var compositeAlbedo = rawAlbedo.rgb;
 if (shadowCatcherEnabled > 0.5 && flatBackgroundColor.a < 0.5) {
   let coverage = clamp(load_shadowCatcherTex(uv, 0).r, 0.0, 1.0);
-  let background = load_catcherBackgroundTex(uv, 0);
+  // A previous progressive denoise can correct the displayed background.
+  // Keep its radiance out of the next filter's reflectance guide.
+  let background = load_guideBackgroundTex(uv, 0);
   if (coverage > 0.0 && background.a > 0.0) {
     var backgroundAlbedo = gradeColor(background.rgb / background.a * exposure);
     backgroundAlbedo *= 1.0 - toneMappingParams.y * vignetteEdge;
@@ -261,7 +233,17 @@ output.color = vec4f(select(vec3f(0.0), encoded, alpha > 0.0), alpha);
 export const compositeDenoiseDisplayMain = createCompositeDenoiseDisplayMain();
 
 // Shared hit normalization; CPU readback retains its f32 reference path.
-export const hdrResolveWGSL = /* wgsl */ `
+// A solid backdrop is composited in display space. Remove only primary
+// misses from the sample sum before averaging the surface and filtering it.
+export const foregroundWGSL = /* wgsl */ `
+fn foreground_sum(rgb: vec3f, total: f32, hit: f32, sky: vec3f) -> vec3f {
+  if (hit >= total || all(sky == vec3f(0.0))) { return rgb; }
+  if (hit <= 0.0) { return vec3f(0.0); }
+  return max(rgb - (total - hit) * sky, vec3f(0.0));
+}
+`;
+
+export const hdrResolveWGSL = /* wgsl */ `${foregroundWGSL}
 fn hdr_resolve_component(color: f32, count: f32, hit: f32, minimum_count: f32, rgb: bool) -> f32 {
 if (count <= 0.0) {
 return 0.0;

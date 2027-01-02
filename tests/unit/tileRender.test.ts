@@ -5,25 +5,10 @@ import {
   makeTileRenderWithPredict
 } from '../../src/renderer/TileRender';
 
-describe('WebGL tile rendering', () => {
-  it('starts 720p as a single tile on a modern device', () => {
-    const gl = {
-      MAX_RENDERBUFFER_SIZE: 0x84e8,
-      getParameter: () => 16384
-    } as unknown as WebGL2RenderingContext;
-    const tileRender = makeTileRender(gl);
-    tileRender.setSize(1280, 720);
 
-    const tile = tileRender.nextTile(16);
-    expect(tile.columns * tile.rows).toBe(1);
-  });
-
+describe('wall-clock tile rendering', () => {
   it('does not use a scene-update stall as the first tile measurement after reset', () => {
-    const gl = {
-      MAX_RENDERBUFFER_SIZE: 0x84e8,
-      getParameter: () => 16384
-    } as unknown as WebGL2RenderingContext;
-    const renderers = [makeTileRender(gl), makeTileRender(gl)];
+    const renderers = [makeTileRender(), makeTileRender()];
     for (const tiles of renderers) {
       tiles.setSize(1280, 720);
       const first = tiles.nextTile(0);

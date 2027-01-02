@@ -1,11 +1,11 @@
-// Open vertexColors.html and vertexColors.html?webgl on a real GPU.
+// Open vertexColors.html on a real GPU.
 import * as THREE from 'three';
 import { Engine, Render } from '../../src/main.js';
 import { THREESync } from '../../src/three.js';
 
 async function run() {
   const canvas = document.createElement('canvas'); document.body.append(canvas);
-  const engine = new Engine({ canvas, backend: location.search.includes('webgl') ? 'webgl' : 'webgpu' });
+  const engine = new Engine({ canvas, backend: 'webgpu' });
   engine.display.setSize(32, 24);
   const render = new Render(engine);
   const source = new THREE.Scene();
@@ -28,7 +28,7 @@ async function run() {
   };
   // Compare the same decoded RGB: quantization changes physical material
   // sampling as well as output values, so an output-only tolerance is insufficient.
-  const decoded = (...rgb: [number, number, number]) => rgb.map(value => engine.backend === 'webgpu' ? Math.round(value * 255) / 255 : value) as [number, number, number];
+  const decoded = (...rgb: [number, number, number]) => rgb.map(value => Math.round(value * 255) / 255) as [number, number, number];
   const rgb = [.25, .5, .75];
   const color = new THREE.Float32BufferAttribute(Array.from({ length: 4 }, () => rgb).flat(), 3);
   try {

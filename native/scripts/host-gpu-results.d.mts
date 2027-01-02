@@ -1,3 +1,4 @@
+export function manualHostGpuTestSkips(listed: readonly string[], env: Readonly<Record<string, string | undefined>>): Map<string, string>;
 export function hwrtLoopIterations(value?: string): number;
 export function classifyHostGpuResult(
  test: string,

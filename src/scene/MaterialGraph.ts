@@ -25,7 +25,10 @@ export interface MaterialGraphNode {
     /** Output type (source type for separate2/3/4; color4 for gltf_colorimage). */ type: MaterialGraphType;
     /** Authored inputs. Omitted inputs use node defaults. Default empty. */ inputs?: Readonly<Record<string, MaterialGraphInput>>;
 }
-/** OpenPBR camelCase surface inputs. Unconnected inputs retain the material's constants/maps. */
+/** OpenPBR camelCase surface inputs. Unconnected inputs retain the material's constants/maps.
+ * `coatNormal` takes a world-space vector and defaults to the unperturbed vertex normal or coat map.
+ * `shadowOpacity` overrides `opacity` only on shadow rays and follows the same alpha mode and maps.
+ * Without it, shadow rays use surface opacity. */
 export type MaterialGraphTerminal = Readonly<Partial<Record<MaterialGraphTerminalName, MaterialGraphConnection>>>;
 /** Initial graph description. */
 export interface MaterialGraphOptions {

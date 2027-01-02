@@ -61,13 +61,9 @@ and carry full RGB until then. The integrators trace that prefix once, checkpoin
 the path, material, auxiliary outputs and random-stream state at the first
 dispersive interaction, and replay only the wavelength-specific suffix for each
 channel. RGB results completed before any dispersion are reused for all three.
-WGSL replays the suffixes inside the flat, alpha, volume and guide paths; GLSL
-traces all three in one fragment invocation (`spectralPrefix.glsl.ts`). Images are
+WGSL replays the suffixes inside the flat, alpha, volume and guide paths. Images are
 the same as with independent paths; only the work is shared. MNEE keeps independent
 paths, because its connection solver can disperse before the camera boundary.
-
-Tracing three suffixes in one WebGL draw makes that draw about three times longer.
-See [WebGL 2 backend](./webgl.md) for the timeout risk this adds on large images.
 
 ## Direct-light resampling
 
@@ -80,7 +76,7 @@ underweight saturated red and blue light and raise their noise. Equal weights re
 that, but a strongly colored region can still converge more slowly in one channel
 than with independent per-channel paths; [sampling](../sampling.md) documents this
 caveat. Single-wavelength previews and non-dispersive renders keep the luminance
-target. WebGL draws one light candidate and has no reservoir.
+target.
 
 ## Short-wavelength IOR limit
 
@@ -110,13 +106,10 @@ paths, metamerism and predictive color. Clear glass and crystal under broad ligh
 closer to the spectral result, because their color comes mainly from refraction.
 
 Full spectral rendering would change the light, material, texture and medium data
-models, and requires RGB-to-spectrum upsampling in both shader backends and native.
+models, and requires RGB-to-spectrum upsampling in the renderer.
 
 ## Changing this code
 
-- Update WGSL and GLSL together. Both are generated from `spectrum.ts`; caustics are
-  WGSL only.
 - `spectralChannel` must be set wherever a path's wavelength is set.
 - `tests/unit/spectrum.test.ts` covers white balance, weight bounds, channel
-  distributions and the IOR limit. Check the image result on a real GPU in both
-  backends, as described in `AGENTS.md`.
+  distributions and the IOR limit. Check the image result on a real WebGPU device, as described in `AGENTS.md`.

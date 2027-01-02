@@ -3,13 +3,37 @@ use crate::Result;
 use std::sync::OnceLock;
 
 #[derive(Debug, serde::Deserialize, serde::Serialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct KeyLimits {
+    pub id_mask: usize,
+    pub instance_count: usize,
+    pub endpoint_mask: usize,
+    pub id_planes: u32,
+    pub endpoint_planes: u32,
+}
+
+#[derive(Debug, serde::Deserialize, serde::Serialize, PartialEq)]
 pub(crate) struct Sources {
+    pub windows: std::collections::BTreeMap<String, String>,
+    pub adaptive_windows: std::collections::BTreeMap<String, String>,
+    pub blur_group: u32,
+    pub key_limits: KeyLimits,
+    pub reuse: [u32; 2],
+    pub temporal: std::collections::BTreeMap<String, String>,
+    pub exposure: [String; 2],
     pub bloom: String,
     pub auxiliary: String,
     pub normalize: String,
     pub frame_resolve: String,
+    pub frame_viewport_resolve: String,
+    pub viewport_jitter: Vec<[f32; 2]>,
+    pub viewport_jitter_max_samples: u32,
+    pub viewport_history_detail: String,
     pub oidn_composition: [String; 2],
     pub oidn_display: String,
+    pub region_display: [String; 2],
+    pub region_composition: [String; 2],
+    pub region_composition_hdr: [String; 2],
     pub bloom_levels: usize,
     pub bloom_plan: Vec<(usize, usize, usize, usize, f32, f32)>,
     /// EASU color, area downsample, guided detail, albedo guides, tone table and albedo fit.
@@ -19,6 +43,7 @@ pub(crate) struct Sources {
     pub easu_detail: [f32; 7],
     pub tone_lut_size: u32,
     /// Default and display-resolution AOV entry points of the path tracer.
+    pub aov_trace_hwrt: [String; 2],
     pub aov_trace: [String; 2],
 }
 unsafe extern "C" {
@@ -58,10 +83,16 @@ pub(crate) fn sources() -> Result<&'static Sources> {
 fn shared_postprocess_sources_validate_and_match_js() {
     let sources = sources().unwrap();
     for source in [
+        &sources.windows["windowGuides"],
+        &sources.temporal["packGuides"],
+        &sources.exposure[0],
+        &sources.exposure[1],
         &sources.bloom,
         &sources.auxiliary,
         &sources.normalize,
         &sources.frame_resolve,
+        &sources.frame_viewport_resolve,
+        &sources.viewport_history_detail,
         &sources.oidn_display,
         &sources.oidn_composition[0],
         &sources.oidn_composition[1],
@@ -79,6 +110,21 @@ fn shared_postprocess_sources_validate_and_match_js() {
         )
         .validate(&module)
         .unwrap();
+    }
+    for source in sources
+        .temporal
+        .values()
+        .chain(sources.windows.values())
+        .chain(sources.adaptive_windows.values())
+    {
+        let module = naga::front::wgsl::parse_str(source)
+            .unwrap_or_else(|error| panic!("{}", error.emit_to_string(source)));
+        naga::valid::Validator::new(
+            naga::valid::ValidationFlags::all(),
+            naga::valid::Capabilities::all(),
+        )
+        .validate(&module)
+        .unwrap_or_else(|error| panic!("{}", error.emit_to_string(source)));
     }
     let defaults = crate::api::EasuOptions::default();
     assert_eq!(

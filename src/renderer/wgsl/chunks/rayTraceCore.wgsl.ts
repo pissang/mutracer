@@ -1,3 +1,5 @@
+import {mapBindings} from './mapSampling.wgsl.js';
+import {MAX_VOLUMES} from '../../../scene/SceneVolume.js';
 import type {MaterialShaderHooks} from '../materialShaderHooks.js';
 import {vertexAttributeReaders} from './vertexAttributes.wgsl.js';
 import { materialBufferWgsl } from '../../materialLayoutSchema.js';
@@ -15,27 +17,37 @@ import {
 export default function rayTraceCore({
   // Independent mapInfo starts with image width, height and binding-array index.
   materialHooks = {},
+  lightTree = false,
   independentTextures = false,
   compactVertices = false,
   runtimeVertexLayout = false,
   hasAnisotropyDirections = true,
   hasCoatNormals = false,
+  hasVolumes = false,
+  hasVolumeNoise = false,
   hasSceneAlpha = true,
   cameraProjectionInverse = false,
+  rasterWindow = cameraProjectionInverse,
   analyticLightStorage = false,
   caustics = false,
+  radianceOutputs = false,
   lightCapabilities = ALL_LIGHT_SHADER_CAPABILITIES
 }: {
   materialHooks?: MaterialShaderHooks;
+  lightTree?: boolean;
   independentTextures?: boolean;
   compactVertices?: boolean;
   runtimeVertexLayout?: boolean;
   hasAnisotropyDirections?: boolean;
   hasCoatNormals?: boolean;
+  hasVolumes?: boolean;
+  hasVolumeNoise?: boolean;
   hasSceneAlpha?: boolean;
   cameraProjectionInverse?: boolean;
+  rasterWindow?: boolean;
   analyticLightStorage?: boolean;
   caustics?: boolean;
+  radianceOutputs?: boolean;
   lightCapabilities?: number;
 }) {
   // Keep the direction word in this position: specialized u32 bit 0 selects
@@ -48,6 +60,11 @@ const RAY_MAX_DISTANCE = 9999.0;
 const STANDARD = 0;
 const UNLIT = ${UnlitMaterial};
 const SHADOW_CATCHER = ${ShadowCatcherMaterial};
+// Alpha is stochastic coverage. Camera rays never see a shadow catcher, so
+// its alpha covers only secondary rays.
+fn alphaCoverageMaterial(materialType: i32, fromEye: bool) -> bool {
+  return materialType == STANDARD || materialType == UNLIT || (!fromEye && materialType == SHADOW_CATCHER);
+}
 
 const RECT_LIGHT = ${CONSTANT_RECT_LIGHT};
 const SPHERE_LIGHT = ${CONSTANT_SPHERE_LIGHT};
@@ -65,7 +82,9 @@ const HAS_SCENE_EMISSIVE_LIGHT = ${(lightCapabilities & LIGHT_SHADER_CAPABILITIE
 
 struct Ray {
   o: vec3f,
+  tMin: f32,
   d: vec3f,
+  minOrder: i32,
 };
 
 struct SurfaceInteraction {
@@ -76,11 +95,14 @@ struct SurfaceInteraction {
   albedoSampled: bool,
 
   normal: vec3f, // material shading normal
+  rayT: f32,
 ${hasCoatNormals ? /* wgsl */ `
   coatNormal: vec3f, // independent, built before base normal mapping
 ` : ''}
   vertexNormal: vec3f, // interpolated mesh normal before normal mapping
-  shadowOffset: vec3f, // smooth-surface offset for direct-light shadow rays
+  sourceOrder: i32,
+  shadowOffset: vec3f, // smooth-surface offset for direct-light shadow rays${hasVolumes ? /* wgsl */ `
+  volumeSuppressed: bool,` : ''}
 
   faceNormal: vec3f, // normal of the triangle
   hit: bool,
@@ -105,7 +127,7 @@ ${hasAnisotropyDirections ? /* wgsl */ `
   // RGB channel a spectral path carries, 1 to 3. Zero keeps full RGB.
   spectralChannel: i32,
 
-  mediumType: i32,
+  mediumType: i32,${materialHooks.compactHit ? '\n  barycentricZ: f32,' : ''}
   mediumExtinction: vec3f,
   mediumScattering: vec3f,
   mediumAnisotropy: f32,
@@ -189,9 +211,11 @@ ${hasCoatNormals ? /* wgsl */ `
   thinWalled: bool,
 };
 
-struct Path {
+struct Path {${hasVolumes ? /* wgsl */ `
+  volumeScattered: bool,` : ''}
   // Sticky for this path: an SSS walk must retain its chance to reach the boundary.
   scatteringMediumEntered: bool,
+  hitLight: bool,
   ray: Ray,
   li: vec3f,
   alpha: f32,
@@ -200,7 +224,7 @@ struct Path {
   abort: bool,
   scatteringPdf: f32,
   scatteringIsDelta: bool,
-  isNextRefraction: bool,${caustics ? /* wgsl */ `
+  isNextRefraction: bool,${lightTree ? '\n  lightTreeOrigin: vec3f,' : ''}${caustics ? /* wgsl */ `
   causticK: u32,
   causticSingleT: bool,
   causticReceiverPrimary: bool,
@@ -208,7 +232,22 @@ struct Path {
   causticPhotonReceiver:bool,
   causticMneeReceiver: bool,` : ''}
 };
+// Keep the scattering ray fixed. Continue in increasing hit order, including
+// other surfaces at exactly the same distance, without a spatial offset.
+fn continueAlpha(ray: Ray, si: SurfaceInteraction) -> Ray {
+  return Ray(ray.o, si.rayT, ray.d, si.sourceOrder);
+}
+${radianceOutputs ? `
+var<private> primarySpecularDirect: vec3f;
+var<private> primaryContinuationStart: vec3f;
+var<private> primarySpecularFraction: vec3f;
 
+fn resetRadianceSplit() {
+  primarySpecularDirect = vec3f(0.0);
+  primaryContinuationStart = vec3f(0.0);
+  primarySpecularFraction = vec3f(0.0);
+}
+` : ''}
 struct LightSampleRec {
   normal: vec3f,
   emission: vec3f,
@@ -275,12 +314,23 @@ struct CameraUniform {
   viewProjectionInv: mat4x4<f32>,
   viewInv: mat4x4<f32>,
   apertureRadius: f32,
-  focusDistance: f32,${cameraProjectionInverse ? '\n  projectionInv: mat4x4<f32>,' : ''}
+  focusDistance: f32,
+  metersPerUnit: f32,${cameraProjectionInverse ? '\n  projectionInv: mat4x4<f32>,' : ''}${rasterWindow ? '\n  rasterWindow: vec4f,' : ''}
 };
 
-struct RayTraceUniform {
+${hasVolumes ? /* wgsl */ `struct VolumeRecord {
+  worldToLocal: mat4x4f,
+  colorAnisotropy: vec4f,
+  params: vec4f,${hasVolumeNoise ? /* wgsl */ `
+  noiseSizeOctaves: vec4f,
+  noiseOffsetCoverage: vec4f,
+  noiseParams: vec4f,` : ''}
+}
+` : ''}struct RayTraceUniform {
   outputSize: vec2f,
   sampleCount: f32,
+  // Nonzero selects the OIDN metal guide rule (docs/technical/metal-denoising-guides.md).
+  reflectedMetalGuides: u32,
   scaleOffset: vec4f,
   lightsCount: i32,
   transmissiveOutputAlphaMin: f32,
@@ -314,7 +364,9 @@ struct RayTraceUniform {
   shadowCatcherChoiceCount: i32,
   environmentRotation: mat4x4f,
   backgroundMapTransform: vec4f,
-  backgroundMapRotation: mat4x4f,${runtimeVertexLayout ? '\n  vertexLayout0: vec4i,\n  vertexLayout1: vec4i,' : ''}
+  backgroundMapRotation: mat4x4f,${runtimeVertexLayout ? '\n  vertexLayout0: vec4i,\n  vertexLayout1: vec4i,' : ''}${hasVolumes ? /* wgsl */ `
+  volumeCount: i32,
+  volumeRecords: array<VolumeRecord, ${MAX_VOLUMES}>,` : ''}
 }
 
 // Buffers
@@ -325,12 +377,7 @@ ${vertexAttributeReaders(compactVertices, hasAnisotropyDirections)}
 @group(0) @binding(3) var<storage, read> materialsBuffer: array<MaterialBuffer>;
 
 // Textures
-@group(1) @binding(0) var mapSampler: sampler;
-@group(1) @binding(1) var map: ${independentTextures ? 'binding_array<texture_2d<f32>>' : 'texture_2d_array<f32>'};
-// The first NUM_MAPS entries contain atlas placement; the second half stores
-// per-texture UV scale/offset; the third block stores the UV channel in x.
-@group(1) @binding(3) var<${independentTextures ? 'storage, read' : 'uniform'}> mapInfo: array<vec4f, NUM_MAPS * 3>;
-@group(1) @binding(4) var envMap: texture_2d<f32>;
+${mapBindings(independentTextures)}@group(1) @binding(4) var envMap: texture_2d<f32>;
 @group(1) @binding(5) var envMapDistribution: texture_2d<f32>;
 @group(1) @binding(6) var backgroundMap: texture_2d<f32>;
 @group(1) @binding(8) var lightSamplingData: texture_2d<f32>;
@@ -386,9 +433,31 @@ fn evaluateSpotEmissionMultiplier(light: Light, lightToSurface: vec3f) -> f32 {
 @group(2) @binding(2) var<${analyticLightStorage ? 'storage, read' : 'uniform'}> analyticLights: array<Light${analyticLightStorage ? '' : ', NUM_UNIFORM_LIGHTS'}>;
 // TODO uniform must be aligned to 16 bytes.
 
+// Passing a pointer to a nested Ray to a function is not portable to SPIR-V.
+fn makeRay(origin: vec3f, direction: vec3f) -> Ray {
+  return Ray(origin, 0.0, direction, -1);
+}
+
 fn initRay(ray: ptr<function, Ray>, origin: vec3f, direction: vec3f) {
-  (*ray).o = origin;
-  (*ray).d = direction;
+  *ray = makeRay(origin, direction);
 }
 `;
 }
+
+// Query loops retain one live vertex in a function array. The uniform index
+// is zero for the guard value of four; its second slot keeps the value
+// addressable across traversal and shading instead of expanding every field
+// into loop-carried PHIs. Direct templates use their original locals.
+export const primaryVariablesFor = (interaction = 'si', storage = 'var si: SurfaceInteraction;', materialStorage = 'var ma: OpenPbrResolvedMaterial;') => /* wgsl */ `
+  ${storage}
+  ${materialStorage}
+  ${interaction}.albedoSampled = false;
+  ${interaction}.triangleIndex = -1;
+  ${interaction}.instanceIndex = -1;
+  ${interaction}.mediumType = 0;
+  ${interaction}.mediumExtinction = vec3f(0.0);
+  ${interaction}.mediumScattering = vec3f(0.0);
+  ${interaction}.mediumAnisotropy = 0.0;
+  ${interaction}.barycentrics = vec2f(0.0);
+
+`;

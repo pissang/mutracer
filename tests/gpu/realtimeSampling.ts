@@ -3,7 +3,7 @@ import {Camera, Engine, Mesh, OpenPBRMaterial, Render, RenderLoop, SphereLight, 
 const frame = () => new Promise<void>(resolve => requestAnimationFrame(() => resolve()));
 
 /** Fixed-scene throughput, pixel equivalence and idle-to-drag latency probe. */
-export async function measureRealtimeSampling(backend: 'webgpu' | 'webgl' = 'webgpu', width = 1280, height = 800, samples = 256) {
+export async function measureRealtimeSampling(backend: 'webgpu' = 'webgpu', width = 1280, height = 800, samples = 256) {
   const canvas = document.createElement('canvas'); document.body.append(canvas);
   const engine = new Engine({canvas, backend}); engine.display.setSize(width, height);
   const camera = new Camera({projection: 'perspective'});
@@ -17,12 +17,7 @@ export async function measureRealtimeSampling(backend: 'webgpu' | 'webgl' = 'web
   try {
     await engine.init();
     engine.device?.addEventListener('uncapturederror', event => errors.push((event as GPUUncapturedErrorEvent).error.message));
-    const waitGpu = () => {
-      if (engine.device) return engine.device.queue.onSubmittedWorkDone();
-      // Synchronize GPU completion for WebGL latency measurements as well.
-      (canvas.getContext('webgl2') as WebGL2RenderingContext).finish();
-      return Promise.resolve();
-    };
+    const waitGpu = () => engine.device!.queue.onSubmittedWorkDone();
     const tick = () => {if (loop.tick() === 'error') throw engine.lastError;};
     async function finish() {
       for (let i = 0; i < 4000; i++) {tick(); if (loop.status === 'finished') {await waitGpu(); return;} await frame();}

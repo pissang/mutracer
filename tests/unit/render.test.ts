@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import Render from '../../src/Render';
+import Render, {type RenderOptions} from '../../src/Render';
 import { cameraFocalLength } from '../../src/renderer/cameraLens';
 import { renderFixture } from '../helpers/renderPipeline';
 
@@ -36,6 +36,43 @@ describe('independent Render', () => {
     expect([pixels.width, pixels.height, pixels.data.length]).toEqual([1000, 390, 1000 * 390 * 4]);
     expect([...pixels.data.subarray(0, 2)]).toEqual([4, 5]);
     expect([...pixels.data.subarray(-4, -2)]).toEqual([1003, 394]);
+    engine.dispose();
+  });
+
+  it('rejects regions without compatible, enclosing fixed dimensions', async () => {
+    const {engine} = renderFixture();
+    const region = {x: 5, y: 7, width: 9, height: 11};
+    for (const options of [
+      {region}, {width: 100, height: 100, resolutionScale: 1, region},
+      {width: 100, height: 100, region: {...region, x: -1}},
+      {width: 100, height: 100, region: {...region, y: 7.5}},
+      {width: 100, height: 100, region: {...region, width: 96}},
+      {width: 100, height: 100, region: {...region, height: 0}},
+      {width: 100, height: 100, aovResolution: 'display', region},
+      {width: 100, height: 100, adaptiveResolution: {targetFrameMs: 30, minScale: .5}, region},
+      {width: 100, height: 100, caustics: {photonMapping: true}, region},
+    ]) expect(() => new Render(engine, options as RenderOptions)).toThrow();
+    const render = new Render(engine, {width: 100, height: 100, region});
+    region.x = 0;
+    expect(render.region!.x).toBe(5);
+    await expect(render.converge({samples: 8, adaptiveSampling: {}})).rejects.toThrow('offline adaptive sampling');
+    await expect(render._readOfflineGeometry()).rejects.toThrow('Offline geometry is not supported for render regions.');
+    engine.dispose();
+  });
+
+  it('reads an off-center crop on the aligned full-frame grid', async () => {
+    const {engine, targets} = renderFixture({backend: 'webgpu'});
+    const region = {x: 51, y: 28, width: 10, height: 20};
+    const render = new Render(engine, {width: 117, height: 89, region});
+    render.refine();
+    const target = targets[0];
+    const width = 32, height = 64;
+    const data = Float32Array.from({length: width * height * 4}, (_, i) => i);
+    target.readOutput = vi.fn(async () => ({width, height, data}));
+    const pixels = await render.readPixels('hdr');
+    expect([pixels.width, pixels.height]).toEqual([10, 20]);
+    expect([...pixels.data.subarray(0, 4)]).toEqual([4000, 4001, 4002, 4003]);
+    expect([...pixels.data.subarray(-4)]).toEqual([6468, 6469, 6470, 6471]);
     engine.dispose();
   });
 
@@ -90,6 +127,27 @@ describe('independent Render', () => {
     next(2000); next(5); expect(preview.width).toBe(50);
     engine.dispose();
   });
+  it('filters a display stall but responds to sustained latency and a changed preview budget', () => {
+    const frame = adaptiveFrames(); let now = 0;
+    vi.spyOn(performance, 'now').mockImplementation(() => now);
+    const {engine, camera} = renderFixture({frameTimeMs: 2});
+    const render = new Render(engine, {maxSamples: 1, adaptiveResolution: {targetFrameMs: 20, minScale: .25}});
+    const move = (delay: number) => {
+      camera.position = [now, 0, 0]; engine.update(); render.refine();
+      now += delay; frame();
+      return render.width;
+    };
+    for (const delay of [20, 20, 20, 20, 20, 400, 20, 20, 20, 20, 20]) expect(move(delay)).toBe(800);
+    for (let i = 0; i < 3; i++) move(80);
+    expect(move(20)).toBe(400);
+    for (let i = 0; i < 5; i++) move(20);
+    render.adaptiveResolution = {targetFrameMs: 5, minScale: .25};
+    move(20);
+    expect(move(5)).toBe(200);
+    render.adaptiveResolution = {targetFrameMs: 5, minScale: .75};
+    expect(move(5)).toBe(600);
+    engine.dispose();
+  });
   it('honors an explicit adaptive minimum and cancels scheduled feedback on disposal', () => {
     const frame = adaptiveFrames(); let now = 0;
     vi.spyOn(performance, 'now').mockImplementation(() => now);
@@ -121,7 +179,7 @@ describe('independent Render', () => {
     a.refine(); expect(a.samples).toBe(4); expect(() => c.refine()).toThrow('disposed');
     engine.dispose();
   });
-  it.each(['webgpu', 'webgl'] as const)('publishes only complete tiled samples across repeated refines (%s)', backend => {
+  it.each(['webgpu'] as const)('publishes only complete tiled samples across repeated refines (%s)', backend => {
     const {engine, targets} = renderFixture({tiles: 3, backend}); const render = new Render(engine);
     render.refine(); render.refine(); expect(render.samples).toBe(0);
     expect(engine.display.present(render)).toBeUndefined();
@@ -224,10 +282,7 @@ describe('independent Render', () => {
     expect(render.gpuSampleTimeMs).toBe(2); expect(await render.whenReadyToRefine()).toBe(true);
     render.dispose(); expect(() => render.whenReadyToRefine()).toThrow('disposed'); engine.dispose();
   });
-  it('returns false on WebGL without waiting for display or denoising work', async () => {
-    const {engine} = renderFixture({backend: 'webgl'}); const render = new Render(engine);
-    render.refine(); expect(await render._whenReadyToRefine()).toBe(false); engine.dispose();
-  });
+
 
   it.each([0, -1, NaN, Infinity])('rejects an invalid realtime queue budget (%s) and restores subsequent calls', targetBatchTimeMs => {
     const {engine} = renderFixture(); const render = new Render(engine);
@@ -282,18 +337,113 @@ describe('converge selects one render', () => {
     expect((await a.readPixels()).data.slice(0, 2)).toEqual(new Float32Array([2, 4]));
     a.refine(); expect(a.samples).toBe(1); expect(operations.filter(o => o.kind === 'draw').at(-1)?.camera?.position).toEqual([0, 0, 0]); engine.dispose();
   });
+  it('resumes offline sampling on a trace receipt without polling or crediting it early', async () => {
+    const {engine, targets} = renderFixture({tiles: 2});
+    const render = new Render(engine);
+    render.refine();
+    const target = targets[0], waiting = Promise.withResolvers<void>(), ready = Promise.withResolvers<void>();
+    target.pendingTraceChecks = () => { waiting.resolve(); return ready.promise; };
+    const progress: number[] = [];
+    vi.useFakeTimers();
+    try {
+      const run = render.converge({samples: 4, onProgress: p => progress.push(p.samples)});
+      await waiting.promise;
+      await vi.advanceTimersByTimeAsync(1);
+      expect(progress).toEqual([0]);
+      ready.resolve();
+      await run;
+      expect(progress).toEqual([0, 4]);
+      expect(vi.getTimerCount()).toBe(0);
+    } finally { vi.useRealTimers(); engine.dispose(); }
+  });
+
+  it('can abort or time out with a stalled receipt', async () => {
+    const {engine, targets} = renderFixture({tiles: Infinity});
+    const render = new Render(engine), controller = new AbortController();
+    render.refine();
+    const waiting = Promise.withResolvers<void>();
+    targets[0].pendingTraceChecks = () => { waiting.resolve(); return new Promise(() => {}); };
+    try {
+      const run = render.converge({samples: 1, signal: controller.signal});
+      await waiting.promise;
+      controller.abort(new Error('stop sampling'));
+      await expect(run).rejects.toThrow('stop sampling');
+      await expect(render.converge({samples: 1, timeoutMs: 5})).rejects.toThrow('Timed out');
+      expect(render.samples).toBe(0);
+    } finally { engine.dispose(); }
+  });
+
+  it('allows queued temporal capture while public convergence waits for the GPU', async () => {
+    const {engine} = renderFixture({backend: 'webgpu'});
+    const render = new Render(engine, {maxSamples: 1});
+    const detach = render._attachTemporal([]);
+    const submitted = Promise.withResolvers<void>();
+    const done = Promise.withResolvers<undefined>();
+    const fence = vi.spyOn(engine.device!.queue, 'onSubmittedWorkDone').mockImplementation(() => {
+      submitted.resolve();
+      return done.promise;
+    });
+    try {
+      await render._submitTemporalSamples(1, 7);
+      expect(render.converged).toBe(true);
+      expect(render._temporalMetadata.sampleSequenceOffset).toBe(7);
+      expect(fence).not.toHaveBeenCalled();
+
+      let completed = false;
+      const publicConvergence = render.converge({samples: 1}).then(() => { completed = true; });
+      await submitted.promise;
+      expect(completed).toBe(false);
+      done.resolve(undefined);
+      await publicConvergence;
+    } finally {
+      done.resolve(undefined);
+      detach();
+      engine.dispose();
+    }
+  });
+
   it('rejects an engine input update and permits the other render to use it', async () => {
     const {engine, camera} = renderFixture(); const a = new Render(engine), b = new Render(engine);
     await expect(a.converge({samples: 4, onProgress: () => {camera.position = [3, 2, 1]; engine.update();}})).rejects.toThrow('inputs changed');
     expect(a.status).toBe('error'); b.refine(); expect(b.samples).toBe(1); engine.dispose();
   });
-  it('honors abort, timeout and WebGL adaptive fail-soft', async () => {
-    const {engine} = renderFixture({backend: 'webgl'}); const render = new Render(engine);
+
+  it('honors abort and timeout', async () => {
+    const {engine} = renderFixture(); const render = new Render(engine);
     const controller = new AbortController(); const reason = new Error('cancel'); controller.abort(reason);
     await expect(render.converge({samples: 4, signal: controller.signal})).rejects.toBe(reason);
-    const result = await render.converge({samples: 2, adaptiveSampling: {pilotSamples: 8}}); expect(result.adaptiveSampling).toBe(false); expect(result.samples).toBe(2);
     engine.dispose();
-    const f = renderFixture({tiles: Infinity}); const r = new Render(f.engine); await expect(r.converge({samples: 1, timeoutMs: 1})).rejects.toThrow('Timed out'); f.engine.dispose();
+    const f = renderFixture({tiles: Infinity}); const r = new Render(f.engine);
+    await expect(r.converge({samples: 1, timeoutMs: 1})).rejects.toThrow('Timed out');
+    f.engine.dispose();
+  });
+  it('uses uniform samples when adaptive sampling is explicitly disabled', async () => {
+    const {engine, targets} = renderFixture();
+    const render = new Render(engine);
+    const uniform = await render.converge({samples: 16});
+    expect(await render.converge({samples: 16, adaptiveSampling: false})).toEqual(uniform);
+    expect(targets[0].prepareOfflineAdaptiveSampling).not.toHaveBeenCalled();
+    engine.dispose();
+  });
+  it.each([true, {fixedBudget: true, pilotSamples: 4}] as const)(
+    'reuses fixed-budget beauty samples with stable ZSobol settings for %j', async adaptiveSampling => {
+    const {engine, targets} = renderFixture();
+    const render = new Render(engine, {width: 32, height: 16, samplingPattern: 'zsobol'});
+    render.refine();
+    const history = {width: 32, height: 16, tileSize: 8, columns: 4, rows: 2,
+      meanLuminance: new Float32Array(8), variance: Float32Array.of(9, 0, 1, 0, 0, 4, 0, 1),
+      sampleTargets: new Uint32Array(8)};
+    const target = targets[0];
+    vi.mocked(target.prepareOfflineAdaptiveSampling).mockResolvedValue({maximumTarget: 64, averageTarget: 64, history});
+    const result = await render.converge({samples: 64, sampleSequenceOffset: 57, adaptiveSampling});
+    expect(result).toMatchObject({pilotSamples: 48, averageSamplesPerPixel: 64, samples: 80, adaptiveSampling: true});
+    expect(target.setVarianceMoments).not.toHaveBeenCalledWith(true);
+    const batches = vi.mocked(target.setOfflineRenderOptions).mock.calls.filter(([v]) => v.samplesPerBatch);
+    expect(batches).toHaveLength(10);
+    expect(batches.every(([v]) => v.sampleSequenceOffset === 57)).toBe(true);
+    expect(vi.mocked(target.configure).mock.calls.slice(-2).map(([v]) => v.maxSamples)).toEqual([80, 80]);
+    expect(target.setAdaptiveSamplingTargets).toHaveBeenLastCalledWith(undefined);
+    engine.dispose();
   });
   it('runs the pilot on this target with a disjoint final sequence', async () => {
     const {engine, targets} = renderFixture(); const render = new Render(engine); render.refine();
@@ -308,6 +458,15 @@ describe('converge selects one render', () => {
 
 describe('converge batches', () => {
   afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); });
+  it('scopes square-root roulette to one offline render', async () => {
+    const {engine, targets} = renderFixture();
+    const render = new Render(engine);
+    await render.converge({samples: 4, roulette: 'sqrt'});
+    await render.converge({samples: 4});
+    const calls = vi.mocked(targets[0].setOfflineRenderOptions).mock.calls;
+    expect(calls.map(([options]) => options.sqrtRoulette)).toEqual([true, undefined, undefined, undefined]);
+    engine.dispose();
+  });
   it('runs deterministic fixed-spp batches without animation-frame waits', async () => {
     const raf = vi.fn(() => {throw new Error('Unexpected animation-frame wait');});
     vi.stubGlobal('requestAnimationFrame', raf);
@@ -327,6 +486,18 @@ describe('converge batches', () => {
     await render.converge({samples: 16, samplesPerBatch: 4, previewIntervalMs});
     expect(targets[0].drawPostProcess).toHaveBeenCalledTimes(resolves);
     expect(targets[0].present).not.toHaveBeenCalled(); engine.dispose();
+  });
+  it('includes the GPU receipt wait in the offline batch time', async () => {
+    let clock = 0;
+    vi.spyOn(performance, 'now').mockImplementation(() => clock);
+    const {engine, targets} = renderFixture({tiles: 2});
+    const render = new Render(engine);
+    render.refine();
+    const target = targets[0];
+    target.pendingTraceChecks = () => Promise.resolve().then(() => {clock += 80;});
+    await render.converge({samples: 3, samplesPerBatch: 8, targetBatchTimeMs: 30});
+    expect(vi.mocked(target.setOfflineRenderOptions).mock.calls.map(([o]) => o.samplesPerBatch)).toEqual([1,1,1,1,1,1,0]);
+    engine.dispose();
   });
   it('adapts WebGPU batch size from measured queue completion time', async () => {
     let clock = 0; vi.spyOn(performance, 'now').mockImplementation(() => clock);

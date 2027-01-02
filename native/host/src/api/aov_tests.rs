@@ -155,6 +155,9 @@ fn independent_surface_aovs(backend: Backend) {
         assert_eq!(render.backend().unwrap().0, Backend::Hardware);
     }
     let before = render.read_pixels(PixelKind::Hdr).unwrap();
+    if let Ok(path) = std::env::var("MUTRACER_AOV_BEAUTY") {
+        std::fs::write(path, bytemuck::cast_slice(&before.data)).unwrap();
+    }
     let guides =
         [PixelKind::Normal, PixelKind::Albedo].map(|kind| render.read_pixels(kind).unwrap());
     let mut settings = render.settings().unwrap();
@@ -303,18 +306,47 @@ fn independent_surface_aovs(backend: Backend) {
         assert!(valid.len() > 40, "motion history was lost for {aovs:#x}");
         assert!(valid.iter().all(|p| p[0].abs() < 1e-5 && p[1].abs() < 1e-5));
     }
-    descriptor[194 * 4..195 * 4].copy_from_slice(&(-1.2f32).to_le_bytes());
+    for vertex in 0..4 {
+        let offset = (194 + vertex * 3) * 4;
+        let x = f32::from_le_bytes(descriptor[offset..offset + 4].try_into().unwrap());
+        descriptor[offset..offset + 4].copy_from_slice(&(x - 0.2).to_le_bytes());
+    }
     engine.set_scene(&descriptor).unwrap();
     engine.update().unwrap();
     render.converge(ConvergeOptions::new(4)).unwrap();
-    assert!(
-        render
-            .read_pixels(PixelKind::Motion)
-            .unwrap()
-            .data
-            .chunks_exact(4)
-            .all(|v| v[3] == 0.)
-    );
+    let deformed = render.read_pixels(PixelKind::Motion).unwrap();
+    let ids_now = render.read_pixels(PixelKind::Id).unwrap().id_data.unwrap();
+    let mut count = 0;
+    for (m, id) in deformed.data.chunks_exact(4).zip(ids_now.chunks_exact(4)) {
+        if id[0] == 101 && m[3] == 3. {
+            assert!(
+                (m[0] - 0.2 * c * focal / 4.).abs() < 1e-3
+                    && (m[1] - 0.2 * s * focal / 4.).abs() < 1e-3,
+                "{m:?}"
+            );
+            assert!((m[2] / 4. - 1.).abs() < 1e-4);
+            count += 1;
+        }
+    }
+    assert!(count > 40);
+    camera.fov = 35.;
+    engine.set_camera(Some(camera)).unwrap();
+    engine.update().unwrap();
+    render.converge(ConvergeOptions::new(4)).unwrap();
+    let zoomed = render.read_pixels(PixelKind::Motion).unwrap();
+    let ratio = (camera.fov.to_radians() * 0.5).tan() / (std::f32::consts::PI / 8.).tan();
+    let mut count = 0;
+    for (pixel, m) in zoomed.data.chunks_exact(4).enumerate() {
+        if m[3] == 3. {
+            let dx = (pixel % 48) as f32 + 0.5 - 24.;
+            let dy = (pixel / 48) as f32 + 0.5 - 16.;
+            assert!(
+                (m[0] - dx * (ratio - 1.)).abs() < 1e-3 && (m[1] - dy * (ratio - 1.)).abs() < 1e-3
+            );
+            count += 1;
+        }
+    }
+    assert!(count > 40);
     if let Ok(directory) = std::env::var("MUTRACER_AOV_EVIDENCE") {
         std::fs::create_dir_all(&directory).unwrap();
         std::fs::write(
@@ -594,6 +626,186 @@ fn accepted_temporal_frames(backend: Backend) {
     );
 }
 
+#[test]
+#[ignore = "requires real GPU"]
+fn regional_temporal_gpu_filter_matches_full_frame_projection_and_motion() {
+    use std::sync::{Arc, Mutex};
+
+    struct Frame {
+        metadata: TemporalMetadata,
+        motion: Vec<[f32; 2]>,
+        validity: Vec<u32>,
+        center: glam::Vec3,
+        has_previous: bool,
+    }
+    struct Filter {
+        engine: Engine,
+        frames: Arc<Mutex<Vec<Frame>>>,
+        origin: [u32; 2],
+    }
+    impl CustomDenoiser for Filter {
+        fn input_mode(&self) -> DenoiseInputMode {
+            DenoiseInputMode::TemporalGpu
+        }
+        fn denoise(
+            &self,
+            mut input: DenoiseInput,
+            _: CancelToken,
+        ) -> std::result::Result<DenoiseOutput, String> {
+            let resident = input.resident.take().unwrap();
+            let frame = resident.temporal.as_ref().unwrap();
+            let metadata = frame.metadata().clone();
+            let [width, height] = input.size;
+            assert_eq!(metadata.input_extent, input.size);
+            assert_eq!(metadata.output_extent, input.size);
+            assert_eq!(resident.size, input.size);
+            let gpu = &self.engine.inner.gpu;
+            let read = |kind| {
+                let guide = frame.guide(kind).unwrap();
+                assert_eq!([guide.width(), guide.height()], input.size);
+                crate::test_support::read_texture(gpu, guide)
+            };
+            let motion = bytemuck::pod_collect_to_vec(&read(TemporalGuide::Motion));
+            let validity = bytemuck::pod_collect_to_vec(&read(TemporalGuide::Validity));
+            let records = crate::hit_diagnostics::read_raw(gpu, frame.pixel_records()).unwrap();
+            let [left, top] = self.origin;
+            let x = (REGION.x + REGION.width / 2 - left) as usize;
+            let y = (height - 1 - (REGION.y + REGION.height / 2 - top)) as usize;
+            let offset = (y * width as usize + x) * size_of::<crate::layout::FramePixelRecord>()
+                + std::mem::offset_of!(crate::layout::FramePixelRecord, position_depth);
+            let center =
+                glam::Vec3::from_array(bytemuck::pod_read_unaligned(&records[offset..offset + 12]));
+            self.frames.lock().unwrap().push(Frame {
+                metadata,
+                motion,
+                validity,
+                center,
+                has_previous: frame.previous_metadata().is_some(),
+            });
+            let output = resident.buffers.color.clone();
+            resident.submit([], output).map(DenoiseOutput::Resident)
+        }
+    }
+
+    const FULL: [u32; 2] = [400, 368];
+    const REGION: RenderRegion = RenderRegion {
+        x: 186,
+        y: 178,
+        width: 47,
+        height: 45,
+    };
+    let _guard = crate::abi_test_lock();
+    let backend = aov_test_backend();
+    let engine = aov_engine(backend);
+    let scene = tests::lit_scene();
+    engine.set_scene(&scene).unwrap();
+    let frames = [(); 2].map(|_| Arc::new(Mutex::new(Vec::new())));
+    let [left, top, _, _] = REGION.window(FULL).display_raster();
+    assert_eq!([left, top], [48, 48]);
+    let renders = [(None, [0, 0]), (Some(REGION), [left, top])]
+        .into_iter()
+        .zip(&frames)
+        .map(|((region, origin), frames)| {
+            let render = Render::new(
+                &engine,
+                RenderSettings {
+                    size: RenderSize::Fixed {
+                        width: FULL[0],
+                        height: FULL[1],
+                    },
+                    region,
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+            render
+                .set_custom_denoiser(
+                    Some(Arc::new(Filter {
+                        engine: engine.clone(),
+                        frames: frames.clone(),
+                        origin,
+                    })),
+                    DenoiseSchedule::Converged,
+                )
+                .unwrap();
+            render
+        })
+        .collect::<Vec<_>>();
+    let mut camera = Camera::from_bytes(&scene[162 * 4..194 * 4]).unwrap();
+    for dx in [0., 0.05] {
+        camera.world_matrix[12] += dx;
+        engine.set_camera(Some(camera)).unwrap();
+        engine.update().unwrap();
+        for render in &renders {
+            render.converge(ConvergeOptions::new(1)).unwrap();
+            assert_eq!(render.backend().unwrap().0, backend);
+        }
+    }
+
+    let full = frames[0].lock().unwrap();
+    let local = frames[1].lock().unwrap();
+    assert_eq!((full.len(), local.len()), (2, 2));
+    let project = |meta: &TemporalMetadata, point: glam::Vec3| {
+        let view = glam::Mat4::from_cols_array(&meta.camera.view);
+        let projection = glam::Mat4::from_cols_array(&meta.camera.projection);
+        let clip = projection * view * point.extend(1.);
+        let ndc = clip.truncate() / clip.w;
+        let size = glam::Vec2::from_array(meta.input_extent.map(|n| n as f32));
+        (
+            (ndc.truncate() * glam::Vec2::new(0.5, -0.5) + 0.5) * size,
+            ndc,
+        )
+    };
+    for (index, (a, b)) in full.iter().zip(local.iter()).enumerate() {
+        assert_eq!(a.has_previous, index > 0);
+        assert_eq!(a.has_previous, b.has_previous);
+        assert_eq!(a.metadata.input_extent, FULL);
+        assert_eq!(b.metadata.input_extent, [320, 304]);
+        assert_eq!(a.metadata.jitter_pixels, b.metadata.jitter_pixels);
+        assert_eq!(a.metadata.camera.view, b.metadata.camera.view);
+        assert_eq!(
+            a.metadata.camera.view_inverse,
+            b.metadata.camera.view_inverse
+        );
+        assert!(a.center.abs_diff_eq(b.center, 1e-6));
+        let (full_pixel, _) = project(&a.metadata, a.center);
+        let (local_pixel, ndc) = project(&b.metadata, a.center);
+        let offset = glam::Vec2::new(left as f32, top as f32);
+        assert!(full_pixel.abs_diff_eq(local_pixel + offset, 1e-4));
+
+        let center = glam::Vec2::new(
+            (REGION.x + REGION.width / 2) as f32 + 0.5,
+            (REGION.y + REGION.height / 2) as f32 + 0.5,
+        );
+        let jitter = glam::Vec2::from_array(b.metadata.jitter_pixels);
+        assert!(local_pixel.abs_diff_eq(center + jitter - offset, 1e-4));
+        let world = glam::Mat4::from_cols_array(&b.metadata.camera.view_inverse);
+        let inverse = glam::Mat4::from_cols_array(&b.metadata.camera.projection_inverse);
+        let point = world * inverse * ndc.extend(1.);
+        assert!(a.center.abs_diff_eq(point.truncate() / point.w, 1e-4));
+
+        let local_width = b.metadata.input_extent[0];
+        let mut moving = 0;
+        let mut max_difference = 0.0f32;
+        for y in REGION.y..REGION.y + REGION.height {
+            for x in REGION.x..REGION.x + REGION.width {
+                let i = (y * FULL[0] + x) as usize;
+                let j = ((y - top) * local_width + x - left) as usize;
+                assert_eq!(a.validity[i], b.validity[j], "validity at ({x}, {y})");
+                let a_motion = glam::Vec2::from_array(a.motion[i]);
+                let b_motion = glam::Vec2::from_array(b.motion[j]);
+                max_difference = max_difference.max((a_motion - b_motion).abs().max_element());
+                moving += usize::from(a.validity[i] & 2 != 0 && a_motion.length() > 0.5);
+            }
+        }
+        assert!(max_difference < 1e-4, "motion difference {max_difference}");
+        if index == 1 {
+            assert!(moving > 1_000, "only {moving} valid moving pixels");
+        }
+        println!("frame {index}: {moving} moving pixels, max motion error {max_difference} px");
+    }
+}
+
 struct RejectTemporal {
     calls: std::sync::Arc<std::sync::atomic::AtomicUsize>,
     resets: std::sync::Arc<std::sync::Mutex<Vec<Vec<TemporalResetReason>>>>,
@@ -767,7 +979,7 @@ fn surface_aov_plane_matches_cross_backend_fixture_with_uint32_ids() {
         }
     }
 }
-fn aov_test_backend() -> Backend {
+pub(super) fn aov_test_backend() -> Backend {
     if std::env::var_os("MUTRACER_AOV_HWRT").is_some() {
         Backend::Hardware
     } else {
@@ -1044,6 +1256,144 @@ fn full_plane_scene() -> (
     camera.world_matrix[14] = 4.;
     scene.set_default_camera(Some(camera));
     (scene, mesh, material)
+}
+
+#[test]
+#[ignore = "requires real hardware ray-query GPU"]
+fn hardware_aovs_follow_consecutive_rigid_scene_updates() {
+    use crate::scene_api::{Geometry, Mesh};
+    use glam::{Mat4, Vec3};
+
+    let _guard = crate::abi_test_lock();
+    let engine = aov_engine(Backend::Hardware);
+    let (mut scene, wall, material) = full_plane_scene();
+    let mut camera = Camera {
+        projection: 1,
+        left: -2.,
+        right: 2.,
+        top: 1.125,
+        bottom: -1.125,
+        ..Default::default()
+    };
+    camera.world_matrix[14] = 4.;
+    scene.set_default_camera(Some(camera));
+
+    // Give the three foreground objects independent BLASes. Only the middle
+    // object moves, so its first update exercises a sparse retained TLAS edit.
+    let divisions = 32u32;
+    let vertices = (0..=divisions)
+        .flat_map(|y| {
+            (0..=divisions).flat_map(move |x| {
+                [
+                    x as f32 / divisions as f32 * 0.6 - 0.3,
+                    y as f32 / divisions as f32 * 0.6 - 0.3,
+                    0.,
+                ]
+            })
+        })
+        .collect::<Vec<_>>();
+    let indices = (0..divisions)
+        .flat_map(|y| {
+            (0..divisions).flat_map(move |x| {
+                let a = y * (divisions + 1) + x;
+                let b = a + divisions + 1;
+                [a, a + 1, b, b, a + 1, b + 1]
+            })
+        })
+        .collect::<Vec<_>>();
+    let objects = [-1., 0., 1.].map(|x| {
+        let geometry = scene
+            .add_geometry(Geometry::new(vertices.clone(), indices.clone()))
+            .unwrap();
+        let mut mesh = Mesh::new(geometry, material);
+        mesh.transform = Mat4::from_translation(Vec3::new(x, 0., 1.));
+        scene.add_mesh(mesh).unwrap()
+    });
+
+    let (width, height) = (640, 360);
+    let render = Render::new(
+        &engine,
+        RenderSettings {
+            size: RenderSize::Fixed { width, height },
+            aovs: TemporalDenoiser::AOVS,
+            aov_samples: 1,
+            max_samples: 4,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    for (frame, z) in [1., 1.25, 0.75, 1.5, 1., 1.25, 0.75, 1.5]
+        .into_iter()
+        .enumerate()
+    {
+        scene.mesh_mut(objects[1]).unwrap().transform =
+            Mat4::from_translation(Vec3::new(0., 0., z));
+        if frame % 2 == 0 {
+            engine.set_scene_object(&scene).unwrap();
+        } else {
+            engine
+                .set_scene_shared(scene.descriptor().unwrap())
+                .unwrap();
+        }
+        if frame == 1 {
+            use std::sync::mpsc;
+            use std::time::{Duration, Instant};
+
+            // An operation on another engine can occupy the global registry
+            // after this transform transaction has started preparing.
+            let (resume, paused) = mpsc::sync_channel(1);
+            *crate::context::PREPARATION_GATE.lock().unwrap() = Some(paused);
+            std::thread::scope(|scope| {
+                let (finished, result) = mpsc::sync_channel(1);
+                let engine = &engine;
+                scope.spawn(move || finished.send(engine.update()).unwrap());
+                let deadline = Instant::now() + Duration::from_secs(10);
+                while crate::context::PREPARATION_GATE.lock().unwrap().is_some() {
+                    assert!(
+                        Instant::now() < deadline,
+                        "transform did not reach preparation"
+                    );
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+                let early = crate::context::with_registry_held(|| {
+                    resume.send(()).unwrap();
+                    result.recv_timeout(Duration::from_secs(1))
+                });
+                let updated = match early {
+                    Ok(updated) => updated,
+                    Err(mpsc::RecvTimeoutError::Timeout) => {
+                        result.recv_timeout(Duration::from_secs(10)).unwrap()
+                    }
+                    Err(error) => panic!("transform update thread stopped: {error}"),
+                };
+                assert!(updated.unwrap());
+            });
+        } else {
+            assert!(engine.update().unwrap());
+        }
+        render.converge(ConvergeOptions::new(4)).unwrap();
+        assert_eq!(render.backend().unwrap().0, Backend::Hardware);
+        if frame > 0 {
+            assert_eq!(render.last_commit().unwrap(), Some(CommitKind::Incremental));
+        }
+
+        let ids = render.read_pixels(PixelKind::Id).unwrap().id_data.unwrap();
+        let depths = render.read_pixels(PixelKind::CenterDepth).unwrap().data;
+        for (x, object, expected_depth) in [
+            (80, wall, 4.),
+            (160, objects[0], 3.),
+            (320, objects[1], 4. - z),
+            (480, objects[2], 3.),
+        ] {
+            let pixel = ((height / 2 * width + x) * 4) as usize;
+            assert_eq!(ids[pixel], object.aov_id(), "frame {frame}, x {x}");
+            assert!(
+                (depths[pixel] - expected_depth).abs() < 1e-4,
+                "frame {frame}, x {x}: expected depth {expected_depth}, got {}",
+                depths[pixel]
+            );
+        }
+    }
 }
 
 #[test]
@@ -1545,6 +1895,8 @@ fn aov_targets_use_the_requested_sampling_variant_and_reuse_it() {
                 .metadata(
                     &descriptor[camera_offset..camera_offset + 128],
                     query.size(),
+                    true,
+                    None,
                 )
                 .unwrap();
             let layout = crate::aov::Layout {
@@ -1552,6 +1904,7 @@ fn aov_targets_use_the_requested_sampling_variant_and_reuse_it() {
                 display: false,
                 compact: false,
                 primary: false,
+                reflections: false,
             };
             let mut output = crate::aov::Output::new(&query, 1, &words, None, layout).unwrap();
             output.render(&query, 4, 1).unwrap();
@@ -1903,4 +2256,276 @@ fn primary_surface_semantics_web_fixture() {
         })
         .unwrap();
     assert_eq!(base, capture("dof"));
+}
+
+#[test]
+#[ignore = "requires real GPU"]
+fn oidn_pairs_reflection_and_transmission_without_changing_beauty() {
+    use crate::scene_api::{Mesh, OpenPbrMaterial};
+
+    let _guard = crate::abi_test_lock();
+    let engine = aov_engine(aov_test_backend());
+    engine.display().set_size(16, 16).unwrap();
+    let (mut scene, pane, glass) = full_plane_scene();
+    let mut camera = Camera {
+        projection: 1,
+        left: -0.5,
+        right: 0.5,
+        top: 0.5,
+        bottom: -0.5,
+        ..Default::default()
+    };
+    camera.world_matrix[14] = 4.;
+    scene.set_default_camera(Some(camera));
+    let geometry = scene.mesh_mut(pane).unwrap().geometry;
+    // The camera sees a blue card through the pane and a red card in reflection.
+    // At one sample a single path can never obtain the expected mixture.
+    for (z, color) in [(8., [1., 0., 0.]), (-1., [0., 0., 1.])] {
+        let mut card = OpenPbrMaterial::default();
+        card.values.color = color;
+        card.values.double_sided = true;
+        card.values.emission = color;
+        card.values.emission_strength = 1.;
+        let material = scene.add_material(card).unwrap();
+        let id = scene.add_mesh(Mesh::new(geometry, material)).unwrap();
+        scene.mesh_mut(id).unwrap().transform = glam::Mat4::from_translation(glam::Vec3::Z * z);
+    }
+    let render = Render::new(
+        &engine,
+        RenderSettings {
+            max_samples: 1,
+            bounces: 6,
+            bevel: false,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    for thin in [true, false] {
+        let material = &mut scene.material_mut(glass).unwrap().values;
+        material.transmission = 1.;
+        material.ior = 1.5;
+        material.roughness = 0.;
+        material.layers.thin_walled = thin;
+        engine.set_scene_object(&scene).unwrap();
+        engine.update().unwrap();
+        render.set_denoiser(None).unwrap();
+        render.converge(ConvergeOptions::new(1)).unwrap();
+        let beauty = render.read_pixels(PixelKind::Hdr).unwrap();
+        let unguided = render.read_pixels(PixelKind::Albedo).unwrap();
+        render
+            .set_denoiser(Some(DenoiserOptions {
+                backend: DENOISE_OIDN_WEBGPU,
+                schedule: DenoiseSchedule::Converged,
+                ..Default::default()
+            }))
+            .unwrap();
+        render.converge(ConvergeOptions::new(1)).unwrap();
+        assert_eq!(render.backend().unwrap().0, aov_test_backend());
+        assert_eq!(render.read_pixels(PixelKind::Hdr).unwrap(), beauty);
+        let albedo = render.read_pixels(PixelKind::Albedo).unwrap();
+        assert_ne!(albedo, unguided);
+        // Fresnel at normal incidence is 4%. A thin pane has two interfaces.
+        let f = 0.04_f32;
+        let p = if thin { 2. * f / (1. + f) } else { f };
+        let w = p.sqrt() / (p.sqrt() + (1. - p).sqrt());
+        for rgb in albedo.data.chunks_exact(4) {
+            assert!(
+                (rgb[0] - w).abs() < 0.001
+                    && rgb[1].abs() < 0.001
+                    && (rgb[2] - (1. - w)).abs() < 0.001,
+                "thin={thin}, expected red share {w}, got {rgb:?}"
+            );
+        }
+    }
+}
+
+#[test]
+#[ignore = "requires real GPU"]
+fn offline_transmission_rejects_a_moving_card_but_keeps_matching_history() {
+    use crate::scene_api::{Mesh, OpenPbrMaterial};
+
+    let _guard = crate::abi_test_lock();
+    let engine = aov_engine(aov_test_backend());
+    engine.display().set_size(32, 32).unwrap();
+    for reflection_motion in [false, true] {
+        let (mut scene, pane, glass) = full_plane_scene();
+        let material = &mut scene.material_mut(glass).unwrap().values;
+        material.transmission = 1.;
+        material.roughness = 0.;
+        material.ior = 1.01;
+        material.layers.thin_walled = true;
+        let geometry = scene.mesh_mut(pane).unwrap().geometry;
+        let cards = [[1., 0.25, 0.], [0., 0.25, 1.], [0., 0.25, 0.96875]].map(|emission| {
+            let mut card = OpenPbrMaterial::default();
+            card.values.color = [0.; 3];
+            card.values.layers.specular_weight = 0.;
+            card.values.emission = emission;
+            card.values.emission_strength = 1.;
+            let id = scene.add_material(card).unwrap();
+            scene.add_mesh(Mesh::new(geometry, id)).unwrap()
+        });
+        let render = Render::new(
+            &engine,
+            RenderSettings {
+                max_samples: 4,
+                bounces: 4,
+                aovs: TemporalDenoiser::AOVS,
+                capture_reflections: reflection_motion,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let mut filter = TemporalDenoiser::new(
+            &engine,
+            TemporalOptions {
+                history_radius: HistoryRadius::Fixed(1),
+                post_radius: 0,
+                stabilize_sparkle: false,
+                reflection_motion,
+                ..Default::default()
+            },
+            TemporalSpatial::None,
+        )
+        .unwrap();
+        let at = 4 * (16 * 32 + 16);
+        let pixel = |frame: OfflineFrame| {
+            let image = frame.read_pixels(true).unwrap();
+            [image.data[at], image.data[at + 2]]
+        };
+        let mut result = Vec::new();
+        for i in 0..3 {
+            for (k, &card) in cards.iter().enumerate() {
+                let x = if k < i { 40. } else { 0. };
+                scene.mesh_mut(card).unwrap().transform =
+                    glam::Mat4::from_translation(glam::Vec3::new(x, 0., -1. - k as f32));
+            }
+            engine.set_scene_object(&scene).unwrap();
+            engine.update().unwrap();
+            let mut options = ConvergeOptions::new(4);
+            options.sample_sequence_offset = 4 * i as u32;
+            filter.converge(&render, options).unwrap();
+            assert_eq!(render.backend().unwrap().0, aov_test_backend());
+            let depth = render.read_pixels(PixelKind::CenterDepth).unwrap().data;
+            assert_eq!(depth[at + 3], 1.);
+            assert!((depth[at] - 4.).abs() < 1e-4);
+            filter.push(i as u32, &render).unwrap();
+            while let Some(frame) = filter.drain() {
+                result.push(pixel(frame));
+            }
+        }
+        while let Some(frame) = filter.flush().unwrap() {
+            result.push(pixel(frame));
+        }
+        // The pane never moves. The first transition must reject in both
+        // directions, but the two similar blues must still share samples.
+        assert_eq!(result.len(), 3);
+        assert!(result[0][0] > 0.99 && result[0][1] < 0.001, "{result:?}");
+        assert!(result[1][0] < 0.001 && result[1][1] > 0.98, "{result:?}");
+        assert!(result[2][1] > 0.96875 && result[2][1] < 1., "{result:?}");
+    }
+}
+
+#[test]
+#[ignore = "requires real GPU"]
+fn offline_reflection_motion_follows_the_mirror_image_and_moving_endpoint() {
+    use crate::scene_api::{Geometry, Mesh, OpenPbrMaterial};
+
+    let _guard = crate::abi_test_lock();
+    let engine = aov_engine(aov_test_backend());
+    engine.display().set_size(16, 16).unwrap();
+    let (mut scene, _, mirror) = full_plane_scene();
+    let mut material = OpenPbrMaterial::default();
+    material.values.metalness = 1.;
+    material.values.roughness = 0.;
+    *scene.material_mut(mirror).unwrap() = material;
+    let receiver = scene.add_material(OpenPbrMaterial::default()).unwrap();
+    let geometry = scene
+        .add_geometry(Geometry::new(
+            vec![-10., 10., 6., 10., 10., 6., -10., -10., 6., 10., -10., 6.],
+            vec![0, 1, 2, 2, 1, 3],
+        ))
+        .unwrap();
+    let reflected = scene.add_mesh(Mesh::new(geometry, receiver)).unwrap();
+    let mut camera = Camera {
+        projection: 1,
+        ..Default::default()
+    };
+    camera.world_matrix[14] = 4.;
+    scene.set_default_camera(Some(camera));
+    engine.set_scene_object(&scene).unwrap();
+    engine.update().unwrap();
+    let render = Render::new(
+        &engine,
+        RenderSettings {
+            max_samples: 1,
+            bounces: 2,
+            aovs: TemporalDenoiser::AOVS,
+            capture_reflections: true,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+
+    for expected_displacement in [None, Some(2.), Some(-1.)] {
+        match expected_displacement {
+            Some(2.) => {
+                camera.world_matrix[12] = 0.25;
+                engine.set_camera(Some(camera)).unwrap();
+            }
+            Some(-1.) => {
+                scene.mesh_mut(reflected).unwrap().transform =
+                    glam::Mat4::from_translation(glam::Vec3::new(0.125, 0., 0.));
+                engine.set_scene_object(&scene).unwrap();
+            }
+            _ => (),
+        }
+        engine.update().unwrap();
+        render.converge(ConvergeOptions::new(1)).unwrap();
+        let capture = render.offline_capture(&engine, false, true, false).unwrap();
+        let (_, records) = capture.reflections.unwrap();
+        let bytes = crate::hit_diagnostics::read_raw(&engine.inner.gpu, &records).unwrap();
+        let words: Vec<u32> = bytemuck::pod_collect_to_vec(&bytes);
+        let mut valid = 0;
+        for record in words[2 * 16 * 16 * 8..].chunks_exact(8) {
+            let hit_distance = f32::from_bits(record[2]);
+            let [x, y] = [f32::from_bits(record[4]), f32::from_bits(record[5])];
+            if x.abs() > 16. || y.abs() > 16. {
+                continue;
+            }
+            valid += 1;
+            assert!((hit_distance - 6.).abs() < 1e-3, "{hit_distance}");
+            assert!(
+                (x - expected_displacement.unwrap()).hypot(y) < 0.02,
+                "{x} {y}"
+            );
+        }
+        assert!(
+            if expected_displacement.is_some() {
+                valid >= 192
+            } else {
+                valid == 0
+            },
+            "{valid}"
+        );
+    }
+}
+
+#[test]
+#[ignore = "requires real GPU"]
+fn offline_geometry_reads_materials_from_the_center_trace() {
+    let _guard = crate::abi_test_lock();
+    let engine = aov_engine(aov_test_backend());
+    engine.display().set_size(16, 12).unwrap();
+    engine.set_scene(&tests::lit_scene()).unwrap();
+    engine.update().unwrap();
+    let render = Render::new(&engine, RenderSettings::default()).unwrap();
+    let geometry = render.experimental_offline_geometry().unwrap();
+    // Geometry targets skip the jittered trace, so the center trace must
+    // write the material record itself.
+    let written = geometry
+        .material
+        .chunks(4)
+        .filter(|pixel| pixel.iter().any(|v| *v != 0.0))
+        .count();
+    assert!(written > 0, "Center trace left the material record empty");
 }

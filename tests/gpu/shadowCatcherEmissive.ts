@@ -1,4 +1,4 @@
-// Open on a real GPU; ?webgl checks the fallback backend. Emission from a
+// Open on a real GPU. Emission from a
 // mesh must not change the catcher: a black-textured or bright emissive sphere
 // leaves the floor as it is with the same sphere unlit.
 import {Camera, Engine, EnvironmentLight, Mesh, OpenPBRMaterial, ProceduralSky, Render, Texture,
@@ -21,7 +21,7 @@ function luminance(pixels: Uint8ClampedArray, i: number) {
 async function capture() {
   const canvas = document.createElement('canvas');
   document.body.append(canvas);
-  const engine = new Engine({canvas, backend: location.search.includes('webgl') ? 'webgl' : 'webgpu'});
+  const engine = new Engine({canvas, backend: 'webgpu'});
   const render = new Render(engine, {width: WIDTH, height: HEIGHT, bounces: 2, bevel: false});
   const plane = new Mesh(createPlaneGeometry(), new OpenPBRMaterial({shadowCatcher: true}));
   plane.transform[0] = plane.transform[10] = 4;

@@ -34,14 +34,11 @@ Old and new resources coexist briefly. `mt_context_cancel_commit` stops it.
 
 ## Jobs
 
-Jobs request samples without blocking:
-
-1. `mt_context_submit` records a request; it does no GPU work.
+1. Call `mt_context_submit` to request samples without dispatching GPU work.
 2. Call `mt_job_poll` from any thread to submit bounded batches and observe
-   completion. Polling never waits for the GPU but still spends CPU time
-   preparing batches, so latency is not fixed.
-3. After `mt_job_cancel`, keep polling until the in-flight batch finishes and
-   the job reports cancelled or complete.
+   completion. Normal polls do not wait for the GPU. Recovery can block
+   while the renderer restores the last completed samples.
+3. After `mt_job_cancel`, keep polling until the job completes, cancels or fails.
 
 Completed samples stay accumulated, and a later job continues them. While a job
 is active, blocking render, reset, readback and destroy are rejected; a commit
@@ -49,21 +46,38 @@ can prepare alongside it and drains it on publication.
 [examples/job-host.c](../examples/job-host.c) shows polling from several
 threads, cancellation and resuming.
 
-On SDK-created devices and devices imported through `Engine::from_metal` /
-`mt_engine_create_metal`, a Metal execution error during sampling fails the job
-without crediting its
-in-flight batch, including when cancellation is pending. Earlier completed
-counts remain available, but the image may contain partial writes. With the
-Context API, commit the scene again to restart accumulation before reading or
-rendering. With the Engine API, discard the failed `Render` and create a new one.
-On Windows D3D12/Vulkan devices, wgpu reports device loss through its callback:
-the job becomes failed and its in-flight batch is not credited. Device loss is
-terminal and returns `MT_ERROR_UNAVAILABLE`; recreate the device and engine or
-context. A scene commit cannot repair a lost device. No path retries failed
-batches automatically. A host-created wgpu device shared through
-`Engine::on_device` cannot provide the Metal command-buffer status check; the
-host must forward device-loss notifications. A successful command buffer still does not rule out the
-[known HWRT image inconsistencies](../README.md#ray-tracing-backends).
+Metal HWRT can retry once per accumulation after a detected intersection
+miss or a reported tracing hang. If sampling recovers from a reported hang
+and completes a batch, one more retry is available for a later interruption.
+A failed retry stops the job.
+
+On an observed Metal queue, sampling resumes after the last successful batch
+with the original sample sequence. The renderer can also repeat a dropped
+upload of sampling or caustic parameters. Keep polling with a positive sample
+budget. During blocking convergence, a hang confined to surface AOV tracing
+restarts only those AOVs. Both paths preserve earlier temporal frames.
+
+On observed queues, the renderer saves completed samples before each
+subsequent batch. This uses GPU bandwidth and 96 extra bytes per pixel per
+render target. Light tracing adds 32 bytes per pixel, reflected radiance
+adds 16 bytes per pixel.
+
+Hang recovery requires a responsive device and an observed queue that still
+accepts work. Use an SDK-created queue or import one with `Engine::on_metal`
+or `mt_engine_create_metal`. An ordinary host-created wgpu queue passed to
+`Engine::on_device` does not expose these errors. A detected intersection
+miss on that queue restarts sampling from zero. Cancelling before the
+previous samples are rebuilt fails the job. Forward device-loss notifications
+when providing your own wgpu device.
+
+A failed shared upload, checkpoint or history copy fails the job, as do
+other execution errors and failures during cancellation or replay. Failed
+batches earn no samples. Discard the failed image and commit the scene again
+with the Context API or create a new `Render` with the Engine API.
+
+Device loss is terminal. On Windows D3D12/Vulkan, wgpu reports the loss through
+its callback and the job fails with `MT_ERROR_UNAVAILABLE`. Recreate the
+device and engine or context before rendering again.
 
 Large blocking batches use more temporary memory on Metal. Polling with smaller
 batches bounds this cost.

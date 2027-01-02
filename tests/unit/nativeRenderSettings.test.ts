@@ -1,6 +1,8 @@
 import {expect, it} from 'vitest';
-import {decodeSceneConfiguration} from '../../native/src/scene-configuration.js';
-import {SETTINGS as S, WORD_BYTES} from '../../native/src/layout.js';
+import {makeRayTraceUniform} from '../../src/renderer/wgpuSceneUniform.js';
+import {samplingFlags} from '../../src/renderer/WGPUSceneFeatures.js';
+import {decodeSceneConfiguration, writeTargetTrace} from '../../native/src/scene-configuration.js';
+import {SETTINGS as S, VOLUME_LIGHT, WORD_BYTES} from '../../native/src/layout.js';
 
 function settings() {
   const bytes = new Uint8Array(S.WORDS * WORD_BYTES), u = new Uint32Array(bytes.buffer), f = new Float64Array(bytes.buffer);
@@ -30,4 +32,24 @@ it('accepts an explicit native texture budget and rejects invalid limits', () =>
     f[S.TEXTURE_BUDGET_BYTES / 2] = value;
     expect(() => decodeSceneConfiguration(bytes)).toThrow('texture budget');
   }
+});
+
+it('keeps the volume lighting budget independent of shader variants and caustics', () => {
+  const {bytes, u} = settings();
+  u[S.CAUSTIC_FLAGS] = 6;
+  for (const [bits, volumeLightSamples] of [[0, 2], [1 << VOLUME_LIGHT.SHIFT, 1],
+    [4 << VOLUME_LIGHT.SHIFT, 4], [VOLUME_LIGHT.MASK, 'auto']] as const) {
+    u[S.VARIANTS] = 2 | bits;
+    expect(decodeSceneConfiguration(bytes)).toMatchObject({volumeLightSamples, variants: 2, causticFlags: 6});
+  }
+});
+
+it('preserves surface-only uniforms and applies the fog budget to volume targets', () => {
+  const configuration = decodeSceneConfiguration(settings().bytes);
+  const {views} = makeRayTraceUniform();
+  views.sceneFeatureFlags[0] = 1;
+  writeTargetTrace(views, configuration, 64, 32, 0, 4, false);
+  expect(views.sceneFeatureFlags[0]).toBe(1);
+  writeTargetTrace(views, configuration, 64, 32, 0, 4, true);
+  expect(views.sceneFeatureFlags[0]).toBe(samplingFlags(1, false, 2));
 });

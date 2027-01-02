@@ -181,6 +181,7 @@ struct Result {@location(0) diffuse: vec4f, @location(1) specular: vec4f, ${dept
 export const toneLutShader = /* wgsl */ `
 @group(0) @binding(0) var<uniform> toneMappingParams: vec4f;
 @group(0) @binding(1) var<uniform> colorGradingParams: vec4f;
+@group(0) @binding(2) var<uniform> agxParams: vec2f;
 ${composeDefine}
 fn toneGray(x: f32) -> vec3f {
   var v=gradeColor(vec3f(x)*toneMappingParams.z);

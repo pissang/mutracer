@@ -82,7 +82,7 @@ camera.focus = 5.4;
 const controls = new OrbitControls(camera, canvas);
 controls.target.set(0, .3, -.3); controls.update();
 
-const engine = new Engine({canvas, backend: new URLSearchParams(location.search).has('webgl') ? 'webgl' : 'auto'});
+const engine = new Engine({canvas});
 const sync = new THREESync(engine, {camera, controls});
 class LensSync extends Sync { update() { if (this.engine.camera) { this.engine.camera.sensorHeight = 24; this.engine.camera.fStop = 5.6; this.engine.camera.metersPerUnit = .1; this.engine.camera.focusDistance = 5.4; } } }
 const loop = new RenderLoop(engine, {sync: [sync, new LensSync(engine)], final: {bounces: 8, maxSamples: 256}});

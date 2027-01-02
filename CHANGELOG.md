@@ -3,6 +3,49 @@
 All notable changes to MuTracer will be documented here.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## 0.5.0 - Unreleased
+
+MuTracer 0.5 adds animation export, temporal denoising and bounded fog.
+The browser library now requires WebGPU.
+
+### Added
+
+- [Three.js video export](docs/animation.md) produces an MP4 with `renderVideo` or a sequence of PNGs with `renderFrames`. The [Node SDK](cli/README.md#node-sdk) renders stills and videos on a local GPU.
+- The [Node CLI](cli/README.md) renders GLB and glTF files directly. Use `init` for an editable scene, `demo` for a sample render and `doctor` to check the installation.
+- The [native SDK](native/README.md), [desktop viewer](native/webview-viewer/README.md) and [video CLI](native/cli/README.md) support macOS arm64, Linux x64 and Windows x64.
+- [WebGPU temporal denoising](docs/temporal-denoising.md) supports bidirectional filtering, OIDN 3 Temporal and custom GPU filters. [Native OIDN 3 Temporal](native/docs/denoising.md#oidn-3-temporal) supports full frames, perspective depth of field and 1–3× reconstruction.
+- [Vector motion blur](docs/temporal-denoising.md#vector-motion-blur) uses camera and object motion in bidirectionally filtered animations.
+- The viewer adds [Fly and Walk](docs/viewer.md#camera-navigation), [interactive sketches](docs/sketches.md) and [video and frame sequence export](viewer/README.md#animation).
+- [Scene volumes](docs/api.md#scenevolume) add fog and smoke with optional noise and edge fading. [Three.js](docs/threejs.md#volumes) supports volume meshes and bounded fog.
+- [Automatic exposure](docs/api.md#automatic-exposure) adapts to scene brightness. [`agxContrast`](docs/api.md#agx-contrast) adjusts AgX contrast.
+- [Render regions](docs/progressive-rendering.md#render-a-region) let you capture part of a fixed-size frame.
+- [Offline sampling](docs/api.md#convergeoptions) adds fixed-budget adaptive sampling and optional square-root roulette. [`pathCompaction`](docs/api.md#engine) can speed up long paths at extra memory cost.
+- [`directLightCandidates: 'auto'`](docs/api.md#render) chooses a candidate count from the scene lighting. `volumeLightSamples` controls direct lighting samples in fog.
+- [`createOIDNFilter()`](docs/denoising.md#oidn-on-gpu-buffers) runs OIDN on caller-owned buffers. Custom spatial filters can request [OIDN guides](docs/denoising.md#custom-denoisers) with `oidnGuides: true`.
+
+### Changed
+
+- The [viewer](docs/viewer.md#viewport) adjusts OIDN 3 preview resolution to a frame budget. You can keep the preview running after motion stops or choose when the final render replaces it.
+- [Light sampling](docs/api.md#engine) switches to spatial selection at 32 active analytic lights by default. Direct lighting can pass through [smooth thin glass](docs/materials.md#inputs).
+- **Types.** `directLightCandidates` now accepts `'auto'`. Before doing arithmetic, narrow the type or read `render.effectiveDirectLightCandidates` after rendering and check for `undefined`.
+- The [motion AOV](docs/api.md#surface-outputs) tracks deforming meshes. Its `z` component now holds previous-frame camera depth instead of zero.
+- Built-in spatial OIDN filters scene-linear HDR before display effects. [Reflection and transmission guides](docs/denoising.md#reflection-and-transmission-guides) preserve more detail in glass.
+- [OIDN scheduling](docs/denoising.md#options) adds `priority` and `targetSubmitMs`. `maxTileSize` and `dynamicTile` are deprecated. Only `dynamicTile.targetTileTimeMs` still applies when `targetSubmitMs` is unset.
+
+### Removed
+
+- **Breaking change.** WebGL 2 support has ended. Remove `backend: "webgl"` and any reads of `webgpuFallbackReason` on `EngineInfo` or `EngineDiagnostics`. Handle WebGPU initialization failures in `engine.init()`.
+
+### Fixed
+
+- Alpha-tested surfaces in front of emitters, analytic lights and volumes now resolve in hit order without losing additive lights.
+- Absorption is preserved across adjacent dielectric boundaries, and coincident surfaces resolve consistently.
+- Photon-map BSDF weighting is stable.
+- Web renderers sample the full unit interval.
+- OIDN filters recover after a failed reload.
+- MaterialX graphs keep the last ranked interpretation when helpers exceed the budget.
+- [Offline rendering](docs/api.md#convergeoptions) waits for material graphs to compile before sampling.
+
 ## 0.4.0 - 2026-11-18
 
 Material graphs, UDIM textures, disk and cylinder lights, and a separate Three.js entry point.
@@ -11,7 +54,7 @@ Material graphs, UDIM textures, disk and cylinder lights, and a separate Three.j
 
 - `MaterialGraph` drives OpenPBR inputs from a node network built on MaterialX categories. WebGPU evaluates procedural graphs; both backends render compatible image graphs through texture slots. `engine.waitForMaterialGraphs()` reports when committed edits are installed. See [material graphs](docs/material-graphs.md).
 - `parseMaterialX` from `@meimu/mutracer/materialx` reads a surface material from `.mtlx` text and returns OpenPBR values, an optional graph and image references. See [MaterialX parsing](docs/materialx.md).
-- `new Engine({shaderPrefetch: 'editing'})` prepares a WebGPU shader variant that serves material and graph edits without waiting for compilation. See [editing prefetch](docs/updates.md#editing-prefetch).
+- `new Engine({shaderPrefetch: 'editing'})` prepares WebGPU shaders for interactive material and graph edits. Prefetch is off by default. See [editing prefetch](docs/updates.md#editing-prefetch).
 - `UdimTexture` combines loaded RGBA tiles into one material texture. See [UDIM textures](docs/materials.md#udim-textures) for addressing and memory costs.
 - `DiskLight` and `CylinderLight` area lights, with optional power normalization. See [lights](docs/getting-started.md#lights).
 - `centerNormal`, `centerDepth` and `centerPosition` AOVs return the unjittered pixel-center hit on both backends. See [surface outputs](docs/api.md#surface-outputs).

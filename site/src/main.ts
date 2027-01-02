@@ -1,8 +1,29 @@
+import { retryThumbnail } from '../../viewer/src/engine/githubMirror';
 import {
   HANDOFF_HASH, isHDRFile, isModelFile, readDroppedItems, stashFiles, toPathedFiles, type PathedFile
 } from '../../viewer/src/engine/droppedFiles';
 import { MODEL_PRESETS } from '../../viewer/src/engine/presets';
+import pulsePoster from './assets/pulse-press.webp';
+import pulsePreview from './assets/pulse-press.mp4';
 import './style.css';
+
+declare const __NATIVE_VIEWER_DOWNLOADS__: { macos: string; linux: string; windows: string };
+
+// Release packages exist for macOS arm64, Linux x64 and Windows x64; other systems get no button.
+const downloadApp = document.getElementById('download-app') as HTMLAnchorElement;
+const os = ((navigator as Navigator & { userAgentData?: { platform: string } }).userAgentData?.platform
+  ?? navigator.platform).toLowerCase();
+// iPadOS reports a Mac platform but has touch points.
+const download = /android|iphone|ipad/i.test(navigator.userAgent) ? undefined
+  : os.startsWith('mac') && navigator.maxTouchPoints <= 1 ? { href: __NATIVE_VIEWER_DOWNLOADS__.macos, label: 'Download for macOS' }
+    : os.startsWith('linux') ? { href: __NATIVE_VIEWER_DOWNLOADS__.linux, label: 'Download for Linux' }
+      : os.startsWith('win') ? { href: __NATIVE_VIEWER_DOWNLOADS__.windows, label: 'Download for Windows' }
+        : undefined;
+if (download) {
+  downloadApp.href = download.href;
+  document.getElementById('download-app-label')!.textContent = download.label;
+  downloadApp.hidden = false;
+}
 
 const copyInstall = document.getElementById('copy-install') as HTMLButtonElement;
 const installCommand = document.getElementById('install-command')!;
@@ -84,9 +105,118 @@ for (const id of ['pick-files', 'pick-folder']) {
   });
 }
 
+// The 55 procedural MaterialX samples bundled with the viewer, as a swatch wall.
+const SWATCHES = import.meta.glob<string>('../../viewer/src/assets/thumbnails/materialx-*.webp', { eager: true, query: '?url', import: 'default' });
+const swatches = document.getElementById('swatches')!;
+for (const [path, url] of Object.entries(SWATCHES)) {
+  const id = path.slice(path.lastIndexOf('/materialx-') + 11, -'.webp'.length);
+  const label = id.replace(/-/g, ' ').replace(/^./, (c) => c.toUpperCase());
+  const li = document.createElement('li');
+  const img = document.createElement('img');
+  img.src = url;
+  img.alt = label;
+  img.title = label;
+  img.width = img.height = 128;
+  img.loading = 'lazy';
+  img.decoding = 'async';
+  li.append(img);
+  swatches.append(li);
+}
+
+// Keep the poster visible until playback starts, including when video is unsupported.
+function addPreview(link: HTMLAnchorElement, url: string) {
+  const video = document.createElement('video');
+  video.muted = true;
+  video.playsInline = true;
+  video.setAttribute('aria-hidden', 'true');
+  const motion = matchMedia('(prefers-reduced-motion: no-preference)');
+  const stop = () => {
+    video.pause();
+    video.remove();
+  };
+  const play = () => {
+    if (!motion.matches || !video.paused) return;
+    if (!video.src || video.error) video.src = url;
+    video.currentTime = 0;
+    void video.play().catch(() => { /* Leave the still in place. */ });
+  };
+  video.addEventListener('playing', () => { if (!video.paused) link.append(video); });
+  video.addEventListener('ended', stop);
+  video.addEventListener('error', stop);
+  link.addEventListener('pointerenter', event => { if (event.pointerType === 'mouse') play(); });
+  link.addEventListener('pointerleave', stop);
+  link.addEventListener('focus', () => { if (link.matches(':focus-visible')) play(); });
+  link.addEventListener('blur', stop);
+  motion.addEventListener('change', stop);
+}
+
+// Gallery tiles: which preset to show and the feature it demonstrates.
+const GALLERY: { id: string; feature: string; size?: 'wide' | 'big'; poster?: string; preview?: string }[] = [
+  { id: 'pulse-press', feature: 'Soft-body simulation', size: 'big', poster: pulsePoster, preview: pulsePreview },
+  { id: 'aperture', feature: 'Iridescent lens coatings', size: 'big' },
+  { id: 'headphones', feature: 'Interactive color controls' },
+  { id: 'crystal-lens', feature: 'Spectral dispersion' },
+  { id: 'night-desk', feature: 'Caustics and emissive lighting', size: 'wide' },
+  { id: 'bugatti-chiron', feature: '4.6 M triangles, interactive' },
+  { id: 'crema', feature: 'Clear coat and subsurface scattering' },
+  { id: 'solstice', feature: 'Indirect lighting', size: 'wide' },
+  { id: 'dustfall', feature: 'Volumetric fog' },
+  { id: 'fluted-crystal', feature: 'Volume absorption' },
+  { id: 'marble-works', feature: 'Animated scene' },
+  { id: 'clocktower', feature: 'Animated clockwork' }
+];
+const bento = document.getElementById('bento')!;
+for (const item of GALLERY) {
+  const preset = MODEL_PRESETS.find((p) => p.id === item.id);
+  if (!preset?.thumbnail) continue;
+  const li = document.createElement('li');
+  li.className = 'tile' + (item.size ? ` tile--${item.size}` : '');
+  const a = document.createElement('a');
+  a.className = 'tile__link';
+  a.href = `./viewer/#model=${encodeURIComponent(preset.id)}`;
+  const img = document.createElement('img');
+  img.addEventListener('error', () => retryThumbnail(img), { once: true });
+  img.src = item.poster ?? preset.thumbnail;
+  img.alt = `${preset.name} rendered in MuTracer`;
+  img.loading = 'lazy';
+  img.decoding = 'async';
+  const caption = document.createElement('span');
+  caption.className = 'tile__caption';
+  const feature = document.createElement('strong');
+  feature.textContent = item.feature;
+  const name = document.createElement('span');
+  name.textContent = preset.name;
+  caption.append(feature, name);
+  a.append(img, caption);
+  if (item.preview) {
+    li.classList.add('tile--preview');
+    addPreview(a, item.preview);
+  }
+  const credit = document.createElement('small');
+  credit.className = 'tile__credit';
+  const author = document.createElement('a');
+  author.href = preset.sourceUrl;
+  author.textContent = preset.name === preset.credit ? 'Source' : preset.credit;
+  credit.append(author);
+  if (preset.licenseUrl) {
+    const terms = document.createElement('a');
+    terms.href = preset.licenseUrl;
+    terms.textContent = preset.license;
+    credit.append(' · ', terms);
+  } else {
+    credit.append(` · ${preset.license}`);
+  }
+  for (const link of credit.querySelectorAll('a')) {
+    link.target = '_blank';
+    link.rel = 'noopener noreferrer';
+  }
+  li.append(a, credit);
+  bento.append(li);
+}
+
 const cards = document.getElementById('cards')!;
 const researchCards = document.getElementById('research-cards')!;
-const examples = document.querySelector<HTMLElement>('.examples')!;
+const examples = document.getElementById('scenes')!;
 const collectionTabs = Array.from(examples.querySelectorAll<HTMLButtonElement>('[role="tab"]'));
 for (const tab of collectionTabs) {
   tab.addEventListener('click', () => {
@@ -114,7 +244,8 @@ for (const tab of collectionTabs) {
 }
 
 for (const preset of MODEL_PRESETS) {
-  if (preset.id === 'spheres') continue;
+  // Scenes built in code without a published thumbnail are reachable from the viewer.
+  if (preset.id === 'spheres' || !preset.thumbnail) continue;
   const li = document.createElement('li');
   const a = document.createElement('a');
   a.className = 'card';
@@ -123,6 +254,7 @@ for (const preset of MODEL_PRESETS) {
   thumb.className = 'card__thumb';
   if (preset.thumbnail) {
     const img = document.createElement('img');
+    img.addEventListener('error', () => retryThumbnail(img), { once: true });
     img.src = preset.thumbnail;
     img.alt = '';
     img.loading = 'lazy';
@@ -133,7 +265,7 @@ for (const preset of MODEL_PRESETS) {
   const meta = document.createElement('small');
   const tag = document.createElement('span');
   tag.className = 'tag';
-  tag.textContent = preset.tag;
+  tag.textContent = preset.tags.join(' · ');
   meta.append(tag);
   const info = [
     !preset.licenseUrl ? (preset.url ? preset.license : 'Procedural') : '',
@@ -150,23 +282,27 @@ for (const preset of MODEL_PRESETS) {
     const credits = document.createElement('div');
     credits.className = 'card-credits';
     const author = document.createElement('a');
-    author.href = preset.sourceUrl;
+    author.href = preset.originalSceneUrl ?? preset.sourceUrl;
     author.textContent = preset.credit;
     const terms = document.createElement('a');
     terms.href = preset.licenseUrl;
     terms.textContent = preset.license;
-    for (const link of [author, terms]) {
-      link.target = '_blank';
-      link.rel = 'noopener noreferrer';
-    }
     credits.append(author, terms);
+    if (preset.category === 'research') {
+      const conversion = document.createElement('a');
+      conversion.href = preset.sourceUrl;
+      conversion.textContent = 'glTF by ErfanMo77';
+      credits.append(conversion);
+    }
     if (preset.attributionUrl) {
       const details = document.createElement('a');
       details.href = preset.attributionUrl;
       details.textContent = 'Credits & changes';
-      details.target = '_blank';
-      details.rel = 'noopener noreferrer';
       credits.append(details);
+    }
+    for (const link of credits.querySelectorAll('a')) {
+      link.target = '_blank';
+      link.rel = 'noopener noreferrer';
     }
     li.append(credits);
   }

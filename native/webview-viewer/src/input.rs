@@ -46,7 +46,15 @@ impl Default for Orbit {
         }
     }
 }
+const MOTION_GRACE: Duration = Duration::from_millis(100);
+
 impl Orbit {
+    // Walk/fly deltas travel through the UI before the camera is committed.
+    // Keep the preview selected across gaps in those commits.
+    pub(crate) fn navigation_motion(&self) {
+        self.activity.lock().unwrap().activate_for(MOTION_GRACE);
+    }
+
     pub fn camera(&self) -> api::Camera {
         let offset = Vec3::new(
             self.yaw.sin() * self.pitch.cos(),
@@ -100,14 +108,22 @@ impl Orbit {
         self.camera = camera;
         camera
     }
+    pub fn cancel_input(&mut self) {
+        self.held = None;
+        self.activity.lock().unwrap().set_active(false);
+    }
     pub fn input(&mut self, p: [f32; 5], height: f32) -> Result<bool> {
         let changed = self.apply_input(p, height)?;
         let mut activity = self.activity.lock().unwrap();
         // Input arrives less often than GPU polls. Keep the interaction active
         // between packets so a held drag never starts full-resolution work.
-        activity.set_active(self.held.is_some());
+        // A press without motion still belongs to the final view. Selecting
+        // preview here would flash the previous pose before the first delta.
+        if self.held.is_none() || p[0] == 0. || changed {
+            activity.set_active(self.held.is_some() && changed);
+        }
         if changed && p[0] == 3. {
-            activity.activate_for(Duration::from_millis(100));
+            activity.activate_for(MOTION_GRACE);
         }
         if changed {
             self.revision += 1;
@@ -167,13 +183,22 @@ mod tests {
         )
     }
     #[test]
+    fn navigation_activity_bridges_the_camera_round_trip() {
+        let orbit = Orbit::default();
+        orbit.navigation_motion();
+        assert!(orbit.activity.lock().unwrap().active());
+    }
+    #[test]
     fn only_held_drags_move_the_camera_and_release_stops_them() {
         let mut orbit = Orbit::default();
         let before = orbit.camera().world_matrix;
         assert!(!orbit.packet(&packet([1., 30., 20., 0., 0.]), 400.).unwrap());
         orbit.packet(&packet([0., 10., 20., 0., 0.]), 400.).unwrap();
-        assert!(orbit.activity.lock().unwrap().active());
+        assert!(!orbit.activity.lock().unwrap().active());
         assert!(orbit.packet(&packet([1., 30., 20., 0., 0.]), 400.).unwrap());
+        assert!(orbit.activity.lock().unwrap().active());
+        assert!(!orbit.packet(&packet([1., 30., 20., 0., 0.]), 400.).unwrap());
+        assert!(orbit.activity.lock().unwrap().active());
         assert_ne!(before, orbit.camera().world_matrix);
         orbit.packet(&packet([2., 30., 20., 0., 0.]), 400.).unwrap();
         assert!(!orbit.activity.lock().unwrap().active());

@@ -41,6 +41,8 @@ pub struct EngineInfo {
     pub backend: Backend,
     /// Whether the device has hardware ray queries enabled.
     pub hardware_ray_query: bool,
+    /// Graphics API, device type, vendor and driver of the adapter.
+    pub adapter: wgpu::AdapterInfo,
 }
 /// Located material graph fallback or validation error. Empty node/port means a
 /// graph-wide error. Locations are authored IDs when supplied, otherwise node indices.
@@ -117,7 +119,6 @@ pub enum EngineEvent {
         recovering: bool,
     },
 }
-
 /// Camera record, identical to `mt_camera_v4` (128 bytes).
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -230,10 +231,8 @@ impl Camera {
         })
     }
 }
-
 pub(super) const QUALITY_BEVEL: u32 = 1;
 pub(super) const QUALITY_DISPERSION: u32 = 2;
-
 /// Byte offset of the camera record after checking the header fields the engine overrides.
 /// Full validation happens when a render commits the descriptor.
 pub(super) fn camera_offset(scene: &[u8]) -> Result<usize> {
@@ -317,6 +316,9 @@ pub(super) struct State {
     pub(super) sample_events: Vec<(u64, SampleEvent)>,
 }
 impl State {
+    fn scene_pending(&self) -> bool {
+        self.source_scene.as_ref().map(Arc::as_ptr) != self.scene.as_ref().map(Arc::as_ptr)
+    }
     fn observe_device_loss(&mut self) {
         if self.disposed || self.device_failed {
             return;
@@ -412,7 +414,7 @@ impl Engine {
     /// Forward device loss through [`Engine::device_loss_notifier`]; this constructor
     /// does not replace the host's wgpu device-loss callback. For a host-created
     /// Metal queue, this constructor cannot inspect native command-buffer execution
-    /// errors; SDK-created devices and `Engine::from_metal` provide that check.
+    /// errors. SDK-created devices and `Engine::on_metal` provide that check.
     pub fn on_device(
         adapter: &wgpu::Adapter,
         device: &wgpu::Device,
@@ -603,7 +605,7 @@ impl Engine {
     pub fn set_scene_shared(&self, descriptor: Arc<Vec<u8>>) -> Result<()> {
         self.set_scene_delta(descriptor, None)
     }
-    fn set_scene_delta(
+    pub(crate) fn set_scene_delta(
         &self,
         descriptor: Arc<Vec<u8>>,
         delta: Option<Arc<crate::scene_api::SceneDelta>>,
@@ -642,24 +644,21 @@ impl Engine {
     /// on this thread, except new geometry appends, which use the same library
     /// thread as full preparation. Renders report
     /// [`super::RenderStatus::Preparing`] until it is published.
+    /// Eligible Metal hardware matrix batches with stable membership refit the
+    /// TLAS through half the active instances and rebuild for larger edits.
+    /// Referenced BLASes are resident during the TLAS update, which completes
+    /// before publication. Camera-only updates skip TLAS work.
     pub fn update(&self) -> Result<bool> {
         self.poll_device();
         let changed = crate::runtime::with_loss(&self.inner.gpu, || {
             let mut state = self.live()?;
             state.last_error = None;
-            let mut changed = false;
-            let same = match (&state.source_scene, &state.scene) {
-                (Some(source), Some(scene)) => {
-                    Arc::ptr_eq(source, scene) || !state.source_shared && **source == **scene
-                }
-                (None, None) => true,
-                _ => false,
-            };
-            if !same {
+            let mut changed =
+                state.scene_pending() && (state.source_shared || state.source_scene != state.scene);
+            if changed {
                 state.scene = state.source_scene.clone();
                 state.scene_delta = state.source_delta.clone();
                 state.scene_revision += 1;
-                changed = true;
                 if state.scene.is_none() {
                     super::render::clear_scene(&mut state)?;
                 }
@@ -726,12 +725,13 @@ impl Engine {
                 .collect(),
         }
     }
-    /// Adapter name, requested backend and hardware ray-query support.
+    /// Adapter details, requested backend and hardware ray-query support.
     pub fn info(&self) -> EngineInfo {
         EngineInfo {
             adapter_name: self.inner.gpu.info.name.clone(),
             backend: self.inner.backend,
             hardware_ray_query: self.inner.gpu.hardware_ray_query,
+            adapter: self.inner.gpu.info.clone(),
         }
     }
     /// The engine's display; every call returns a handle to the same display.
@@ -773,12 +773,11 @@ impl Engine {
     /// Whether `set_scene`/`set_camera` recorded inputs that `update` has not committed.
     pub(super) fn inputs_pending(&self) -> bool {
         let state = self.lock();
-        let scene = match (&state.source_scene, &state.scene) {
-            (Some(source), Some(scene)) => !Arc::ptr_eq(source, scene),
-            (None, None) => false,
-            _ => true,
-        };
-        scene || state.source_camera.map(|c| c.to_bytes()) != state.camera
+        state.scene_pending() || state.source_camera.map(|c| c.to_bytes()) != state.camera
+    }
+    #[cfg(feature = "viewer-support")]
+    pub(crate) fn scene_pending(&self) -> bool {
+        self.lock().scene_pending()
     }
     /// Message of the last error since the previous successful `update`.
     /// Device-loss errors persist until disposal.

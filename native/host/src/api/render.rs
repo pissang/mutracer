@@ -1,13 +1,21 @@
 //! Independent accumulations. The engine prepares its scene once in a shared L0
 //! context; each render's L0 context is a target linked to it (S2).
+mod configuration;
 use super::engine::{
     Camera, Engine, EngineEvent, ProgressStage, QUALITY_BEVEL, QUALITY_DISPERSION, State,
     Subscription,
 };
+use super::interactive_preview;
+mod sequence;
+mod temporal_backend;
+mod viewport_preview;
+use super::temporal_handoff::HandoffInput;
 use super::{Result, Status, context_blocking, context_result, error};
-use crate::context::{self, CommitOutcome, CommitPath};
+use crate::context::{self, CommitOutcome, CommitPath, JobMode};
 use crate::display::Display as Capture;
+use crate::profiling::frame::{self, Reason};
 use crate::settings::RenderSettings as L0Settings;
+pub use sequence::{DEFAULT_OIDN3_WARMUP_FRAMES, Oidn3Sequence, TemporalSequence};
 use std::path::PathBuf;
 use std::sync::{
     Arc, Mutex,
@@ -15,6 +23,7 @@ use std::sync::{
     mpsc,
 };
 use std::time::{Duration, Instant};
+use temporal_backend::interactive_filter;
 
 /// L0 limit on accumulated samples per context.
 const MAX_TOTAL_SAMPLES: u32 = 16384;
@@ -79,6 +88,108 @@ impl CausticSettings {
         (if self.light_tracing { 2 } else { 0 }) | (if self.photon_mapping { 4 } else { 0 })
     }
 }
+/// A rectangular output within a fixed full-frame image.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RenderRegion {
+    /// Left edge in full-frame pixels, starting at zero.
+    pub x: u32,
+    /// Top edge in full-frame pixels, starting at zero.
+    pub y: u32,
+    /// Positive width. The right edge must fit within the full frame.
+    pub width: u32,
+    /// Positive height. The bottom edge must fit within the full frame.
+    pub height: u32,
+}
+impl RenderRegion {
+    pub(crate) fn fits(self, [width, height]: [u32; 2]) -> bool {
+        self.width > 0
+            && self.height > 0
+            && self
+                .x
+                .checked_add(self.width)
+                .is_some_and(|end| end <= width)
+            && self
+                .y
+                .checked_add(self.height)
+                .is_some_and(|end| end <= height)
+    }
+    pub(crate) fn size(self) -> [u32; 2] {
+        [self.width, self.height]
+    }
+    pub(crate) fn window(self, [width, height]: [u32; 2]) -> RenderWindow {
+        const MARGIN: u32 = 128;
+        const TILE_ALIGNMENT: u32 = 16;
+        // Preserve the phase of both the spatial tiles and the 24-pixel
+        // coarsest cell in temporal display motion estimation. Match
+        // WEBGPU_REGION_ORIGIN_ALIGNMENT in src/renderer/rasterWindow.ts.
+        const ORIGIN_ALIGNMENT: u32 = 48;
+        let left = self.x.saturating_sub(MARGIN) / ORIGIN_ALIGNMENT * ORIGIN_ALIGNMENT;
+        let top = self.y.saturating_sub(MARGIN) / ORIGIN_ALIGNMENT * ORIGIN_ALIGNMENT;
+        let end = |edge: u32, limit| {
+            edge.saturating_add(MARGIN)
+                .div_ceil(TILE_ALIGNMENT)
+                .saturating_mul(TILE_ALIGNMENT)
+                .min(limit)
+        };
+        let right = end(self.x + self.width, width);
+        let bottom = end(self.y + self.height, height);
+        RenderWindow {
+            raster: [left, height - bottom, width, height],
+            size: [right - left, bottom - top],
+            crop: Self {
+                x: self.x - left,
+                y: self.y - top,
+                ..self
+            },
+        }
+    }
+    fn crop<T: Copy>(self, pixels: Vec<T>, stride: u32) -> Vec<T> {
+        let mut result = Vec::with_capacity((self.width * self.height * 4) as usize);
+        for y in self.y..self.y + self.height {
+            let start = ((y * stride + self.x) * 4) as usize;
+            result.extend_from_slice(&pixels[start..start + (self.width * 4) as usize]);
+        }
+        result
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct RenderWindow {
+    /// Bottom-first origin followed by the full raster dimensions.
+    pub(crate) raster: [u32; 4],
+    pub(crate) size: [u32; 2],
+    pub(crate) crop: RenderRegion,
+}
+impl RenderWindow {
+    /// Maps local clip coordinates into the full raster used by primary rays.
+    pub(crate) fn local_to_full_clip(self) -> glam::Mat4 {
+        let [x, y, full_width, full_height] = self.raster.map(|n| n as f32);
+        let [width, height] = self.size.map(|n| n as f32);
+        let mut clip = glam::Mat4::from_scale(glam::Vec3::new(
+            width / full_width,
+            height / full_height,
+            1.,
+        ));
+        clip.w_axis = glam::Vec4::new(
+            (width + 2. * x) / full_width - 1.,
+            (height + 2. * y) / full_height - 1.,
+            0.,
+            1.,
+        );
+        clip
+    }
+
+    /// Top-first origin followed by the full raster dimensions.
+    pub(crate) fn display_raster(self) -> [u32; 4] {
+        [
+            self.raster[0],
+            self.raster[3] - self.raster[1] - self.size[1],
+            self.raster[2],
+            self.raster[3],
+        ]
+    }
+}
+
 /// Per-render execution and image-quality settings. Defaults match the browser library.
 #[derive(Clone, Debug, PartialEq)]
 pub struct RenderSettings {
@@ -92,6 +203,9 @@ pub struct RenderSettings {
     pub aov_samples: u32,
     /// AOV dimensions. Default [`AovResolution::Render`].
     pub aov_resolution: AovResolution,
+    /// Capture reflected radiance and center-ray reflection motion for offline temporal denoising.
+    /// Default false. Enable before rendering when using [super::TemporalOptions::reflection_motion].
+    pub capture_reflections: bool,
     /// Maximum complete samples, 1–16384. Default 2048. Raising it continues the
     /// accumulation; with [`SamplingPattern::ZSobol`] a change restarts it.
     pub max_samples: u32,
@@ -104,7 +218,8 @@ pub struct RenderSettings {
     pub sampling_pattern: SamplingPattern,
     /// Primary-ray blend policy. Default [`AlphaBlendStrategy::Stochastic`].
     pub alpha_blend_strategy: AlphaBlendStrategy,
-    /// Light candidates per vertex, clamped to 1–16. Default 4.
+    /// Fixed light candidates per vertex, clamped to 1–16. Default 4.
+    /// [`Render::set_auto_direct_light_candidates`] can override this count.
     pub direct_light_candidates: u32,
     /// Rounded material edges. Default true.
     pub bevel: bool,
@@ -125,12 +240,21 @@ pub struct RenderSettings {
     pub allow_multiple_samples_per_frame: bool,
     /// Size of the image. Default `Scale(1.0)`.
     pub size: RenderSize,
+    /// Fixed output rectangle in top-left full-frame coordinates. Default None
+    /// (whole frame). Requires fixed dimensions, render-resolution AOVs and
+    /// disabled caustic estimators. Uses the full-frame camera and sample
+    /// sequence. The renderer traces extra context for filters and motion.
+    /// Beauty, AOV, denoising, and temporal buffers use the padded region size.
+    /// OIDN and temporal stabilization can differ from a full-frame crop
+    /// because they use the local input and available motion history.
+    pub region: Option<RenderRegion>,
     /// Random sequence seed. Default 12345.
     pub seed: u32,
     /// Adapts the scale of a [`RenderSize::Scale`] render to frame timing, between
     /// `min_scale` and that scale. Default `None`.
     pub adaptive_resolution: Option<AdaptiveResolution>,
 }
+
 /// Dimensions of a render's AOVs.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum AovResolution {
@@ -175,8 +299,8 @@ impl RefineOptions {
         Ok(())
     }
 }
-/// Browser `adaptiveResolution`: after each observed batch the scale moves
-/// toward `target_frame_ms`; it grows only after four fast batches, by at most 25%.
+/// Adapt tracing resolution to recent batch times. Increases require at least
+/// four measurements at the current scale and are limited to 25% per change.
 /// Frame timing includes completion of the enabled denoiser.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct AdaptiveResolution {
@@ -192,6 +316,7 @@ impl Default for RenderSettings {
             aovs: 0,
             aov_samples: 16,
             aov_resolution: AovResolution::Render,
+            capture_reflections: false,
             max_samples: 2048,
             bounces: 3,
             clamping: 0.,
@@ -206,6 +331,7 @@ impl Default for RenderSettings {
             batch_samples: false,
             allow_multiple_samples_per_frame: false,
             size: RenderSize::Scale(1.),
+            region: None,
             seed: 12345,
             adaptive_resolution: None,
         }
@@ -221,6 +347,20 @@ impl RenderSettings {
         }
         if self.aovs & !3711 != 0 || self.aov_samples == 0 {
             return invalid("Invalid AOV mask or sample cap");
+        }
+        if let Some(region) = self.region {
+            let RenderSize::Fixed { width, height } = self.size else {
+                return invalid("A region requires fixed dimensions");
+            };
+            if !region.fits([width, height]) {
+                return invalid("A region must fit inside the full render dimensions");
+            }
+            if self.caustics.flags() != 0 || self.aov_resolution != AovResolution::Render {
+                return invalid("A region requires render-resolution AOVs and disabled caustics");
+            }
+        }
+        if self.capture_reflections && self.aov_resolution == AovResolution::Display {
+            return invalid("Reflection capture requires render-resolution AOVs");
         }
         if self.aov_resolution == AovResolution::Display
             && !matches!(self.size, RenderSize::Scale(_))
@@ -379,10 +519,10 @@ pub enum PixelKind {
     /// `Image::id_data`. Background is u32::MAX in all channels. Exact shared-edge
     /// hits may select either adjacent triangle depending on host/GPU rounding.
     Id,
-    /// Previous minus current pixel position, x right, y down, z=0; alpha 3 for
-    /// visible camera/rigid correspondence, otherwise 0. History is per-render,
-    /// from its previous AOV frame. Size/projection changes, missing IDs, topology
-    /// or vertex edits and visibility failures invalidate it. Device loss clears it.
+    /// Previous minus current pixel position (x right, y down) and previous camera-forward
+    /// depth in z. Alpha is 3 for visible correspondence, otherwise all lanes are zero.
+    /// History follows camera, projection, rigid and same-topology vertex changes.
+    /// Size changes, missing IDs, topology changes and device loss invalidate history.
     Motion,
     /// Signed unit world shading normal, including the base normal map, from the
     /// same unjittered center hit as ID. Double-sided backface orientation is retained.
@@ -434,6 +574,20 @@ pub struct Image {
     pub data: Vec<f32>,
     /// Exact RGBA32UI ID pixels for `PixelKind::Id`; otherwise None.
     pub id_data: Option<Vec<u32>>,
+}
+impl Image {
+    pub(super) fn crop(mut self, region: Option<RenderRegion>) -> Self {
+        if let Some(region) = region.filter(|region| region.size() != [self.width, self.height]) {
+            debug_assert!(region.fits([self.width, self.height]));
+            if let Some(ids) = self.id_data.take() {
+                self.id_data = Some(region.crop(ids, self.width));
+            } else {
+                self.data = region.crop(self.data, self.width);
+            }
+            [self.width, self.height] = region.size();
+        }
+        self
+    }
 }
 /// When a render filters its complete samples.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
@@ -493,6 +647,8 @@ pub(super) fn sample_target(
 /// oidn-webgpu on the rendering device, without CPU image transfers.
 /// Requires a supported native target; see [`OIDN_WEBGPU_AVAILABLE`].
 pub const DENOISE_OIDN_WEBGPU: u32 = 5;
+/// GPU-resident OIDN 3 Temporal model.
+pub const DENOISE_OIDN3_TEMPORAL: u32 = 6;
 /// Whether the oidn-webgpu native runtime is included. Always true.
 pub const OIDN_WEBGPU_AVAILABLE: bool = true;
 
@@ -509,9 +665,9 @@ pub struct DenoiserOptions {
     pub library: Option<PathBuf>,
     /// Default [`DenoiseSchedule::Converged`].
     pub schedule: DenoiseSchedule,
-    /// oidn-webgpu maximum output tile edge. Default 0 (whole image).
-    /// 0 or 16..=16384; positive values round down to multiples of 16. Ignored by OIDN.
-    /// Smaller tiles reduce temporary GPU memory at extra work cost.
+    /// Legacy tile edge. Backend 5 still accepts 0 (default) or 16..=16384,
+    /// but selects the layout automatically. This field no longer limits
+    /// temporary GPU memory. Other backends ignore it.
     pub max_tile_size: u32,
 }
 /// Cross-thread cancellation for [`Render::converge`] and [`Render::refine_until`].
@@ -555,7 +711,7 @@ pub struct ConvergeOptions {
     pub samples: u32,
     /// Camera for this output only. Default the committed engine camera.
     pub camera: Option<Camera>,
-    /// Deterministic sequence base. Default 0.
+    /// Default u32::MAX selects the next temporal sample range, or zero outside a sequence.
     pub sample_sequence_offset: u32,
     /// Maximum samples per submitted batch, clamped to 1–64. Default 8.
     pub samples_per_batch: u32,
@@ -576,7 +732,7 @@ impl ConvergeOptions {
         Self {
             samples,
             camera: None,
-            sample_sequence_offset: 0,
+            sample_sequence_offset: u32::MAX,
             samples_per_batch: 8,
             target_batch_time_ms: None,
             preview_interval_ms: None,
@@ -593,16 +749,31 @@ pub struct ConvergeResult {
     pub samples: u32,
 }
 
-/// What a render's L0 context must hold to be current.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct OfflineSampleTiles {
+    pub base: u32,
+    pub counts: Arc<[u32]>,
+    /// Tile edge in pixels: 4 for the geometry plan, 1 for per-pixel targets.
+    pub tile: u32,
+    /// Dispatch threads over a compact list of the pixels with nonzero targets.
+    pub compact: bool,
+}
+
 #[derive(Clone, PartialEq)]
 pub(super) struct TargetKey {
-    scene: u64,
+    pub(super) scene: u64,
     camera: u64,
     size: [u32; 2],
+    window: Option<RenderWindow>,
     quality: u32,
     settings: L0Settings,
     alpha_blend_strategy: AlphaBlendStrategy,
     camera_override: Option<[u8; 128]>,
+    pub(super) capture_reflections: bool,
+    reflected_metal_guides: bool,
+    viewport_guides: bool,
+    sample_tiles: Option<OfflineSampleTiles>,
+    purpose: TargetPurpose,
 }
 /// Full preparation of the shared scene on a library thread.
 struct Pending {
@@ -660,6 +831,7 @@ struct Flight {
     cancelled: bool,
     /// Resolution scale the batch was traced at.
     scale: f64,
+    merged_aov: Option<(u64, u32, u32)>,
 }
 /// Timing of one batch through completion of its enabled denoiser.
 struct AdaptiveFrame {
@@ -667,51 +839,10 @@ struct AdaptiveFrame {
     elapsed_ms: f64,
     scale: f64,
 }
-/// Browser adaptive-resolution state of one render.
-struct Adaptive {
-    /// Current scale; the image uses min(scale, the configured scale).
-    scale: f64,
-    /// The configured scale it was reset to.
-    configured: f64,
-    fast_frames: u32,
-    /// Last observed batch, extended through inference completion before use.
-    frame: Option<AdaptiveFrame>,
-}
-impl Adaptive {
-    fn new(settings: &RenderSettings) -> Self {
-        let configured = match settings.size {
-            RenderSize::Scale(scale) => scale,
-            RenderSize::Fixed { .. } => 1.,
-        };
-        Self {
-            scale: configured,
-            configured,
-            fast_frames: 0,
-            frame: None,
-        }
-    }
-}
-/// Browser `nextPreviewScale`: the scale whose frame time would meet the target,
-/// rounded to 1/16 (1/128 below 0.25), kept unless it differs by at least 15%.
-pub(super) fn next_preview_scale(
-    measured_scale: f64,
-    frame_ms: f64,
-    target_ms: f64,
-    max_scale: f64,
-    current_scale: f64,
-    min_scale: f64,
-) -> f64 {
-    let raw = measured_scale * (target_ms / frame_ms.max(0.1)).sqrt();
-    let steps = if raw < 0.25 { 128. } else { 16. };
-    let next = ((raw * steps).round() / steps)
-        .max(min_scale)
-        .min(min_scale.max(max_scale));
-    if (next / current_scale).ln().abs() >= 1.15f64.ln() {
-        next
-    } else {
-        current_scale
-    }
-}
+mod adaptive;
+use adaptive::Adaptive;
+#[cfg(test)]
+pub(super) use adaptive::next_preview_scale;
 /// Pixels or an error, the OIDN device and the filter time in milliseconds.
 enum DenoisedImage {
     Cpu(Vec<f32>, Option<super::DenoiseFrameStatus>),
@@ -735,70 +866,126 @@ impl Drop for DenoisedImage {
         }
     }
 }
+/// Color space the built-in OIDN filter reads.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum DenoiseDomain {
+    /// The SDK contract: unmodified scene-linear HDR.
+    #[default]
+    SceneLinear,
+    /// Scene-linear HDR with isolated peaks limited first, as in the browser.
+    GuardedSceneLinear,
+    /// The composed display-linear image, kept for viewer A/B comparisons.
+    Display,
+}
 #[derive(Default)]
-struct Denoise {
-    display: bool,
+pub(super) struct Denoise {
+    domain: DenoiseDomain,
     options: Option<DenoiserOptions>,
     custom: super::custom_denoise::Filter,
-    custom_aovs: u32,
+    pub(super) custom_aovs: u32,
     custom_mode: super::DenoiseInputMode,
+    reproject_edits: bool,
+    pub(super) interactive: Option<interactive_preview::Preview>,
     cancel: CancelToken,
     /// Kept across `set_denoiser` calls with the same library and backend.
     filter: Arc<Mutex<Option<crate::denoise::Denoiser>>>,
     gpu_filter: Option<crate::oidn_webgpu::Denoiser>,
+    reconstructed: Option<Box<crate::display::Display>>,
+    oidn3: Option<Box<super::temporal::Oidn3>>,
     worker: Option<(u32, mpsc::Receiver<DenoiseResult>)>,
     frame_status: Option<super::DenoiseFrameStatus>,
     last: Option<Instant>,
     report: Option<DenoiseReport>,
     /// Samples of the denoised image and its pixels, bottom row first like L0.
     denoised: Option<(u32, DenoisedImage)>,
+    retrying: bool,
     failed: bool,
+}
+
+impl Denoise {
+    fn reflected_metal_guides(&self) -> bool {
+        self.options.is_some() && self.custom.0.is_none() && self.interactive.is_none()
+    }
 }
 
 pub(super) struct RenderState {
     pub(super) settings: RenderSettings,
+    sampling: configuration::SamplingOverrides,
     jnlm: Option<crate::display::jnlm::Options>,
     pub(super) fallback: Option<u64>,
-    /// L0 context linked as a target to the engine's shared scene.
-    context: u64,
-    aov: Option<crate::aov::Output>,
+    pub(super) context: u64,
+    pending_pipeline: Option<crate::pipeline_cache::PendingPipeline>,
+    pub(super) aov: Option<crate::aov::Output>,
     temporal: Option<super::temporal::State>,
-    aov_camera: [u8; 128],
+    sequence: Option<sequence::Inputs>,
+    pub(super) aov_camera: [u8; 128],
+    viewer_handoff_samples: Option<u32>,
     /// Display size at the latest commit, for display-resolution AOVs.
-    aov_display: [u32; 2],
+    pub(super) aov_display: [u32; 2],
     /// Display AOV sampling waits for its pipelines to compile.
-    aov_pending: bool,
+    pub(super) aov_pending: bool,
     /// Input generation whose display AOV pipelines were requested.
-    aov_requested: Option<u64>,
-    published: Option<TargetKey>,
+    pub(super) aov_requested: Option<u64>,
+    pub(super) published: Option<TargetKey>,
     /// `SharedScene::generation` of the published target.
     generation: u64,
     failed: Option<(TargetKey, String)>,
     /// Changes whenever this render publishes a new target/camera/size packet.
-    input_generation: u64,
+    pub(super) input_generation: u64,
     job: Option<Flight>,
     /// Complete samples in the published accumulation.
-    samples: u32,
+    pub(super) samples: u32,
     first_frame: bool,
     sample_ms: Option<f64>,
     gpu_sample_ms: Option<f64>,
     refine_options: RefineOptions,
     refill_cancel: Option<CancelToken>,
     pub(super) capture: Option<Capture>,
+    viewport_direct: bool,
+    completion: crate::native_completion::Stages,
     pub(super) output: super::post_process::OutputState,
     capture_key: Option<TargetKey>,
     captured: u32,
     needs_capture: bool,
     status: RenderStatus,
     error: bool,
-    busy: bool,
-    denoise: Denoise,
+    pub(super) busy: bool,
+    pub(super) denoise: Denoise,
     denoiser_revision: u64,
     adaptive: Adaptive,
 }
 impl RenderState {
+    pub(super) fn aov_mask(&self) -> u32 {
+        let interactive = self
+            .denoise
+            .interactive
+            .as_ref()
+            .is_some_and(|p| p.available(self.published_size()));
+        let preview = if interactive {
+            interactive_preview::AOVS
+        } else {
+            0
+        };
+        self.settings.aovs
+            | self.denoise.custom_aovs
+            | preview
+            | self.sequence.as_ref().map_or(0, sequence::Inputs::aovs)
+    }
+
+    fn target_settings(&self, samples: u32, offset: u32) -> L0Settings {
+        let mut settings = self.settings.l0(self.settings.sample_cap(samples), offset);
+        settings.caustic_flags |= self.sampling.flags();
+        settings
+    }
+
     pub(super) fn aov_samples_for_display(&self) -> u32 {
         self.aov.as_ref().map_or(0, |a| a.samples)
+    }
+    pub(super) fn published_window(&self) -> Option<RenderWindow> {
+        self.published.as_ref().and_then(|key| key.window)
+    }
+    pub(super) fn published_region(&self) -> Option<RenderRegion> {
+        self.published_window().map(|window| window.crop)
     }
     pub(super) fn published_size(&self) -> [u32; 2] {
         self.published.as_ref().map_or([0; 2], |k| k.size)
@@ -886,24 +1073,8 @@ impl RenderState {
         let Some(frame) = self.adaptive.frame.take() else {
             return;
         };
-        let next = next_preview_scale(
-            frame.scale,
-            frame.elapsed_ms,
-            adaptive.target_frame_ms,
-            max_scale,
-            self.adaptive.scale,
-            adaptive.min_scale,
-        );
-        if next > self.adaptive.scale {
-            self.adaptive.fast_frames += 1;
-            if self.adaptive.fast_frames < 4 {
-                return;
-            }
-            self.adaptive.scale = next.min(self.adaptive.scale * 1.25);
-        } else {
-            self.adaptive.scale = next;
-        }
-        self.adaptive.fast_frames = 0;
+        self.adaptive
+            .record(frame, adaptive, max_scale, self.aov_display);
     }
     /// Destroys the target context once its GPU work has drained.
     pub(super) fn release(mut self) {
@@ -924,6 +1095,7 @@ impl RenderState {
             .expect("Custom input generation exhausted");
         self.output.invalidate();
         self.published = Some(key);
+        self.viewport_direct = false;
         self.failed = None;
         self.error = false;
         self.samples = 0;
@@ -952,18 +1124,38 @@ impl RenderState {
             .as_ref()
             .map_or((0, false), |c| (c.uploads, c.using_denoised))
     }
+    pub(super) fn presentation_capture(&self) -> Option<&crate::display::Display> {
+        self.denoise
+            .reconstructed
+            .as_deref()
+            .or(self.capture.as_ref())
+    }
+    pub(super) fn presentation_capture_mut(&mut self) -> Option<&mut crate::display::Display> {
+        self.denoise
+            .reconstructed
+            .as_deref_mut()
+            .or(self.capture.as_mut())
+    }
     pub(super) fn presented_samples(&self) -> u32 {
         self.captured
     }
     fn current(&self, state_scene: u64, state_camera: u64) -> bool {
-        self.published
-            .as_ref()
-            .is_some_and(|k| k.scene == state_scene && k.camera == state_camera)
+        // Settings can invalidate a target without changing either revision.
+        self.pending_pipeline.is_none()
+            && self
+                .published
+                .as_ref()
+                .is_some_and(|k| k.scene == state_scene && k.camera == state_camera)
     }
 }
 fn cancel_denoise(render: &mut RenderState) {
+    viewport_preview::discard(render);
+    render.completion = Default::default();
     if let Some(temporal) = &mut render.temporal {
         temporal.reject();
+    }
+    if let Some(preview) = &mut render.denoise.interactive {
+        preview.discard_pending();
     }
     render.output.invalidate();
     render.denoise.cancel.cancel();
@@ -972,7 +1164,9 @@ fn cancel_denoise(render: &mut RenderState) {
     }
     render.denoise.worker = None;
     render.denoise.denoised = None;
+    render.denoise.reconstructed = None;
     render.denoise.report = None;
+    render.denoise.retrying = false;
     if let Some(capture) = render.capture.as_mut() {
         capture.original();
     }
@@ -982,7 +1176,7 @@ pub(super) fn invalidate_display_denoisers(state: &mut State) {
     for render in state
         .renders
         .values_mut()
-        .filter(|r| r.denoise.display && r.denoise.options.is_some())
+        .filter(|r| r.denoise.domain == DenoiseDomain::Display && r.denoise.options.is_some())
     {
         // Keep one inference in flight while color controls move. Its settings
         // stamp rejects obsolete output; dropping it here could queue one job per UI tick.
@@ -1058,16 +1252,26 @@ pub(super) fn readiness(state: &State, id: u64) -> Readiness {
 
 fn desired(state: &State, render: &RenderState) -> Option<TargetKey> {
     state.scene.as_ref()?;
+    let full_size = render.image_size(state.display.size);
+    let window = render
+        .settings
+        .region
+        .map(|region| region.window(full_size));
+    let sequence = render.preview_offset(state);
     Some(TargetKey {
         scene: state.scene_revision,
         camera: state.camera_revision,
-        size: render.image_size(state.display.size),
+        size: window.map_or(full_size, |window| window.size),
+        window,
         quality: render.settings.quality(),
         alpha_blend_strategy: render.settings.alpha_blend_strategy,
-        settings: render
-            .settings
-            .l0(render.settings.sample_cap(render.settings.max_samples), 0),
+        settings: render.target_settings(render.settings.max_samples, sequence),
         camera_override: None,
+        capture_reflections: render.settings.capture_reflections,
+        reflected_metal_guides: render.denoise.reflected_metal_guides(),
+        viewport_guides: render.capture_viewport_guides(),
+        sample_tiles: None,
+        purpose: TargetPurpose::Beauty,
     })
 }
 
@@ -1075,6 +1279,9 @@ fn desired(state: &State, render: &RenderState) -> Option<TargetKey> {
 pub(super) fn clear_scene(state: &mut State) -> Result<()> {
     for render in state.renders.values_mut() {
         cancel_denoise(render);
+        if let Some(preview) = &mut render.denoise.interactive {
+            preview.invalidate();
+        }
         if let Some(flight) = render.job.as_mut() {
             flight.cancelled = true;
             let _ = context_blocking(|| context::cancel_job(flight.job));
@@ -1084,6 +1291,7 @@ pub(super) fn clear_scene(state: &mut State) -> Result<()> {
         render.context =
             context_blocking(|| context::create_with_gpu(state.gpu.clone(), state.backend.code()))?;
         render.published = None;
+        render.pending_pipeline = None;
         render.failed = None;
         render.capture = None;
         render.capture_key = None;
@@ -1117,14 +1325,25 @@ pub(super) fn synchronize(state: &mut State, id: u64, inputs_changed: bool) {
     let Some(key) = state.renders.get(&id).and_then(|r| desired(state, r)) else {
         return;
     };
-    if state.renders[&id].busy {
+    if state.renders[&id].busy
+        || state.renders[&id]
+            .sequence
+            .as_ref()
+            .is_some_and(sequence::Inputs::direct)
+    {
         return;
     }
-    if let Err(e) = commit(state, id, key, false) {
+    if let Err(e) = commit(state, id, key, Commit::Poll) {
         state.report(e.message);
     }
 }
 
+#[derive(Clone, Copy, PartialEq)]
+enum Commit {
+    Poll,
+    Wait,
+    Restart,
+}
 enum Step {
     Published,
     Waiting,
@@ -1134,7 +1353,7 @@ enum Step {
 /// Bring the render's L0 context to `key`. Returns whether it is published;
 /// `false` with `error` set means the commit failed and was reported.
 /// Non-blocking callers retry later; blocking callers wait for preparation.
-fn commit(state: &mut State, id: u64, key: TargetKey, blocking: bool) -> Result<bool> {
+fn commit(state: &mut State, id: u64, key: TargetKey, mode: Commit) -> Result<bool> {
     let display = state.display.size;
     if let Some(render) = state.renders.get_mut(&id) {
         render.aov_display = display;
@@ -1146,7 +1365,7 @@ fn commit(state: &mut State, id: u64, key: TargetKey, blocking: bool) -> Result<
             .check()
             .map_err(|e| error(Status::Unavailable, e.to_string()))?;
         let mut events = Vec::new();
-        let step = commit_step(state, id, &key, blocking, &mut events);
+        let step = commit_step(state, id, &key, mode, &mut events);
         for event in events {
             if let EngineEvent::Error { message } = &event {
                 state.last_error = Some(message.clone());
@@ -1155,16 +1374,13 @@ fn commit(state: &mut State, id: u64, key: TargetKey, blocking: bool) -> Result<
         }
         match step? {
             Step::Published => {
-                request_display_aovs(state.renders.get_mut(&id).unwrap());
+                super::aov_render::request_display_aovs(state.renders.get_mut(&id).unwrap());
                 return Ok(true);
             }
             Step::Failed => return Ok(false),
-            Step::Waiting if !blocking => return Ok(false),
-            Step::Waiting => {
-                if state.shared.pending.is_none() {
-                    std::thread::sleep(Duration::from_micros(200));
-                }
-            }
+            Step::Waiting if mode == Commit::Poll => return Ok(false),
+            Step::Waiting if state.shared.pending.is_some() => continue,
+            Step::Waiting => frame::sleep(Reason::Scene, Duration::from_micros(200)),
         }
     }
 }
@@ -1191,6 +1407,7 @@ pub(super) fn scene_step(
             let _ = context_result(context::cancel_commit(context));
         }
         let received = if blocking {
+            let _wait = frame::waiting(Reason::Scene);
             loop {
                 let _ = state.gpu.device.poll(wgpu::PollType::Poll);
                 loss.check()
@@ -1404,91 +1621,13 @@ pub(super) fn scene_step(
     });
     Ok(SceneStep::Waiting)
 }
-/// Sets the target of every render that is not converging on the published scene.
-fn refresh_targets(state: &mut State, events: &mut Vec<EngineEvent>) {
-    let ids: Vec<u64> = state.renders.keys().copied().collect();
-    for id in ids {
-        if state.renders[&id].busy {
-            continue;
-        }
-        if let Some(key) = desired(state, &state.renders[&id]) {
-            if let Err(e) = target_step(state, id, &key, events) {
-                state.renders.get_mut(&id).unwrap().error = true;
-                events.push(EngineEvent::Error { message: e.message });
-            }
-        }
-    }
-}
-/// Links the render's L0 context to the published shared scene with `key`.
-fn target_step(
-    state: &mut State,
-    id: u64,
-    key: &TargetKey,
-    events: &mut Vec<EngineEvent>,
-) -> Result<Step> {
-    let scene_context = state.shared.context.expect("published shared scene");
-    let generation = state.shared.generation;
-    let camera = match key.camera_override.or(state.camera) {
-        Some(camera) => camera,
-        None => {
-            let scene = state.scene.as_ref().expect("committed scene");
-            let at = super::engine::camera_offset(scene)?;
-            scene[at..at + 128].try_into().unwrap()
-        }
-    };
-    let render = state.renders.get_mut(&id).unwrap();
-    if render.published.as_ref() == Some(key) {
-        return Ok(Step::Published);
-    }
-    if render
-        .failed
-        .as_ref()
-        .is_some_and(|(failed, _)| failed == key)
-    {
-        render.error = true;
-        return Ok(Step::Failed);
-    }
-    render.error = false;
-    // Retain completed samples until publication succeeds. A rejected target
-    // leaves the old accumulation (including a finished cancelled batch) valid.
-    let retained_events = cancel_batch(render)?;
-    let result = context_result(context::set_target(
-        render.context,
-        scene_context,
-        &key.settings,
-        key.size,
-        key.quality,
-        key.alpha_blend_strategy as u32,
-        &camera,
-    ));
-    if result.is_err() {
-        state
-            .sample_events
-            .extend(retained_events.into_iter().map(|event| (id, event)));
-    }
-    match result {
-        Ok(()) => {
-            let full = render.generation != generation
-                || render.published.as_ref().is_none_or(|k| k.size != key.size);
-            render.generation = generation;
-            render.publish(key.clone(), full);
-            render.aov_camera = camera;
-            Ok(Step::Published)
-        }
-        Err(e) if e.status == Status::Busy => Ok(Step::Waiting),
-        Err(e) => {
-            render.failed = Some((key.clone(), e.message.clone()));
-            render.error = true;
-            events.push(EngineEvent::Error { message: e.message });
-            Ok(Step::Failed)
-        }
-    }
-}
+mod target;
+use target::{TargetPurpose, refresh_targets, submit, target_step};
 fn commit_step(
     state: &mut State,
     id: u64,
     key: &TargetKey,
-    blocking: bool,
+    mode: Commit,
     events: &mut Vec<EngineEvent>,
 ) -> Result<Step> {
     let render = state.renders.get_mut(&id).unwrap();
@@ -1499,7 +1638,7 @@ fn commit_step(
     {
         render.error = false;
     }
-    match scene_step(state, blocking, events)? {
+    match scene_step(state, mode != Commit::Poll, events)? {
         SceneStep::Published => {}
         SceneStep::Waiting => return Ok(Step::Waiting),
         SceneStep::Failed(message) => {
@@ -1515,14 +1654,14 @@ fn commit_step(
             "Engine inputs changed during the commit",
         ));
     }
-    target_step(state, id, key, events)
+    target_step(state, id, key, mode, events)
 }
 
 enum Poll {
     Idle,
     Running,
-    /// Total retained samples, batch start and resolution scale.
-    Completed(u32, Instant, f64),
+    /// Total retained samples, batch start, resolution scale and merged AOV info.
+    Completed(u32, Instant, f64, Option<(u64, u32, u32)>),
 }
 /// Observes the in-flight batch without waiting for the GPU.
 fn poll_job(render: &mut RenderState) -> Result<Poll> {
@@ -1559,7 +1698,15 @@ fn poll_job(render: &mut RenderState) -> Result<Poll> {
             if samples <= render.samples {
                 return Ok(Poll::Idle);
             }
-            Ok(Poll::Completed(samples, flight.started, flight.scale))
+            let merged = flight
+                .merged_aov
+                .filter(|_| context::job_aov_merged(flight.job));
+            Ok(Poll::Completed(
+                samples,
+                flight.started,
+                flight.scale,
+                merged,
+            ))
         }
         4 => {
             render.job = None;
@@ -1568,12 +1715,12 @@ fn poll_job(render: &mut RenderState) -> Result<Poll> {
         _ => Ok(Poll::Running),
     }
 }
-/// Cancels further dispatch and retains any samples L0 already submitted.
+/// Retains completed samples while replacing a render target.
 fn cancel_batch(render: &mut RenderState) -> Result<Vec<SampleEvent>> {
     if let Some(flight) = render.job.as_mut() {
         flight.cancelled = true;
         let job = flight.job;
-        match context_blocking(|| context::cancel_job(job)) {
+        match context_blocking(|| context::supersede_job(job)) {
             Err(e) if e.status != Status::InvalidHandle => return Err(e),
             _ => {}
         }
@@ -1592,124 +1739,15 @@ fn drain(render: &mut RenderState) -> Result<Vec<SampleEvent>> {
             if Instant::now() > deadline {
                 return Err(error(Status::Timeout, "Render batch did not complete"));
             }
-            std::thread::sleep(Duration::from_micros(100));
+            frame::sleep(Reason::Completion, Duration::from_micros(100));
         }
     }
     Ok(events)
 }
-/// Starts compiling display AOV pipelines when a target is published, so they
-/// are usually ready by the first AOV sample. Compilation never blocks this thread.
-fn request_display_aovs(render: &mut RenderState) {
-    let mask = render.settings.aovs | render.denoise.custom_aovs;
-    if render.settings.aov_resolution != AovResolution::Display
-        || mask == 0
-        || render.aov_requested == Some(render.input_generation)
-    {
-        return;
-    }
-    render.aov_requested = Some(render.input_generation);
-    let layout = aov_layout(render, mask);
-    if let Ok(query) = context::aov_query(render.context) {
-        // Errors surface again when sampling needs the pipelines.
-        let _ = query.pipelines(layout);
-    }
-}
-fn update_aovs(render: &mut RenderState) -> Result<()> {
-    let mask = render.settings.aovs | render.denoise.custom_aovs;
-    if mask == 0 {
-        render.aov = None;
-        render.aov_pending = false;
-        return Ok(());
-    }
-    if render.samples == 0 {
-        return Ok(());
-    }
-    let mut target = render.samples;
-    if render.settings.aov_resolution == AovResolution::Display
-        && render.samples < render.settings.max_samples
-    {
-        // Display AOVs only add detail: keep the first beauty image's latency and
-        // spread their full-display samples over batches. The batch that reaches
-        // max_samples completes the rest.
-        let current = render
-            .aov
-            .as_ref()
-            .filter(|a| {
-                a.generation == render.input_generation
-                    && a.mask == mask
-                    && a.layout == aov_layout(render, mask)
-            })
-            .map_or(0, |a| a.samples);
-        target = (render.samples - 1).min(current + 1);
-    }
-    if target == 0 {
-        return Ok(());
-    }
-    render_aovs(render, mask, target.min(render.settings.aov_cap()))
-}
-/// AOV size and storage for the current settings and display.
-fn aov_layout(render: &RenderState, mask: u32) -> crate::aov::Layout {
-    let display =
-        render.settings.aov_resolution == AovResolution::Display && render.aov_display != [0; 2];
-    crate::aov::Layout {
-        size: if display {
-            render.aov_display
-        } else {
-            render.published_size()
-        },
-        display,
-        compact: display && mask & !crate::aov::COMPACT_MASK == 0,
-        primary: mask & (512 | 1024 | 2048) != 0,
-    }
-}
-fn render_aovs(render: &mut RenderState, mask: u32, samples: u32) -> Result<()> {
-    let query = context_result(context::aov_query(render.context))?;
-    let mut layout = aov_layout(render, mask);
-    if !layout.display {
-        layout.size = query.size();
-    }
-    if render.aov.as_ref().is_none_or(|a| {
-        a.generation != render.input_generation || a.mask != mask || a.layout != layout
-    }) {
-        // Until display pipelines compile, the upscale uses EASU alone.
-        render.aov_pending = query
-            .pipelines(layout)
-            .map_err(|e| error(Status::Error, e.to_string()))?
-            .is_none();
-        if render.aov_pending {
-            return Ok(());
-        }
-        // Only the center pass reads identities and history; compact display
-        // AOVs skip it and the metadata, whose primitive IDs walk every BVH leaf.
-        let words = if layout.compact {
-            vec![0; 64]
-        } else {
-            query
-                .metadata(&render.aov_camera, layout.size)
-                .map_err(|e| error(Status::Error, e.to_string()))?
-        };
-        render.aov = Some(
-            crate::aov::Output::new(
-                &query,
-                render.input_generation,
-                &words,
-                render.aov.as_ref(),
-                layout,
-            )
-            .map_err(|e| error(Status::Error, e.to_string()))?,
-        );
-    }
-    render
-        .aov
-        .as_mut()
-        .unwrap()
-        .render(&query, samples, mask)
-        .map_err(|e| error(Status::Error, e.to_string()))
-}
 /// Polls the batch and accounts completed samples.
 fn observe(render: &mut RenderState) -> Result<Option<SampleEvent>> {
     match poll_job(render)? {
-        Poll::Completed(samples, started, scale) => {
+        Poll::Completed(samples, started, scale, merged_aov) => {
             let elapsed = started.elapsed().as_secs_f64() * 1e3;
             let count = samples - render.samples;
             render.adaptive.frame = Some(AdaptiveFrame {
@@ -1721,7 +1759,7 @@ fn observe(render: &mut RenderState) -> Result<Option<SampleEvent>> {
             render.sample_ms = Some(elapsed / count.max(1) as f64);
             render.gpu_sample_ms = context::job_gpu_sample_time(render.context);
             render.needs_capture = true;
-            update_aovs(render)?;
+            super::aov_render::update_aovs(render, merged_aov)?;
             let event = SampleEvent {
                 samples: render.samples,
                 is_first_frame: render.first_frame,
@@ -1743,8 +1781,11 @@ fn capture(render: &mut RenderState) -> Result<bool> {
         render.jnlm,
     )) {
         Ok(true) => {
+            let window = render.published_window();
+            render.capture.as_mut().unwrap().set_window(window);
             render.needs_capture = false;
             render.capture_key = render.published.clone();
+            render.viewport_direct = false;
             render.captured = render.samples;
             render.output.invalidate();
             // Progressive schedules keep presenting the last denoised image, which
@@ -1763,30 +1804,6 @@ fn capture(render: &mut RenderState) -> Result<bool> {
         }
         Ok(false) => Ok(false),
         Err(error) => Err(error),
-    }
-}
-fn submit(render: &mut RenderState, count: u32) -> Result<()> {
-    let context = render.context;
-    let job = match context_result(context::submit(context, count)) {
-        Ok(job) => job,
-        Err(e) if e.status == Status::Busy => return Ok(()),
-        Err(e) => return Err(e),
-    };
-    let scale = render.adaptive.scale.min(render.adaptive.configured);
-    render.job = Some(Flight {
-        job,
-        count,
-        started: Instant::now(),
-        cancelled: false,
-        scale,
-    });
-    // Dispatch now; a busy registry dispatches at the next poll instead.
-    match context_result(context::poll_job(job, count.min(MAX_BATCH))) {
-        Err(e) if e.status != Status::Busy => {
-            render.job = None;
-            Err(e)
-        }
-        _ => Ok(()),
     }
 }
 fn batch_count(enabled: bool, sample_ms: Option<f64>, budget: f64, remaining: u32) -> u32 {
@@ -1833,7 +1850,12 @@ fn collect(state: &mut State, id: u64) -> Result<bool> {
 fn submit_toward(render: &mut RenderState, limit: u32) -> Result<()> {
     if render.samples < limit {
         let count = batch_size(render, limit - render.samples);
-        submit(render, count)?;
+        submit(
+            render,
+            count,
+            limit - render.samples - count,
+            JobMode::refine(render.settings.max_samples),
+        )?;
     }
     Ok(())
 }
@@ -1868,7 +1890,14 @@ fn denoise(state: &mut State, id: u64, force: bool) -> Result<()> {
     let Some(options) = render.denoise.options.clone() else {
         return Ok(());
     };
-    if options.backend == crate::oidn_webgpu::BACKEND {
+    if !render
+        .published
+        .as_ref()
+        .is_some_and(|key| key.reflected_metal_guides == render.denoise.reflected_metal_guides())
+    {
+        return Ok(());
+    }
+    if options.backend == crate::oidn_webgpu::BACKEND || options.backend == DENOISE_OIDN3_TEMPORAL {
         state
             .gpu
             .device
@@ -1877,7 +1906,7 @@ fn denoise(state: &mut State, id: u64, force: bool) -> Result<()> {
     }
     if let Some((samples, worker)) = &render.denoise.worker {
         let samples = *samples;
-        let (outcome, backend, milliseconds) = match worker.try_recv() {
+        let (mut outcome, backend, milliseconds) = match worker.try_recv() {
             Err(mpsc::TryRecvError::Empty) => return Ok(()),
             Ok(result) => result,
             Err(mpsc::TryRecvError::Disconnected) => (
@@ -1906,13 +1935,30 @@ fn denoise(state: &mut State, id: u64, force: bool) -> Result<()> {
             milliseconds,
             error: outcome.as_ref().err().cloned(),
         });
+        if !viewport_preview::finish_denoise(state, id, &mut outcome, options)? {
+            return Ok(());
+        }
+        let render = state.renders.get_mut(&id).unwrap();
         match outcome {
             Ok(pixels) => {
                 if let Some(capture) = render.capture.as_mut() {
                     match &pixels {
                         DenoisedImage::Cpu(pixels, _) => capture.upload(pixels),
                         DenoisedImage::Gpu { preview, .. } => capture.upload_gpu(preview),
-                        DenoisedImage::Resident(output) => capture.upload_gpu(&output.buffer),
+                        DenoisedImage::Resident(output) => {
+                            if capture.size == output.size {
+                                render.denoise.reconstructed = None;
+                                capture.upload_gpu(&output.buffer)
+                            } else {
+                                capture
+                                    .reconstructed(
+                                        &output.buffer,
+                                        output.size,
+                                        render.denoise.reconstructed.take(),
+                                    )
+                                    .map(|image| render.denoise.reconstructed = Some(image))
+                            }
+                        }
                         DenoisedImage::DisplayGpu { pixels, settings } => {
                             capture.upload_display_oidn(pixels, *settings)
                         }
@@ -1930,6 +1976,9 @@ fn denoise(state: &mut State, id: u64, force: bool) -> Result<()> {
                         .accept()
                         .map_err(|e| error(Status::Error, e.to_string()))?;
                 }
+                if let Some(preview) = &mut render.denoise.interactive {
+                    preview.accept();
+                }
                 render.output.invalidate();
                 render.denoise.denoised = Some((samples, pixels));
                 render.denoise.last = Some(Instant::now());
@@ -1937,6 +1986,9 @@ fn denoise(state: &mut State, id: u64, force: bool) -> Result<()> {
             Err(message) => {
                 if let Some(temporal) = &mut render.temporal {
                     temporal.reject();
+                }
+                if let Some(preview) = &mut render.denoise.interactive {
+                    preview.discard_pending();
                 }
                 render.denoise.failed = true;
                 state.report(message);
@@ -1959,93 +2011,28 @@ fn denoise(state: &mut State, id: u64, force: bool) -> Result<()> {
     {
         return Ok(());
     }
-    if options.backend == crate::oidn_webgpu::BACKEND && render.denoise.custom.0.is_none() {
-        let started = Instant::now();
-        let outcome = (|| -> std::result::Result<_, String> {
-            let (sources, size, flat) =
-                context::denoise_buffers(render.context).map_err(|e| e.to_string())?;
-            if render
-                .denoise
-                .gpu_filter
-                .as_ref()
-                .is_none_or(|f| f.size() != size)
-            {
-                render.denoise.gpu_filter = Some(
-                    crate::oidn_webgpu::Denoiser::new(
-                        &state.gpu,
-                        size,
-                        options.library.as_deref(),
-                        options.max_tile_size,
-                    )
-                    .map_err(|e| format!("{e:#}"))?,
-                );
-            }
-            if render.denoise.display {
-                let settings = state.display.settings.composition();
-                let capture = render.capture.as_mut().ok_or("Missing display snapshot")?;
-                let inputs = capture
-                    .oidn_display_inputs(&settings)
-                    .map_err(|e| e.to_string())?;
-                let pixels = render
-                    .denoise
-                    .gpu_filter
-                    .as_mut()
-                    .unwrap()
-                    .submit_display(
-                        &state.gpu,
-                        &inputs[0],
-                        &inputs[1],
-                        capture.oidn_normal(),
-                        render.samples,
-                    )
-                    .map_err(|e| e.to_string())?;
-                return Ok(DenoisedImage::DisplayGpu { pixels, settings });
-            }
-            let (pixels, preview) = render
-                .denoise
-                .gpu_filter
-                .as_mut()
-                .unwrap()
-                .submit(
-                    &state.gpu,
-                    [&sources[0], &sources[1], &sources[2]],
-                    render.samples,
-                    flat,
-                )
-                .map_err(|e| format!("{e:#}"))?;
-            Ok(DenoisedImage::Gpu { pixels, preview })
-        })();
-        let (send, receive) = mpsc::channel();
-        state.gpu.queue.on_submitted_work_done(move || {
-            let _ = send.send((
-                outcome,
-                "oidn-webgpu".into(),
-                started.elapsed().as_secs_f64() * 1e3,
-            ));
-        });
-        render.denoise.worker = Some((render.samples, receive));
+    start_denoise(state, id, options)
+}
+fn start_denoise(state: &mut State, id: u64, options: DenoiserOptions) -> Result<()> {
+    if viewport_preview::start_gpu_denoise(state, id, &options)? {
         return Ok(());
     }
+    let render = state.renders.get_mut(&id).unwrap();
     let filter = render.denoise.filter.clone();
     let custom = render.denoise.custom.0.clone();
     let input_mode = render.denoise.custom_mode;
+    let oidn3 = render.denoise.oidn3.is_some();
+    let direct_oidn3 = oidn3 && render.viewport_direct;
     let gpu = state.gpu.clone();
     let cancel = CancelToken::new();
     render.denoise.cancel = cancel.clone();
     let size = context_size(render.context)?;
-    // Freeze before releasing the engine lock: a cancelled callback may overlap
-    // a new render or scene publication. Only explicit custom filtering pays for
-    // these copies. OIDN retains its CPU path.
+    // Freeze before unlocking: cancelled callbacks may overlap a new publication.
     if render.denoise.custom_aovs != 0 {
-        update_aovs(render)?;
+        super::aov_render::update_aovs(render, None)?;
     }
     let resident = if let Some(custom) = &custom {
-        let buffers = render
-            .capture
-            .as_mut()
-            .ok_or_else(|| error(Status::InvalidState, "Missing custom denoiser capture"))?
-            .denoise_buffers()
-            .map_err(|e| error(Status::Error, e.to_string()))?;
+        let buffers = temporal_backend::denoise_buffers(render)?;
         let mut input = super::GpuDenoiseInput::new(
             &gpu,
             render.context,
@@ -2056,6 +2043,7 @@ fn denoise(state: &mut State, id: u64, force: bool) -> Result<()> {
             custom.clone(),
             cancel.clone(),
         );
+        input.display_size = state.display.size;
         if render.denoise.custom_aovs != 0 {
             input.aovs = render
                 .aov
@@ -2066,27 +2054,10 @@ fn denoise(state: &mut State, id: u64, force: bool) -> Result<()> {
             input.retain_buffers();
         }
         if input_mode == super::DenoiseInputMode::TemporalGpu {
-            let key = render
-                .published
-                .as_ref()
-                .ok_or_else(|| error(Status::InvalidState, "No temporal target"))?;
-            let temporal = render
-                .temporal
-                .get_or_insert_with(|| super::temporal::State::new(&gpu, size));
-            input.temporal = Some(
-                temporal
-                    .produce(super::temporal::Request {
-                        context: render.context,
-                        size,
-                        camera: &render.aov_camera,
-                        settings: &key.settings,
-                        quality: key.quality,
-                        alpha: key.alpha_blend_strategy as u32,
-                        scene_revision: key.scene,
-                        camera_revision: key.camera,
-                    })
-                    .map_err(|e| error(Status::Error, e.to_string()))?,
-            );
+            let recording = crate::native_completion::Recording::new();
+            let frame = temporal_backend::take_input(render, &gpu, size, oidn3, render.samples)?;
+            render.completion.finish(recording);
+            input.temporal = Some(frame);
             input.retain_buffers();
         }
         Some(input)
@@ -2094,6 +2065,11 @@ fn denoise(state: &mut State, id: u64, force: bool) -> Result<()> {
         None
     };
     render.denoise.frame_status = resident.as_ref().map(|input| input.status());
+    if direct_oidn3 && render.sequence.is_none() {
+        let input = resident.ok_or_else(|| error(Status::InvalidState, "Missing preview input"))?;
+        return viewport_preview::submit(render, &gpu, input, cancel);
+    }
+    let wait_for_oidn3 = oidn3 && render.sequence.is_none();
     let cpu = if custom.is_none() {
         Some(denoise_inputs(render.context)?)
     } else {
@@ -2102,8 +2078,8 @@ fn denoise(state: &mut State, id: u64, force: bool) -> Result<()> {
     let (send, receive) = mpsc::channel();
     std::thread::Builder::new()
         .name("MuTracer denoising".into())
-        .spawn(move || {
-            let retirement = resident.as_ref().map(|input| input.status());
+        .spawn(crate::profiling::viewer::worker(move || {
+            let mut retirement = resident.as_ref().map(|input| input.status());
             let result = if let Some(custom) = custom {
                 let started = Instant::now();
                 let status = resident.as_ref().unwrap().status();
@@ -2129,22 +2105,26 @@ fn denoise(state: &mut State, id: u64, force: bool) -> Result<()> {
                     };
                     let (color, normal, albedo, resident) = if resident_mode {
                         let mut input = resident.unwrap();
-                        let pipeline = gpu
-                            .custom_snapshot_pipeline
-                            .get_or_init(|| super::custom_gpu::snapshot_pipeline(&gpu.device));
-                        input.buffers = super::custom_gpu::snapshot_buffers(
-                            &gpu,
-                            pipeline,
-                            [
-                                &input.buffers.color,
-                                &input.buffers.normal,
-                                &input.buffers.albedo,
-                            ],
-                            size,
-                            input.samples,
-                        )
-                        .map_err(|e| e.to_string())?;
-                        input.retain_buffers();
+                        // Built-in OIDN reads only the frozen temporal guide textures.
+                        // Custom filters can read the sums and need their own snapshot.
+                        if !oidn3 {
+                            let pipeline = gpu
+                                .custom_snapshot_pipeline
+                                .get_or_init(|| super::custom_gpu::snapshot_pipeline(&gpu.device));
+                            input.buffers = super::custom_gpu::snapshot_buffers(
+                                &gpu,
+                                pipeline,
+                                [
+                                    &input.buffers.color,
+                                    &input.buffers.normal,
+                                    &input.buffers.albedo,
+                                ],
+                                size,
+                                input.samples,
+                            )
+                            .map_err(|e| e.to_string())?;
+                            input.retain_buffers();
+                        }
                         (Vec::new(), Vec::new(), Vec::new(), Some(input))
                     } else {
                         let snapshot = resident.as_ref().unwrap();
@@ -2205,7 +2185,7 @@ fn denoise(state: &mut State, id: u64, force: bool) -> Result<()> {
                     let pixels = match custom.denoise(input, cancel.clone())? {
                         super::DenoiseOutput::Cpu(pixels) => pixels,
                         super::DenoiseOutput::Resident(output) => {
-                            if !resident_mode || output.id != expected || output.size != size {
+                            if !resident_mode || output.id != expected {
                                 return Err(
                                     "Custom GPU result belongs to another invocation".into()
                                 );
@@ -2241,9 +2221,18 @@ fn denoise(state: &mut State, id: u64, force: bool) -> Result<()> {
                 if result.is_err() {
                     status.reject();
                 }
+                // Automatic OIDN inference is complete only after the queue retires.
+                // Explicit sequences own their completion checks and can pipeline exports.
+                if wait_for_oidn3 && let Some(frame) = retirement.take() {
+                    frame.maintain_retirement(&gpu);
+                }
                 (
                     result,
-                    "custom".into(),
+                    if oidn3 {
+                        super::oidn3_temporal::BACKEND_NAME.into()
+                    } else {
+                        "custom".into()
+                    },
                     started.elapsed().as_secs_f64() * 1000.,
                 )
             } else {
@@ -2256,7 +2245,7 @@ fn denoise(state: &mut State, id: u64, force: bool) -> Result<()> {
             if let Some(status) = retirement {
                 status.maintain_retirement(&gpu);
             }
-        })
+        }))
         .map_err(|e| error(Status::Error, format!("Starting denoising: {e}")))?;
     render.denoise.worker = Some((render.samples, receive));
     Ok(())
@@ -2330,12 +2319,16 @@ impl Render {
             id,
             RenderState {
                 settings,
+                sampling: Default::default(),
                 jnlm: None,
                 fallback: None,
                 context,
+                pending_pipeline: None,
                 aov: None,
                 temporal: None,
+                sequence: None,
                 aov_camera: [0; 128],
+                viewer_handoff_samples: None,
                 aov_display: [0; 2],
                 aov_pending: false,
                 aov_requested: None,
@@ -2351,6 +2344,8 @@ impl Render {
                 refine_options: RefineOptions::default(),
                 refill_cancel: None,
                 capture: None,
+                viewport_direct: false,
+                completion: Default::default(),
                 output: Default::default(),
                 capture_key: None,
                 captured: 0,
@@ -2380,7 +2375,7 @@ impl Render {
         self.id
     }
     #[cfg(test)]
-    pub(crate) fn audit_context_id(&self) -> Option<u64> {
+    pub(crate) fn test_context_id(&self) -> Option<u64> {
         self.get(|_, render| render.context())
     }
     pub(super) fn engine(&self) -> &Engine {
@@ -2434,18 +2429,19 @@ impl Render {
     pub(super) fn refine_display(
         &self,
         stationary: bool,
+        selection: super::Selection,
         options: RefineOptions,
     ) -> Result<RenderStatus> {
         let channel = self.engine.lock().display.settings.channel;
         let Some(kind) = channel.aov_kind() else {
-            return self.refine_with_options(options);
+            return self.refine_with_options_internal(options, Some(selection));
         };
         self.engine.poll_device();
         self.with(|state, id| {
             let Some(key) = desired(state, &state.renders[&id]) else {
                 return Ok(RenderStatus::Idle);
             };
-            if !commit(state, id, key, false)? {
+            if !commit(state, id, key, Commit::Poll)? {
                 return Ok(if state.renders[&id].error {
                     RenderStatus::Error
                 } else if state.gpu.compilation.active.load(Ordering::Acquire) > 0 {
@@ -2475,11 +2471,11 @@ impl Render {
                 .filter(|a| {
                     a.generation == r.input_generation
                         && a.mask == mask
-                        && a.layout == aov_layout(r, mask)
+                        && a.layout == super::aov_render::aov_layout(r, mask)
                 })
                 .map_or(0, |a| a.samples);
             if count < target {
-                render_aovs(r, mask, (count + 1).min(target))?;
+                super::aov_render::render_aovs(r, mask, (count + 1).min(target))?;
                 if stationary && kind == PixelKind::Motion {
                     let query = context::aov_query(r.context)
                         .map_err(|e| error(Status::Error, e.to_string()))?;
@@ -2532,43 +2528,6 @@ impl Render {
     fn get<T>(&self, f: impl FnOnce(&State, &RenderState) -> T) -> Option<T> {
         let state = self.engine.lock();
         state.renders.get(&self.id).map(|r| f(&state, r))
-    }
-    /// The latest settings from [`Render::new`] or [`Render::set_settings`].
-    pub fn settings(&self) -> Result<RenderSettings> {
-        self.with(|state, id| Ok(state.renders[&id].settings.clone()))
-    }
-    /// Validated, then applied at the next refine or engine update.
-    pub fn set_settings(&self, settings: RenderSettings) -> Result<()> {
-        settings.validate()?;
-        self.with(|state, id| {
-            let render = state.renders.get_mut(&id).unwrap();
-            // As in the browser, only a new configured scale resets the adaptive one;
-            // a new controller drops the batch not yet evaluated.
-            if Adaptive::new(&settings).configured != render.adaptive.configured {
-                render.adaptive = Adaptive::new(&settings);
-            } else if settings.adaptive_resolution != render.settings.adaptive_resolution {
-                render.adaptive.frame = None;
-                render.adaptive.fast_frames = 0;
-            }
-            if settings.aov_resolution == AovResolution::Display && render.denoise.custom_aovs != 0
-            {
-                return Err(error(
-                    Status::InvalidArgument,
-                    "Custom denoiser AOV inputs require aov_resolution Render",
-                ));
-            }
-            if settings.aov_samples < render.settings.aov_samples
-                || settings.aov_resolution != render.settings.aov_resolution
-            {
-                render.aov = None;
-            }
-            render.settings = settings;
-            let mask = render.settings.aovs | render.denoise.custom_aovs;
-            if mask == 0 {
-                render.aov = None;
-            }
-            Ok(())
-        })
     }
     /// Single-level fallback presented until this render has a complete image.
     /// It must belong to the same engine and have no fallback of its own. Default none.
@@ -2626,21 +2585,26 @@ impl Render {
             Ok(())
         })
     }
-    /// Replaces the denoiser; `None` disables denoising. Default none. A loaded
-    /// OIDN device is kept while the library and backend stay the same;
-    /// oidn-webgpu reuses its resources while weights, tiling and size stay the same.
-    pub fn set_denoiser(&self, options: Option<DenoiserOptions>) -> Result<()> {
-        self.set_denoiser_domain(options, false)
-    }
     // Viewer-only plumbing; the installed SDK keeps its HDR denoiser contract.
-    #[cfg(feature = "viewer-support")]
+    #[cfg(any(test, feature = "viewer-support"))]
     #[doc(hidden)]
     pub fn set_viewer_denoiser(&self, options: Option<DenoiserOptions>) -> Result<()> {
-        self.set_denoiser_domain(options, true)
+        self.set_denoiser_domain(options, DenoiseDomain::GuardedSceneLinear)
     }
-    fn set_denoiser_domain(&self, options: Option<DenoiserOptions>, display: bool) -> Result<()> {
+    // Filters the composed display image instead; kept for A/B comparisons.
+    #[cfg(any(test, feature = "viewer-support"))]
+    #[doc(hidden)]
+    pub fn set_viewer_display_denoiser(&self, options: Option<DenoiserOptions>) -> Result<()> {
+        self.set_denoiser_domain(options, DenoiseDomain::Display)
+    }
+
+    fn set_denoiser_domain(
+        &self,
+        options: Option<DenoiserOptions>,
+        domain: DenoiseDomain,
+    ) -> Result<()> {
         if let Some(options) = &options {
-            if display && options.backend != DENOISE_OIDN_WEBGPU {
+            if domain != DenoiseDomain::SceneLinear && options.backend != DENOISE_OIDN_WEBGPU {
                 return Err(error(
                     Status::InvalidArgument,
                     "Viewer display denoising requires oidn-webgpu",
@@ -2661,29 +2625,37 @@ impl Render {
         }
         self.with(|state, id| {
             let render = state.renders.get_mut(&id).unwrap();
+            if render.sequence.is_some() {
+                return Err(error(
+                    Status::InvalidState,
+                    "End the temporal sequence before replacing the filter",
+                ));
+            }
             if render.denoise.custom.0.is_none()
+                && render.denoise.interactive.is_none()
                 && render.denoise.options == options
-                && render.denoise.display == display
+                && render.denoise.domain == domain
             {
                 return Ok(());
             }
             cancel_denoise(render);
+            if render.denoise.interactive.is_some() {
+                render.aov = None;
+            }
             let device = |o: &DenoiserOptions| (o.library.clone(), o.backend);
             let filter = match (&render.denoise.options, &options) {
                 (Some(old), Some(new)) if device(old) != device(new) => Default::default(),
                 _ => render.denoise.filter.clone(),
             };
             let gpu_filter = match (&render.denoise.options, &options) {
-                (Some(old), Some(new))
-                    if device(old) == device(new) && old.max_tile_size == new.max_tile_size =>
-                {
+                (Some(old), Some(new)) if device(old) == device(new) => {
                     render.denoise.gpu_filter.take()
                 }
                 _ => None,
             };
             render.denoiser_revision += 1;
             render.denoise = Denoise {
-                display,
+                domain,
                 options,
                 filter,
                 gpu_filter,
@@ -2702,77 +2674,43 @@ impl Render {
         filter: Option<Arc<dyn super::CustomDenoiser>>,
         schedule: DenoiseSchedule,
     ) -> Result<()> {
-        let filter = super::custom_denoise::Filter(filter);
-        let (requested_aovs, input_mode) =
-            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                (
-                    filter.0.as_ref().map_or(0, |f| f.aovs()),
-                    filter
-                        .0
-                        .as_ref()
-                        .map_or(super::DenoiseInputMode::Cpu, |f| f.input_mode()),
-                )
-            }))
-            .map_err(|_| {
-                error(
-                    Status::InvalidArgument,
-                    "Custom denoiser input declaration panicked",
-                )
-            })?;
-        if requested_aovs & !127 != 0 {
-            return Err(error(Status::InvalidArgument, "Unknown custom AOV mask"));
-        }
-        self.with(|state, id| {
-            let render = state.renders.get_mut(&id).unwrap();
-            if requested_aovs != 0 && render.settings.aov_resolution == AovResolution::Display {
-                return Err(error(
-                    Status::InvalidArgument,
-                    "Custom denoiser AOV inputs require aov_resolution Render",
-                ));
-            }
-            cancel_denoise(render);
-            render.denoiser_revision += 1;
-            if render.denoise.custom_aovs != requested_aovs {
-                render.aov = None;
-            }
-            render.denoise = Denoise {
-                options: filter.0.as_ref().map(|_| DenoiserOptions {
-                    schedule,
-                    ..Default::default()
-                }),
-                custom: filter,
-                custom_aovs: requested_aovs,
-                custom_mode: input_mode,
-                ..Default::default()
-            };
-            Ok(())
-        })
+        self.set_custom_denoiser_inner(filter, schedule, None)
     }
+
     /// Collects a finished batch without waiting for it, submits the next one and
-    /// starts due denoising. Preparation, shader compilation, target changes and
-    /// denoising input readback may block; the frame budget is not a hard deadline.
-    /// Render failures return `Ok(RenderStatus::Error)` and an engine error event;
-    /// terminal device loss returns `Err(Status::Unavailable)`. Detected Metal
-    /// execution errors credit none of the in-flight batch; discard this render
-    /// and create a new one before continuing with a clean accumulation.
+    /// starts due denoising. Preparation, shader compilation, target changes,
+    /// denoising input readback and recovery can exceed the frame budget.
+    /// Metal HWRT can retry a miss or hang once per accumulation. Completing a batch
+    /// after a reported sampling hang allows one more retry. Failed batches earn no
+    /// samples. Replace the render on `Ok(RenderStatus::Error)` and check the engine
+    /// error event. Terminal device loss returns `Err(Status::Unavailable)`.
     pub fn refine(&self) -> Result<RenderStatus> {
         self.refine_with_options(RefineOptions::default())
     }
     /// Advances this render using per-call batching and capture overrides.
     /// Invalid budgets return `InvalidArgument` before scheduling work.
     pub fn refine_with_options(&self, options: RefineOptions) -> Result<RenderStatus> {
+        self.refine_with_options_internal(options, None)
+    }
+    fn refine_with_options_internal(
+        &self,
+        options: RefineOptions,
+        selection: Option<super::Selection>,
+    ) -> Result<RenderStatus> {
         options.validate()?;
         self.engine.poll_device();
         self.with(|state, id| {
-            state.renders.get_mut(&id).unwrap().output.invalidate();
-            if state.renders[&id].busy {
+            let render = state.renders.get_mut(&id).unwrap();
+            render.output.invalidate();
+            if render.busy {
                 return Err(error(
                     Status::InvalidState,
                     "Cannot refine a render while converge is running",
                 ));
             }
-            state.renders.get_mut(&id).unwrap().refine_options = options;
-            let result = refine(state, id);
+            render.select_preview_sample(selection, state.scene_revision, state.camera_revision);
+            render.refine_options = options;
+            let result = refine(state, id, selection == Some(super::Selection::Preview));
             state.renders.get_mut(&id).unwrap().refine_options = RefineOptions::default();
             match result {
                 Ok(status) => Ok(status),
@@ -2913,9 +2851,84 @@ impl Render {
         .flatten()
     }
     /// Renders exactly `options.samples` samples, blocking until they complete.
-    /// Progress callbacks may use the API; refine on this render is rejected meanwhile.
-    /// Execution-error reporting and recovery follow [`Render::refine`].
-    pub fn converge(&self, mut options: ConvergeOptions) -> Result<ConvergeResult> {
+    /// Uses the scene and camera committed by [`Engine::update`] when convergence
+    /// begins, waiting for preparation as needed. New input commits interrupt convergence.
+    /// Entering or leaving OIDN during convergence returns [`Status::InvalidState`].
+    /// Progress callbacks may use the API. Refinement on this render is rejected meanwhile.
+    /// Metal HWRT can retry a miss or hang once per accumulation. Completing a batch
+    /// after a reported sampling hang allows one more retry. Separate surface AOV retries
+    /// preserve beauty. Unrecovered observed Metal errors return [`Status::ContextFailed`].
+    pub fn converge(&self, options: ConvergeOptions) -> Result<ConvergeResult> {
+        self.converge_inner(options, None, None, false)
+    }
+
+    /// Converge using top-first 4×4 tile counts in 3..=8. The max is the dispatch count.
+    #[doc(hidden)]
+    pub fn experimental_converge_tiles(
+        &self,
+        options: ConvergeOptions,
+        tiles: Vec<u32>,
+    ) -> Result<ConvergeResult> {
+        self.converge_tiles(options, tiles, None)
+    }
+
+    pub(super) fn converge_tiles(
+        &self,
+        mut options: ConvergeOptions,
+        tiles: Vec<u32>,
+        offline_oidn: Option<bool>,
+    ) -> Result<ConvergeResult> {
+        let plan = OfflineSampleTiles {
+            base: options.samples,
+            counts: tiles.into(),
+            tile: 4,
+            compact: false,
+        };
+        options.samples = plan.counts.iter().copied().max().unwrap_or(0);
+        self.converge_inner(options, Some(plan), offline_oidn, false)
+    }
+
+    /// Experimental per-pixel sample targets, top row first. `base` is the
+    /// count a temporal window treats as one vote. Targets may be zero, so a
+    /// separate render can trace only the listed pixels of a supplement.
+    /// `compact` dispatches threads over a list of those pixels instead of the
+    /// image, so sparse targets fill whole SIMD groups.
+    #[doc(hidden)]
+    pub fn experimental_converge_pixels(
+        &self,
+        options: ConvergeOptions,
+        base: u32,
+        targets: Vec<u32>,
+        compact: bool,
+    ) -> Result<ConvergeResult> {
+        self.converge_pixels(options, base, targets, compact, None)
+    }
+
+    pub(super) fn converge_pixels(
+        &self,
+        mut options: ConvergeOptions,
+        base: u32,
+        targets: Vec<u32>,
+        compact: bool,
+        offline_oidn: Option<bool>,
+    ) -> Result<ConvergeResult> {
+        let plan = OfflineSampleTiles {
+            base,
+            counts: targets.into(),
+            tile: 1,
+            compact,
+        };
+        options.samples = plan.counts.iter().copied().max().unwrap_or(0);
+        self.converge_inner(options, Some(plan), offline_oidn, false)
+    }
+
+    pub(super) fn converge_inner(
+        &self,
+        mut options: ConvergeOptions,
+        sample_tiles: Option<OfflineSampleTiles>,
+        offline_oidn: Option<bool>,
+        direct: bool,
+    ) -> Result<ConvergeResult> {
         self.engine.poll_device();
         if !(1..=MAX_TOTAL_SAMPLES).contains(&options.samples) {
             return Err(error(Status::InvalidArgument, "samples must be 1..16384"));
@@ -2935,6 +2948,7 @@ impl Render {
             ));
         }
         let batch = options.samples_per_batch.clamp(1, MAX_BATCH);
+        let mut offline_oidn = offline_oidn;
         let key = self.with(|state, id| {
             if state.renders[&id].busy {
                 return Err(error(Status::InvalidState, "Converge is already running"));
@@ -2946,30 +2960,79 @@ impl Render {
                 )
             })?;
             let render = state.renders.get_mut(&id).unwrap();
+            if let Some(plan) = &sample_tiles {
+                if key.window.is_some() {
+                    return Err(error(Status::InvalidArgument, "A region cannot be combined with adaptive sample targets"));
+                }
+                let [columns, rows] = key.size.map(|edge| edge.div_ceil(plan.tile));
+                // Per-pixel targets are an experimental supplement and allow
+                // zero, up to 64 samples. Tiles keep the geometry plan range.
+                let range = if plan.tile == 1 {
+                    0..=64
+                } else {
+                    plan.base..=plan.base.max(8)
+                };
+                if plan.base == 0
+                    || !matches!(plan.tile, 1 | 4)
+                    || plan.counts.len() != (columns * rows) as usize
+                    || plan.counts.iter().any(|n| !range.contains(n))
+                    || (offline_oidn.is_none() && render.denoise.options.is_some())
+                    || render.settings.caustics != CausticSettings::default()
+                {
+                    return Err(error(
+                        Status::InvalidArgument,
+                        "Experimental sampling needs valid 4×4 tiles and a render without a spatial denoiser or caustics",
+                    ));
+                }
+            }
+            if let Some(sequence) = &mut render.sequence {
+                offline_oidn = Some(sequence.start(&mut options, direct)?);
+            } else if options.sample_sequence_offset == u32::MAX {
+                options.sample_sequence_offset = 0;
+            }
+            if direct {
+                key.purpose = TargetPurpose::DirectViewport;
+            }
+            key.sample_tiles = sample_tiles;
+            key.reflected_metal_guides = offline_oidn.unwrap_or(key.reflected_metal_guides);
             render.busy = true;
             cancel_denoise(render);
-            key.settings = render.settings.l0(
-                render.settings.sample_cap(options.samples),
-                options.sample_sequence_offset,
-            );
+            key.settings = render.target_settings(options.samples, options.sample_sequence_offset);
             key.camera_override = options.camera.map(|c| c.to_bytes());
             Ok(key)
         })?;
-        let result = self.run_converge(&mut options, key, started, timeout, batch);
+        let result = self.run_converge(
+            &mut options,
+            key,
+            started,
+            timeout,
+            batch,
+            offline_oidn.is_some(),
+        );
         let _ = self.with(|state, id| {
             if let Err(e) = &result {
                 if e.status == Status::ContextFailed {
                     state.report(e.message.clone());
                     let render = state.renders.get_mut(&id).unwrap();
                     render.error = true;
-                    render.output.invalidate();
+                    render.capture = None;
+                    render.samples = 0;
+                    cancel_denoise(render);
+                    render.capture_key = None;
+                    render.captured = 0;
+                    render.aov = None;
                     render.needs_capture = false;
                 }
             }
             let render = state.renders.get_mut(&id).unwrap();
             render.busy = false;
             match &result {
-                Ok(_) => render.status = RenderStatus::Finished,
+                Ok(_) => {
+                    render.status = RenderStatus::Finished;
+                    if let Some(sequence) = &mut render.sequence {
+                        sequence.complete(&options);
+                    }
+                }
                 Err(_) if render.published.is_none() => render.status = RenderStatus::Idle,
                 Err(_) => {
                     render.status = RenderStatus::Error;
@@ -2996,26 +3059,6 @@ impl Render {
             }
             Ok(())
         });
-        if result.is_ok() {
-            // Converge is a blocking call: wait here for display AOV pipelines
-            // that compile on a worker, then complete the AOVs.
-            let deadline = Instant::now() + Duration::from_secs(120);
-            while self.with(|state, id| {
-                let render = state.renders.get_mut(&id).unwrap();
-                if render.aov_pending {
-                    update_aovs(render)?;
-                }
-                Ok(render.aov_pending)
-            })? {
-                if Instant::now() > deadline {
-                    return Err(error(
-                        Status::Timeout,
-                        "Display AOV pipelines did not compile",
-                    ));
-                }
-                std::thread::sleep(Duration::from_millis(1));
-            }
-        }
         result
     }
     fn run_converge(
@@ -3025,10 +3068,11 @@ impl Render {
         started: Instant,
         timeout: Duration,
         batch: u32,
+        offline: bool,
     ) -> Result<ConvergeResult> {
         let target = options.samples;
         let cancel = options.cancel.clone();
-        let check = |state: &State| -> Result<()> {
+        let check = |state: &State, id: u64| -> Result<()> {
             if cancel.as_ref().is_some_and(|c| c.is_cancelled()) {
                 return Err(error(Status::Cancelled, "Convergence cancelled"));
             }
@@ -3041,18 +3085,24 @@ impl Render {
                     "Engine inputs changed during converge",
                 ));
             }
+            if !offline
+                && state.renders[&id].denoise.reflected_metal_guides() != key.reflected_metal_guides
+            {
+                return Err(error(
+                    Status::InvalidState,
+                    "Denoiser guide rule changed during converge",
+                ));
+            }
             Ok(())
         };
-        // Commit (blocking through full preparation), then restart the accumulation.
         self.with(|state, id| {
-            check(state)?;
+            check(state, id)?;
             let render = state.renders.get_mut(&id).unwrap();
             if let Some(flight) = render.job.as_mut() {
                 flight.cancelled = true;
             }
             let retained_events = drain(render)?;
-            let was_published = render.published.as_ref() == Some(&key);
-            let committed = commit(state, id, key.clone(), true);
+            let committed = commit(state, id, key.clone(), Commit::Restart);
             if !matches!(&committed, Ok(true)) {
                 state
                     .sample_events
@@ -3066,43 +3116,54 @@ impl Render {
                     message.unwrap_or_else(|| "Scene commit failed".into()),
                 ));
             }
-            let render = state.renders.get_mut(&id).unwrap();
-            if was_published {
-                let context = render.context;
-                context_blocking(|| context::reset(context))?;
-                render.publish(key.clone(), false);
-            }
             Ok(())
         })?;
+        if key.purpose == TargetPurpose::DirectViewport {
+            self.with(|state, id| {
+                check(state, id)?;
+                temporal_backend::capture_viewport_frame(state, id, target, false)
+            })?;
+            return Ok(ConvergeResult { samples: target });
+        }
+        let wake = std::sync::Arc::new(crate::native_completion::Wake::default());
         let mut reported = 0;
         let mut captured_at = Instant::now();
         loop {
-            let (samples, done) = self.with(|state, id| {
-                check(state)?;
-                let render = state.renders.get_mut(&id).unwrap();
-                if let Some(event) = observe(render)? {
-                    state.sample_events.push((id, event));
-                }
-                let render = state.renders.get_mut(&id).unwrap();
-                if options
-                    .preview_interval_ms
-                    .is_some_and(|ms| captured_at.elapsed().as_secs_f64() * 1e3 >= ms)
-                    && render.samples > 0
-                    && render.job.is_none()
-                {
-                    capture(render)?;
-                    captured_at = Instant::now();
-                }
-                if render.job.is_none() && render.samples < target {
-                    let count = if let Some(budget) = options.target_batch_time_ms {
-                        batch_count(true, render.gpu_sample_ms, budget, target - render.samples)
-                            .min(batch)
-                    } else {
-                        batch.min(target - render.samples)
-                    };
-                    submit(render, count)?;
-                }
-                Ok((render.samples, render.samples >= target))
+            let (samples, done) = wake.during(|| {
+                self.with(|state, id| {
+                    check(state, id)?;
+                    let render = state.renders.get_mut(&id).unwrap();
+                    if let Some(event) = observe(render)? {
+                        state.sample_events.push((id, event));
+                    }
+                    let render = state.renders.get_mut(&id).unwrap();
+                    if options
+                        .preview_interval_ms
+                        .is_some_and(|ms| captured_at.elapsed().as_secs_f64() * 1e3 >= ms)
+                        && render.samples > 0
+                        && render.job.is_none()
+                    {
+                        super::checked_gpu(&self.engine.inner.gpu, "display capture", || {
+                            capture(render)
+                        })?;
+                        captured_at = Instant::now();
+                    }
+                    if render.job.is_none() && render.samples < target {
+                        let count = if let Some(budget) = options.target_batch_time_ms {
+                            batch_count(true, render.gpu_sample_ms, budget, target - render.samples)
+                                .min(batch)
+                        } else {
+                            batch.min(target - render.samples)
+                        };
+                        submit(
+                            render,
+                            count,
+                            target - render.samples - count,
+                            JobMode::converge(options.target_batch_time_ms.is_none() && batch > 32),
+                        )?;
+                    }
+                    Ok((render.samples, render.samples >= target))
+                })
             })?;
             if samples != reported {
                 reported = samples;
@@ -3117,20 +3178,22 @@ impl Render {
             if done {
                 break;
             }
-            std::thread::sleep(Duration::from_micros(100));
+            wake.wait(Duration::from_micros(100));
         }
         loop {
             let captured = self.with(|state, id| {
-                check(state)?;
-                capture(state.renders.get_mut(&id).unwrap())
+                check(state, id)?;
+                super::checked_gpu(&self.engine.inner.gpu, "display capture", || {
+                    capture(state.renders.get_mut(&id).unwrap())
+                })
             })?;
             if captured {
                 break;
             }
-            std::thread::sleep(Duration::from_micros(200));
+            frame::sleep(Reason::Completion, Duration::from_micros(200));
         }
         let filtering = self.with(|state, id| Ok(state.renders[&id].denoise.options.is_some()))?;
-        if filtering {
+        if !offline && filtering {
             if let Some(progress) = options.on_progress.as_mut() {
                 progress(ConvergeProgress {
                     stage: ConvergeStage::Denoising,
@@ -3138,37 +3201,25 @@ impl Render {
                     target_samples: target,
                 });
             }
-            loop {
-                self.engine.poll_device();
-                let done = self.with(|state, id| {
-                    check(state)?;
-                    denoise(state, id, true)?;
-                    let render = &state.renders[&id];
-                    if let Some(message) =
-                        render.denoise.report.as_ref().and_then(|r| r.error.clone())
-                    {
-                        return Err(error(Status::Error, message));
-                    }
-                    Ok(render.denoise.options.is_none()
-                        || denoised_samples(render) == render.samples)
-                });
-                match done {
-                    Ok(true) => break,
-                    Ok(false) => std::thread::sleep(Duration::from_millis(2)),
-                    Err(e) => {
-                        let _ = self.with(|state, id| {
-                            let r = state.renders.get_mut(&id).unwrap();
-                            r.denoise.cancel.cancel();
-                            if let Some(status) = r.denoise.frame_status.take() {
-                                status.reject();
-                            }
-                            r.denoise.worker = None;
-                            Ok(())
-                        });
-                        return Err(e);
-                    }
-                }
+            self.wait_for_filter(check)?;
+        }
+        // Converge is a blocking call: wait here for display AOV pipelines
+        // that compile on a worker, then complete the AOVs.
+        let deadline = Instant::now() + Duration::from_secs(120);
+        while self.with(|state, id| {
+            let render = state.renders.get_mut(&id).unwrap();
+            if render.aov_pending {
+                super::aov_render::update_aovs(render, None)?;
             }
+            Ok(render.aov_pending)
+        })? {
+            if Instant::now() > deadline {
+                return Err(error(
+                    Status::Timeout,
+                    "Display AOV pipelines did not compile",
+                ));
+            }
+            frame::sleep(Reason::Scene, Duration::from_millis(1));
         }
         Ok(ConvergeResult { samples: target })
     }
@@ -3220,14 +3271,228 @@ impl Render {
                 super::OutputKind::Hdr => Ok(Some(capture.hdr_texture())),
                 super::OutputKind::Display => match &render.output.latest {
                     None => Ok(None),
-                    Some((settings, image)) => {
-                        Ok(Some(image.clone().unwrap_or_else(|| {
-                            capture.compose_straight(&settings.composition())
-                        })))
+                    Some((_, Some(image))) => Ok(Some(image.clone())),
+                    Some((settings, None)) => {
+                        let settings = *settings;
+                        let capture = render.presentation_capture_mut().unwrap();
+                        context_result(capture.compose_straight(&settings.composition())).map(Some)
                     }
                 },
             }
         })
+    }
+    /// Trace center records at this render's size without dispatching beauty samples.
+    #[doc(hidden)]
+    pub fn experimental_offline_geometry(&self) -> Result<super::OfflineGeometry> {
+        let gpu = &self.engine.inner.gpu;
+        super::checked_gpu(gpu, "offline geometry", || {
+            self.with(|state, id| {
+                let mut key = desired(state, &state.renders[&id]).ok_or_else(|| {
+                    error(
+                        Status::InvalidState,
+                        "Commit a scene before tracing geometry",
+                    )
+                })?;
+                let render = &state.renders[&id];
+                if render.busy
+                    || render.job.is_some()
+                    || render.settings.aov_resolution == AovResolution::Display
+                    || key.window.is_some()
+                {
+                    return Err(error(
+                        Status::InvalidState,
+                        "Use a dedicated full-frame render at the geometry size",
+                    ));
+                }
+                key.purpose = TargetPurpose::CenterMaterial;
+                if !commit(state, id, key.clone(), Commit::Wait)? {
+                    return Err(error(Status::Error, "Geometry target preparation failed"));
+                }
+                let scene_key = super::offline::scene_revisions(state.scene.as_ref().unwrap()).0;
+                let render = state.renders.get_mut(&id).unwrap();
+                let mask = PixelKind::Id.aov_mask()
+                    | PixelKind::Motion.aov_mask()
+                    | PixelKind::CenterPosition.aov_mask()
+                    | PixelKind::Roughness.aov_mask()
+                    | (1 << 31);
+                super::aov_render::render_aovs(render, mask, 1)?;
+                let aov = render
+                    .aov
+                    .as_ref()
+                    .ok_or_else(|| error(Status::InvalidState, "Missing center records"))?;
+                let records = context_result(aov.read_center_records())?;
+                let material = context_result(aov.read(6))?.data;
+                let [width, height] = key.size;
+                let packed = context_result(crate::scene::prepare_camera(
+                    &render.aov_camera,
+                    width,
+                    height,
+                ))?;
+                let layout: &[f32] = bytemuck::cast_slice(&packed);
+                let world = glam::Mat4::from_cols_slice(&layout[16..32]);
+                let projection = glam::Mat4::from_cols_slice(&layout[..16]).inverse() * world;
+                let direction = (u32::from_le_bytes(render.aov_camera[..4].try_into().unwrap())
+                    == 1)
+                    .then(|| (-world.z_axis.truncate()).to_array());
+                Ok(super::OfflineGeometry {
+                    records,
+                    material,
+                    scene_key,
+                    size: key.size,
+                    eye: world.w_axis.truncate().to_array(),
+                    direction,
+                    focal_length: height as f32 * projection.y_axis.y * 0.5,
+                    aperture_radius: layout[32],
+                })
+            })
+        })
+    }
+
+    /// Raw color, albedo and normal sums of a converged supplement render and,
+    /// when it captures reflections, the reflected radiance sum. Bottom row first.
+    pub(super) fn offline_supplement(
+        &self,
+        engine: &Engine,
+    ) -> crate::Result<([wgpu::Buffer; 3], Option<wgpu::Buffer>, [u32; 2])> {
+        if !Arc::ptr_eq(&engine.inner, &self.engine.inner) {
+            return Err("Supplemental samples need a render on the temporal engine".into());
+        }
+        Ok(self.with(|state, id| {
+            let r = state.renders.get_mut(&id).unwrap();
+            if state.device_failed
+                || r.busy
+                || r.error
+                || !r.current(state.scene_revision, state.camera_revision)
+            {
+                return Err(error(
+                    Status::InvalidState,
+                    "Supplemental samples require a finished render of the current scene",
+                ));
+            }
+            let (raw, size, _) = context_result(context::denoise_buffers(r.context))?;
+            let radiance = if r.settings.capture_reflections {
+                Some(context_result(context::reflected_radiance(r.context))?)
+            } else {
+                None
+            };
+            Ok((raw, radiance, size))
+        })?)
+    }
+    pub(super) fn offline_capture(
+        &self,
+        engine: &Engine,
+        auto: bool,
+        reflections: bool,
+        stabilize: bool,
+    ) -> crate::Result<super::offline::Capture> {
+        if !Arc::ptr_eq(&engine.inner, &self.engine.inner) {
+            return Err("Temporal push needs a converged render on the same engine".into());
+        }
+        Ok(self.with(|state, id| {
+            use super::offline::TemporalDenoiser;
+            let r = state.renders.get_mut(&id).unwrap();
+            if state.device_failed
+                || r.busy
+                || r.error
+                || !r.current(state.scene_revision, state.camera_revision)
+                || r.samples == 0
+                || (r.sequence.is_none() && r.samples < r.settings.max_samples)
+            {
+                return Err(error(
+                    Status::InvalidState,
+                    "Temporal push requires a finished, converged render",
+                ));
+            }
+            if r.aov_mask() & TemporalDenoiser::AOVS != TemporalDenoiser::AOVS
+                || r.settings.aov_resolution == AovResolution::Display
+            {
+                return Err(error(
+                    Status::InvalidArgument,
+                    "Enable TemporalDenoiser::AOVS at render resolution before convergence",
+                ));
+            }
+            super::aov_render::update_aovs(r, None)?;
+            let aov = r
+                .aov
+                .as_ref()
+                .ok_or_else(|| error(Status::InvalidState, "Missing temporal surface outputs"))?;
+            // The native resolve pipeline uses consecutive channel indices.
+            let resolve_mask = (0..10)
+                .filter(|i| PixelKind::from_aov_index(*i).aov_mask() & TemporalDenoiser::AOVS != 0)
+                .filter(|i| PixelKind::from_aov_index(*i) != PixelKind::CenterDepth)
+                .fold(0, |mask, i| mask | 1 << i);
+            let shots = context_result(aov.ordered_snapshot(resolve_mask, true))?;
+            let get = |kind| {
+                shots
+                    .iter()
+                    .find(|a| a.kind == kind)
+                    .unwrap()
+                    .buffer
+                    .clone()
+            };
+            let ([color, albedo, normal], size, background) =
+                context_result(context::denoise_buffers(r.context))?;
+            let full = r
+                .published_window()
+                .map_or(size, |w| [w.raster[2], w.raster[3]]);
+            let packed = context_result(crate::scene::prepare_camera(
+                &r.aov_camera,
+                full[0],
+                full[1],
+            ))?;
+            let layout: Vec<f32> = bytemuck::pod_collect_to_vec(&packed);
+            let vp = if r.published_window().is_some() {
+                aov.view_projection()
+            } else {
+                glam::Mat4::from_cols_slice(&layout[..16]).inverse()
+            };
+            let proj = vp * glam::Mat4::from_cols_slice(&layout[16..32]);
+            let mut camera = [0.; 20];
+            camera[..16].copy_from_slice(&vp.to_cols_array());
+            camera[16] = size[1] as f32 * proj.y_axis.y * 0.5;
+            camera[17..19].copy_from_slice(&layout[32..34]);
+            let metadata = super::offline::Metadata::capture(
+                state.scene.as_ref(),
+                auto,
+                stabilize,
+                proj,
+                &layout[16..32],
+                background,
+            )?;
+            let reflection_capture = if reflections {
+                let radiance = context_result(context::reflected_radiance(r.context))?;
+                Some((radiance, aov.primary_records().clone()))
+            } else {
+                None
+            };
+            Ok(super::offline::Capture {
+                metadata,
+                reflections: reflection_capture,
+                raw: true,
+                check_camera: true,
+                size,
+                window: r.published_window(),
+                samples: r.samples,
+                sample_tiles: r
+                    .published
+                    .as_ref()
+                    .and_then(|key| key.sample_tiles.clone()),
+                camera,
+                display: state.display.settings,
+                guides: [
+                    // Keep the primary hit tag, which resolved depth reduces to a boolean.
+                    aov.primary_records().clone(),
+                    get(PixelKind::CenterNormal),
+                    get(PixelKind::Roughness),
+                    albedo,
+                    color,
+                    get(PixelKind::Motion),
+                    get(PixelKind::Id),
+                    normal,
+                    get(PixelKind::CenterPosition),
+                ],
+            })
+        })?)
     }
     /// Waits for the in-flight batch, then reads this render's RGBA image
     /// (u32 for Id, f32 otherwise), top row first. During preparation it reads the previous image.
@@ -3236,6 +3501,12 @@ impl Render {
     pub fn read_pixels(&self, kind: PixelKind) -> Result<Image> {
         let result = self.with(|state, id| {
             let render = state.renders.get_mut(&id).unwrap();
+            if render.error && render.samples == 0 {
+                return Err(error(
+                    Status::InvalidState,
+                    "Render has no valid output after failure",
+                ));
+            }
             for event in drain(render)? {
                 state.sample_events.push((id, event));
             }
@@ -3256,19 +3527,24 @@ impl Render {
                 if render.settings.aovs & kind.aov_mask() == 0 {
                     return Err(error(Status::InvalidState, "Requested AOV is not enabled"));
                 }
-                update_aovs(render)?;
+                super::aov_render::update_aovs(render, None)?;
                 return render
                     .aov
                     .as_ref()
                     .ok_or_else(|| error(Status::InvalidState, "AOV output is not ready"))?
                     .read(code)
+                    .map(|image| image.crop(render.published_region()))
                     .map_err(|e| error(Status::Error, e.to_string()));
             }
             let render = &state.renders[&id];
             if kind == PixelKind::Denoised {
                 if let Some((_, pixels)) = &render.denoise.denoised {
                     {
-                        let [width, height] = context_size(render.context)?;
+                        let input_size = context_size(render.context)?;
+                        let [width, height] = match pixels {
+                            DenoisedImage::Resident(output) => output.size,
+                            _ => input_size,
+                        };
                         let pixels = match pixels {
                             DenoisedImage::Cpu(pixels, _) => pixels.clone(),
                             DenoisedImage::DisplayGpu { pixels: buffer, .. }
@@ -3290,13 +3566,18 @@ impl Render {
                         return Ok(Image {
                             width,
                             height,
-                            data: if render.denoise.display {
+                            data: if render.denoise.domain == DenoiseDomain::Display {
                                 pixels
                             } else {
                                 flip_rows(&pixels, width, height)
                             },
                             id_data: None,
-                        });
+                        }
+                        .crop(if [width, height] == input_size {
+                            render.published_region()
+                        } else {
+                            None
+                        }));
                     }
                 }
             }
@@ -3307,7 +3588,14 @@ impl Render {
                 _ => unreachable!(),
             };
             let [width, height] = context_size(render.context)?;
-            let data = if code == 0 {
+            let data = if render.viewport_direct {
+                render
+                    .capture
+                    .as_ref()
+                    .ok_or_else(|| error(Status::InvalidState, "No captured input"))?
+                    .read_raw_kind(code)
+                    .map_err(|e| error(Status::Error, e.to_string()))?
+            } else if code == 0 {
                 context_blocking(|| context::read_hdr(render.context))?
             } else {
                 context_blocking(|| context::read_pixels(render.context, code))?
@@ -3317,7 +3605,8 @@ impl Render {
                 height,
                 data: flip_rows(&data, width, height),
                 id_data: None,
-            })
+            }
+            .crop(render.published_region()))
         });
         #[cfg(test)]
         if kind == PixelKind::Hdr {
@@ -3341,7 +3630,8 @@ impl Render {
     /// denoised image is of the current samples. Needs a denoiser
     /// ([`Render::set_denoiser`] or [`Render::set_custom_denoiser`]). CPU filter
     /// input readback and first-use GPU filter preparation may block; the call
-    /// does not wait for filtering to complete.
+    /// does not wait for filtering to complete. After the guide rule changes,
+    /// returns false until the render has sampled with the new rule.
     pub fn denoise_current(&self) -> Result<bool> {
         self.with(|state, id| {
             if state.renders[&id].denoise.options.is_none() || !collect(state, id)? {
@@ -3460,17 +3750,13 @@ impl Render {
     /// without a scene, `Preparing` until the current scene and camera are
     /// published, then the render's own status.
     pub fn status(&self) -> RenderStatus {
-        if self
-            .engine
-            .inner
-            .gpu
-            .compilation
-            .active
-            .load(Ordering::Acquire)
-            > 0
-        {
+        let compilation = &self.engine.inner.gpu.compilation;
+        if compilation.active.load(Ordering::Acquire) > 0 {
             return RenderStatus::Compiling;
         }
+        self.target_status()
+    }
+    pub(super) fn target_status(&self) -> RenderStatus {
         self.get(|state, r| {
             if r.error {
                 RenderStatus::Error
@@ -3598,12 +3884,12 @@ impl Drop for Render {
     }
 }
 
-fn refine(state: &mut State, id: u64) -> Result<RenderStatus> {
+fn refine(state: &mut State, id: u64, preview: bool) -> Result<RenderStatus> {
     let Some(key) = desired(state, &state.renders[&id]) else {
         state.renders.get_mut(&id).unwrap().status = RenderStatus::Idle;
         return Ok(RenderStatus::Idle);
     };
-    let ready = commit(state, id, key.clone(), false)?;
+    let ready = commit(state, id, key.clone(), Commit::Poll)?;
     // The fallback is refined while this render has no complete sample, including
     // while this render prepares.
     let render = &state.renders[&id];
@@ -3611,18 +3897,16 @@ fn refine(state: &mut State, id: u64) -> Result<RenderStatus> {
         && render
             .sample_ms
             .is_some_and(|ms| ms <= render.settings.time_budget_ms);
-    if let Some(fallback) = render.fallback {
-        if (!ready || render.samples == 0)
-            && !can_complete
-            && !readiness(state, fallback).complete
-            && !state.renders[&fallback].busy
-        {
-            // A fallback failure is reported but never stops the primary render.
-            if let Err(e) = refine_one(state, fallback) {
-                state.renders.get_mut(&fallback).unwrap().error = true;
-                state.report(e.message);
-            }
-        }
+    if let Some(fallback) = render.fallback
+        && (!ready || render.samples == 0)
+        && !can_complete
+        && !readiness(state, fallback).complete
+        && !state.renders[&fallback].busy
+        && let Err(e) = refine_one(state, fallback)
+    {
+        // A fallback failure is reported but never stops the primary render.
+        state.renders.get_mut(&fallback).unwrap().error = true;
+        state.report(e.message);
     }
     if !ready {
         // Graph preparation keeps the already linked target sampling. Target
@@ -3643,6 +3927,12 @@ fn refine(state: &mut State, id: u64) -> Result<RenderStatus> {
                         && published.quality == key.quality
                         && published.alpha_blend_strategy == key.alpha_blend_strategy
                         && published.settings == key.settings
+                        && published.capture_reflections == key.capture_reflections
+                        && published.reflected_metal_guides == key.reflected_metal_guides
+                        && published.viewport_guides == key.viewport_guides
+                        && published.purpose == key.purpose
+                        && published.window == key.window
+                        && published.sample_tiles == key.sample_tiles
                 });
         if retained_graph {
             let limit = next_target(&state.renders[&id]);
@@ -3674,26 +3964,33 @@ fn refine(state: &mut State, id: u64) -> Result<RenderStatus> {
             RenderStatus::Preparing
         });
     }
-    // Collect the finished batch and start a due filter before tracing further;
-    // samples may also have completed in read_pixels since the last refine.
-    denoise(state, id, false)?;
-    if state.renders[&id].denoise.worker.is_none() && collect(state, id)? {
+    let filter = match viewport_preview::prepare_refinement(state, id, preview)? {
+        viewport_preview::Refinement::Preparing => return Ok(RenderStatus::Preparing),
+        viewport_preview::Refinement::Raw => false,
+        viewport_preview::Refinement::Filter => true,
+    };
+    // Samples may also have completed in read_pixels since the last refine.
+    if filter {
         denoise(state, id, false)?;
+    }
+    if state.renders[&id].denoise.worker.is_none() && collect(state, id)? {
+        if filter {
+            denoise(state, id, false)?;
+        }
         let render = state.renders.get_mut(&id).unwrap();
         if render.denoise.worker.is_none() {
-            let limit = next_target(render);
-            submit_toward(render, limit)?;
+            submit_toward(render, next_target(render))?;
         }
     }
     let render = state.renders.get_mut(&id).unwrap();
-    if render.denoise.worker.is_none() {
+    if filter && render.denoise.worker.is_none() {
         render.adapt_resolution();
     }
     let mut converged = render.samples >= render.settings.max_samples;
     if converged && render.aov_pending && render.denoise.worker.is_none() {
         // Beauty finished before the display AOV pipelines: keep ticking until
         // they compile, then complete the AOVs and present with detail.
-        update_aovs(render)?;
+        super::aov_render::update_aovs(render, None)?;
         if !render.aov_pending {
             render.output.invalidate();
         }
@@ -3708,14 +4005,199 @@ fn refine(state: &mut State, id: u64) -> Result<RenderStatus> {
 }
 /// One sample of a fallback render.
 fn refine_one(state: &mut State, id: u64) -> Result<()> {
-    let Some(key) = desired(state, &state.renders[&id]) else {
-        return Ok(());
-    };
-    if commit(state, id, key, false)? {
+    if let Some(key) = desired(state, &state.renders[&id])
+        && commit(state, id, key, Commit::Poll)?
+    {
         advance(state, id, 1)?;
         state.renders.get_mut(&id).unwrap().adapt_resolution();
     }
     Ok(())
+}
+
+#[cfg(test)]
+#[test]
+fn fixed_region_validation_and_top_first_readback() {
+    let region = RenderRegion {
+        x: 2,
+        y: 1,
+        width: 2,
+        height: 1,
+    };
+    let mut settings = RenderSettings {
+        region: Some(region),
+        ..Default::default()
+    };
+    assert!(settings.validate().is_err());
+    settings.size = RenderSize::Fixed {
+        width: 5,
+        height: 3,
+    };
+    settings.validate().unwrap();
+    settings.aov_resolution = AovResolution::Display;
+    assert!(settings.validate().is_err());
+    settings.aov_resolution = AovResolution::Render;
+    settings.caustics.light_tracing = true;
+    assert!(settings.validate().is_err());
+    settings.caustics.light_tracing = false;
+    settings.region = Some(RenderRegion {
+        x: u32::MAX,
+        ..region
+    });
+    assert!(settings.validate().is_err());
+    for exact_ids in [false, true] {
+        let mut image = Image {
+            width: 5,
+            height: 3,
+            data: Vec::new(),
+            id_data: None,
+        };
+        if exact_ids {
+            image.id_data = Some((0..60).collect());
+        } else {
+            image.data = (0..60).map(|i| i as f32).collect();
+        }
+        let output = image.crop(Some(region));
+        assert_eq!([output.width, output.height], [2, 1]);
+        if exact_ids {
+            assert_eq!(output.id_data.unwrap(), (28..36).collect::<Vec<_>>());
+        } else {
+            assert_eq!(output.data, (28..36).map(|i| i as f32).collect::<Vec<_>>());
+        }
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn render_window_aligns_padding_and_keeps_requested_top_first_crop() {
+    let region = RenderRegion {
+        x: 472,
+        y: 485,
+        width: 478,
+        height: 195,
+    };
+    let window = region.window([1280, 720]);
+
+    assert_eq!(window.size, [752, 384]);
+    assert_eq!(window.raster, [336, 0, 1280, 720]);
+    assert_eq!(window.display_raster(), [336, 336, 1280, 720]);
+    assert_eq!(
+        window.crop,
+        RenderRegion {
+            x: 136,
+            y: 149,
+            ..region
+        }
+    );
+
+    let edge_region = RenderRegion {
+        x: 618,
+        y: 470,
+        width: 23,
+        height: 9,
+    };
+    let edge_window = edge_region.window([641, 479]);
+    assert_eq!(edge_window.raster, [480, 0, 641, 479]);
+    assert_eq!(edge_window.size, [161, 143]);
+    assert_eq!(
+        edge_window.crop,
+        RenderRegion {
+            x: 138,
+            y: 134,
+            ..edge_region
+        }
+    );
+}
+
+#[cfg(test)]
+#[test]
+#[ignore = "requires a real GPU"]
+fn denoiser_guide_rule_restarts_only_when_oidn_selection_changes() {
+    use super::tests::{finish, lit_scene};
+    use super::{Backend, EngineOptions, JnlmOptions, TemporalDenoiser, TemporalSpatial};
+
+    let _test = crate::abi_test_lock();
+    let engine = Engine::new(EngineOptions {
+        backend: Backend::Software,
+    })
+    .unwrap();
+    engine.set_scene(&lit_scene()).unwrap();
+    engine.update().unwrap();
+    let render = Render::new(
+        &engine,
+        RenderSettings {
+            size: RenderSize::Fixed {
+                width: 16,
+                height: 12,
+            },
+            max_samples: 2,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let oidn = DenoiserOptions {
+        backend: DENOISE_OIDN_WEBGPU,
+        ..Default::default()
+    };
+    let assert_published = |samples, reflected| {
+        assert_eq!(render.samples(), samples);
+        let state = engine.lock();
+        let key = state.renders[&render.id()].published.as_ref().unwrap();
+        assert_eq!(key.reflected_metal_guides, reflected);
+    };
+
+    assert_eq!(finish(&render), RenderStatus::Finished);
+    render
+        .set_jnlm_display_filter(Some(JnlmOptions::default()))
+        .unwrap();
+    engine.update().unwrap();
+    assert_published(2, false);
+
+    render.set_denoiser(Some(oidn.clone())).unwrap();
+    assert!(!render.denoise_current().unwrap());
+    engine.update().unwrap();
+    assert_published(0, true);
+    assert_eq!(finish(&render), RenderStatus::Finished);
+
+    for (backend, library, schedule) in [
+        (1, None, DenoiseSchedule::Converged),
+        (
+            DENOISE_OIDN_WEBGPU,
+            Some("different-weights.tza".into()),
+            DenoiseSchedule::Progressive,
+        ),
+    ] {
+        render
+            .set_denoiser(Some(DenoiserOptions {
+                backend,
+                library,
+                schedule,
+                ..Default::default()
+            }))
+            .unwrap();
+        engine.update().unwrap();
+        assert_published(2, true);
+    }
+
+    render.set_denoiser(None).unwrap();
+    engine.update().unwrap();
+    assert_published(0, false);
+    assert_eq!(finish(&render), RenderStatus::Finished);
+    render.set_jnlm_display_filter(None).unwrap();
+    engine.update().unwrap();
+    assert_published(2, false);
+
+    let temporal =
+        TemporalDenoiser::new(&engine, Default::default(), TemporalSpatial::Oidn(None)).unwrap();
+    temporal.converge(&render, ConvergeOptions::new(2)).unwrap();
+    assert_published(2, true);
+    assert!(render.denoise_report().is_none());
+
+    render.set_denoiser(Some(oidn)).unwrap();
+    let temporal =
+        TemporalDenoiser::new(&engine, Default::default(), TemporalSpatial::None).unwrap();
+    temporal.converge(&render, ConvergeOptions::new(2)).unwrap();
+    assert_published(2, false);
+    assert!(render.denoise_report().is_none());
 }
 
 #[cfg(test)]
@@ -3744,6 +4226,7 @@ mod cancellation_tests {
                     started: Instant::now(),
                     cancelled: false,
                     scale: 1.,
+                    merged_aov: None,
                 });
                 if dispatched > 0 {
                     l0_blocking(|e, n| unsafe { context::mt_job_poll(job, dispatched, e, n) })?;
@@ -3994,6 +4477,10 @@ mod oidn_webgpu_tests {
                     .zip(filtered.data.chunks_exact(4))
                     .all(|(a, b)| a[3] == b[3])
             );
+            // A legacy tile edge change must not rebuild the prepared network.
+            let mut options = render.denoiser().unwrap();
+            options.max_tile_size = 0;
+            render.set_denoiser(Some(options)).unwrap();
             // New scene/camera publications can replace target buffers at the same
             // dimensions. Normalization must rebind them without recording again.
             render.restart().unwrap();

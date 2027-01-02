@@ -4,19 +4,20 @@ import { VERSION } from './version.js';
 import { standardWeightsUrl, smallWeightsUrl } from './oidnBundledWeights.js';
 
 export type OIDNEngine = 'auto' | 'wgsl' | 'webnn';
+export type OIDNPriority = 'responsive' | 'throughput';
 export type OIDNPrecision = 'auto' | 'fp32' | 'fp16';
 export type OIDNHDRTransfer = 'pu' | 'log';
 export interface OIDNDynamicTileOptions {
-  /** Smallest output tile edge in pixels. Default `256`, clamped to maxTileSize. */
+  /** Legacy minimum tile edge, ignored. */
   minTileSize?: number;
-  /** Initial output tile edge in pixels. Default `432`, clamped to tile limits. */
+  /** Legacy initial tile edge, ignored. */
   initialTileSize?: number;
-  /** Target upper bound for one tile GPU latency in milliseconds. Default `16`. */
+  /** Legacy submission target in milliseconds. Default 16. */
   targetTileTimeMs?: number;
-  /** Tile edge adjustment in pixels per completed execution. Default `16`. */
+  /** Legacy tile edge adjustment, ignored. */
   adjustmentStep?: number;
 }
-/** Adaptive tiles. Default true; false selects fixed tiles. */
+/** @deprecated Use targetSubmitMs to tune automatic partitioning. */
 export type OIDNDynamicTileSetting = boolean | OIDNDynamicTileOptions;
 
 export const OIDN_MODEL_FILENAMES = {
@@ -73,4 +74,48 @@ export function resolveOIDNAuxiliaryModelUrls(
     albedo: `${prefix}${OIDN_AUXILIARY_MODEL_FILENAMES.albedo}`,
     normal: `${prefix}${OIDN_AUXILIARY_MODEL_FILENAMES.normal}`
   };
+}
+
+export type {OIDNFilterOptions} from './oidnOptions.js';
+
+/** Tightly packed rgba32float images, top row first, width * height * 16 bytes per buffer. */
+export interface OIDNFilterInput {
+  /** Width in pixels. Required. */
+  width: number;
+  /** Height in pixels. Required. */
+  height: number;
+  /** Linear RGB for HDR models, or the model's expected LDR encoding. Required. Usage STORAGE | COPY_SRC | COPY_DST. */
+  color: GPUBuffer;
+  /** Linear RGB albedo as in DenoiseInput. Same usage as color. Required for guide models; otherwise defaults to undefined. */
+  albedo?: GPUBuffer;
+  /** World-space normal encoded as in DenoiseInput. Same usage as color. Required for guide models; otherwise defaults to undefined. */
+  normal?: GPUBuffer;
+  /** Filtered RGB, in the input color space. Required. Same usage as color. Alpha is unspecified. */
+  output: GPUBuffer;
+}
+
+export interface OIDNFilter {
+  /**
+   * Runs the network on the engine's current device. Keep buffers alive until settlement.
+   * When called from a Render custom denoiser, pass that callback's signal to share its lease.
+   */
+  denoise(input: OIDNFilterInput, options?: OIDNFilterCallOptions): Promise<void>;
+  /** Cancels pending work and releases this filter's network reference. Safe to repeat. */
+  dispose(): void;
+}
+
+export interface OIDNFilterCallOptions {
+  /** Overrides the filter's GPU-sharing priority for one call. Defaults to the filter setting. */
+  priority?: OIDNPriority;
+  /** Cancels inference. Default undefined. Discard the output if this signal aborts. */
+  signal?: AbortSignal;
+}
+
+/** Loads a reusable filter for caller-owned buffers. Default options select the standard model. */
+export async function createOIDNFilter(
+  engine: import('./Engine.js').default,
+  options: import('./oidnOptions.js').OIDNFilterOptions = {}
+): Promise<OIDNFilter> {
+  const {createBufferFilter} = await import('./renderer/oidnBufferFilter.js');
+  return createBufferFilter(engine, options);
 }

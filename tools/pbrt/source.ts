@@ -24,11 +24,11 @@ export function resolvePath(path: string, entry: string): string {
   return `${(prefix + path).startsWith('/') ? '/' : ''}${parts.join('/')}`;
 }
 
-export function urlResolver(signal?: AbortSignal): Resolver {
+export function urlResolver(signal?: AbortSignal, request: (url: string, options: RequestInit) => Promise<Response> = fetch): Resolver {
   return {
-    async read(path) { const response = await fetch(path, { signal }); if (!response.ok) throw new Error(`${path}: HTTP ${response.status}`); return response.arrayBuffer(); },
+    async read(path) { const response = await request(path, { signal }); if (!response.ok) throw new Error(`${path}: HTTP ${response.status}`); return response.arrayBuffer(); },
     async size(path) {
-      const response = await fetch(path, { method: 'HEAD', signal });
+      const response = await request(path, { method: 'HEAD', signal });
       if (!response.ok) throw new Error(`${path}: HTTP ${response.status}`);
       const length = response.headers.get('content-length');
       return length === null ? undefined : Number(length);

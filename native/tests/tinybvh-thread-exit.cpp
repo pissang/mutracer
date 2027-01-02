@@ -4,7 +4,7 @@
 #include <thread>
 #include <vector>
 
-extern "C" void* mt_native_tiny_aabbs(const float*, uint32_t);
+extern "C" void* mt_native_tiny_aabbs(const float*, uint32_t, uint32_t);
 extern "C" void* mt_native_tiny_blas(
   const float*, uint32_t, const float*, const uint32_t*, uint32_t, float, const float*);
 extern "C" void tinybvh_result_destroy(void*);
@@ -32,7 +32,7 @@ int main() {
           indices[vertex] = vertex;
         }
       }
-      auto result = mt_native_tiny_aabbs(boxes.data(), 65536);
+      auto result = mt_native_tiny_aabbs(boxes.data(), 65536, 64);
       if (!result) std::terminate();
       tinybvh_result_destroy(result);
       // Cover the NEON/Bonsai worker path as well as the AABB reference builder.

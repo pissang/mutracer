@@ -116,7 +116,7 @@ const modes: Record<string, CausticSettings | undefined> = {
   photonMapping: {photonMapping: true},
   both: {lightTracing: true, photonMapping: true}
 };
-const engine = new Engine({canvas, backend: new URLSearchParams(location.search).has('webgl') ? 'webgl' : 'auto'});
+const engine = new Engine({canvas});
 const sync = new THREESync(engine, {scene, camera, controls});
 const loop = new RenderLoop(engine, {sync, final: {bounces: 12, maxSamples: 1024, caustics: modes[modeInput.value]}});
 modeInput.onchange = () => { loop.final.caustics = modes[modeInput.value]; };

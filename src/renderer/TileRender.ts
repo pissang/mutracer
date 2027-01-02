@@ -15,7 +15,7 @@ import { clamp } from './util.js';
 // Since the render time of a tile is dependent on the device, we find the desired tile dimensions by measuring
 // the time it takes to render an arbitrarily-set tile size and adjusting the size according to the benchmark.
 
-export function makeTileRender(gl?: WebGL2RenderingContext) {
+export function makeTileRender() {
   let desiredMsPerTile = 21;
   let maxNumTiles = Infinity;
 
@@ -38,7 +38,7 @@ export function makeTileRender(gl?: WebGL2RenderingContext) {
   // initial number of pixels per rendered tile
   // based on correlation between system performance and max supported render buffer size
   // adjusted dynamically according to system performance
-  let pixelsPerTile = gl ? pixelsPerTileEstimate(gl) : 600000;
+  let pixelsPerTile = 600000;
 
   function reset() {
     currentTile = -1;
@@ -486,18 +486,4 @@ export function makeTileRenderWithPredict(minimumTileSize = 1) {
       return expectFrameTime;
     }
   };
-}
-
-
-function pixelsPerTileEstimate(gl: WebGL2RenderingContext) {
-  const maxRenderbufferSize = gl.getParameter(gl.MAX_RENDERBUFFER_SIZE);
-
-  if (maxRenderbufferSize <= 8192) {
-    return 200000;
-  } else {
-    // 16K render targets are common on current desktop/integrated GPUs. The
-    // old 400K seed unnecessarily split even 720p into several tiles and took
-    // dozens of samples to grow to a full-frame tile.
-    return 1000000;
-  }
 }

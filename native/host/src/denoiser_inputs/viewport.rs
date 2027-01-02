@@ -1,0 +1,287 @@
+//! The same spatial guide capture and viewport AOV passes used by WebGPU.
+use super::strips::FrameStrips;
+use super::*;
+use crate::gpu_schedule::{TEMPORAL_AOV, TEMPORAL_CENTER, WorkloadKind};
+use crate::{CachedPipeline, GpuDevice, layout::viewport as layout};
+use wgpu::util::DeviceExt;
+
+pub(super) struct Capture {
+    aov: std::sync::Arc<crate::aov::Pipelines>,
+    resolve: wgpu::ComputePipeline,
+    records: bool,
+}
+
+impl Capture {
+    pub(super) fn new(
+        scene: &ProducerScene,
+        trace: &CachedPipeline,
+        records: bool,
+    ) -> crate::Result<Self> {
+        let gpu = &scene.gpu;
+        let queued = scene
+            .continuation
+            .as_ref()
+            .is_some_and(|q| q.mode() == crate::layout::continuation::MATERIAL);
+        let aov = crate::aov::viewport_guides(gpu, trace, queued, scene.checked && !records)?;
+        let scope = gpu.device.push_error_scope(wgpu::ErrorFilter::Validation);
+        let shader = gpu
+            .device
+            .create_shader_module(wgpu::ShaderModuleDescriptor {
+                label: Some("OIDN 3 viewport guide resolve"),
+                source: wgpu::ShaderSource::Wgsl(
+                    crate::postprocess::sources()?
+                        .frame_viewport_resolve
+                        .as_str()
+                        .into(),
+                ),
+            });
+        let resolve = gpu
+            .device
+            .create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+                label: Some("OIDN 3 viewport guide resolve"),
+                layout: None,
+                module: &shader,
+                entry_point: Some("main"),
+                compilation_options: Default::default(),
+                cache: None,
+            });
+        if let Some(error) = pollster::block_on(scope.pop()) {
+            return Err(error.to_string().into());
+        }
+        Ok(Self {
+            aov,
+            resolve,
+            records,
+        })
+    }
+
+    pub(super) fn output_size(plane: u64) -> u64 {
+        plane * (1 + layout::RECORD_VECTORS as u64)
+    }
+
+    pub(super) fn encode(
+        &self,
+        gpu: &GpuDevice,
+        resolve: wgpu::CommandEncoder,
+        commands: &mut Vec<wgpu::CommandBuffer>,
+        scene_groups: [&wgpu::BindGroup; 2],
+        strips: &mut FrameStrips,
+        [color, normal, albedo]: [&wgpu::Buffer; 3],
+        beauty: Option<&crate::api::DenoiseBuffers>,
+        flat_background: [f32; 4],
+        aov_samples: u32,
+        scene: wgpu::Buffer,
+        metadata: &FrameMetadata,
+        previous: Option<&FrameMetadata>,
+        resources: &GpuFrameResources,
+    ) -> Vec<wgpu::Buffer> {
+        let material_query = strips.begin_queries();
+        let query = material_query.as_ref();
+        let mut resolve = resolve;
+        let size = metadata.input_extent;
+        let pixels = size[0] as u64 * size[1] as u64;
+        let plane = pixels * 16;
+        let records = plane * layout::RECORD_VECTORS as u64;
+        let allocate = |label, size| {
+            gpu.device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some(label),
+                size,
+                usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            })
+        };
+        let initialize = |label: &str, bytes: &[u8], usage| {
+            gpu.device
+                .create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                    label: Some(label),
+                    contents: bytes,
+                    usage,
+                })
+        };
+        // The aligned AOV bindings hold only the appended records. Copying the
+        // slice also supports arbitrary image edges on devices requiring 256-byte offsets.
+        let material = allocate("Viewport material", records);
+        let receivers = allocate("Viewport receivers", records);
+        let center = allocate(
+            "Viewport center",
+            pixels * (layout::CENTER_BYTES + layout::PRIMARY_BYTES) as u64,
+        );
+        resolve.copy_buffer_to_buffer(albedo, plane, &material, 0, records);
+        resolve.copy_buffer_to_buffer(normal, plane, &receivers, 0, records);
+
+        let correction = previous.map_or([0.; 2], |prior| {
+            std::array::from_fn(|axis| prior.jitter_pixels[axis] - metadata.jitter_pixels[axis])
+        });
+        // Streaming guide strips need their inputs committed first. Other
+        // backends keep the copies, guide passes and resolve in one encoder.
+        let streaming = strips.streaming();
+        let mut aborted = false;
+        if streaming {
+            commands.push(resolve.finish());
+            gpu.queue.submit(std::mem::take(commands));
+            resolve = gpu
+                .device
+                .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                    label: Some("MuTracer temporal guide resolve"),
+                });
+        }
+        // The paired spatial walk already accumulated material records. Match
+        // WebGPU's capped independent AOV sampling for pixels needing a fallback.
+        let mut parameters = Vec::new();
+        'samples: for sample in 0..metadata.sample_count.min(aov_samples).max(1) {
+            let words = [size[0], size[1], sample, layout::AOV_MASK as u32];
+            let params = initialize(
+                "Viewport AOV parameters",
+                bytemuck::cast_slice(&[words[0], words[1], words[2], words[3], 0, 0, 0, 0]),
+                wgpu::BufferUsages::UNIFORM,
+            );
+            let entries =
+                [(5, &material), (6, &center), (7, &scene), (9, &receivers)].map(|(binding, b)| {
+                    wgpu::BindGroupEntry {
+                        binding,
+                        resource: b.as_entire_binding(),
+                    }
+                });
+            let group = crate::aov::queue::Groups::new(
+                &gpu.device,
+                &self.aov.layout,
+                query,
+                words,
+                &params,
+                &entries,
+            );
+            let center = (sample == 0).then_some((&self.aov.center, TEMPORAL_CENTER));
+            for (pipeline, label) in center.into_iter().chain([(&self.aov.trace, TEMPORAL_AOV)]) {
+                aborted = strips.sweep(
+                    WorkloadKind::SurfaceAov,
+                    |frame_group, grid| {
+                        let mut encoder = streaming.then(|| {
+                            gpu.device
+                                .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                                    label: Some(label),
+                                })
+                        });
+                        group.encode(
+                            encoder.as_mut().unwrap_or(&mut resolve),
+                            pipeline,
+                            [scene_groups[0], scene_groups[1], frame_group],
+                            grid,
+                            query,
+                            crate::profiling::viewer::Stage::Guides,
+                            label,
+                        );
+                        encoder.map(wgpu::CommandEncoder::finish)
+                    },
+                    commands,
+                );
+                if aborted {
+                    parameters.push(params);
+                    break 'samples;
+                }
+            }
+            parameters.push(params);
+        }
+        aborted = aborted || strips.drain();
+        if aborted {
+            commands.clear();
+            parameters.extend([material, receivers, center, scene]);
+            return parameters;
+        }
+
+        let resolve_words = [
+            size[0],
+            size[1],
+            correction[0].to_bits(),
+            correction[1].to_bits(),
+            u32::from(previous.is_some()),
+            if beauty.is_some() || metadata.sample_count > 1 {
+                1
+            } else if self.records {
+                2
+            } else {
+                0
+            },
+            0,
+            0,
+            flat_background[0].to_bits(),
+            flat_background[1].to_bits(),
+            flat_background[2].to_bits(),
+            flat_background[3].to_bits(),
+        ];
+        let resolve_params = initialize(
+            "Viewport resolve parameters",
+            bytemuck::cast_slice(&resolve_words),
+            wgpu::BufferUsages::UNIFORM,
+        );
+        // The records may come from either walk. Always resolve radiance,
+        // sample counts and coverage from the same accumulation.
+        let (color, normal, albedo) = match beauty {
+            Some(sums) => (&sums.color, &sums.normal, &sums.albedo),
+            None => (color, normal, albedo),
+        };
+        let mut entries: Vec<_> = [&resolve_params, &center, &material, normal]
+            .iter()
+            .enumerate()
+            .map(|(i, buffer)| wgpu::BindGroupEntry {
+                binding: i as u32,
+                resource: buffer.as_entire_binding(),
+            })
+            .collect();
+        entries.extend(
+            [
+                Guide::NormalRoughness,
+                Guide::LinearDepth,
+                Guide::DiffuseAlbedo,
+                Guide::SpecularAlbedo,
+                Guide::ViewportMotion,
+            ]
+            .iter()
+            .enumerate()
+            .map(|(i, kind)| wgpu::BindGroupEntry {
+                binding: i as u32 + 4,
+                resource: wgpu::BindingResource::TextureView(&resources.guide(*kind).unwrap().view),
+            }),
+        );
+        entries.extend([
+            wgpu::BindGroupEntry {
+                binding: 9,
+                resource: color.as_entire_binding(),
+            },
+            wgpu::BindGroupEntry {
+                binding: 10,
+                resource: albedo.as_entire_binding(),
+            },
+            wgpu::BindGroupEntry {
+                binding: 11,
+                resource: wgpu::BindingResource::TextureView(
+                    &resources.guide(Guide::NoisyColor).unwrap().view,
+                ),
+            },
+        ]);
+        let bind = gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("Viewport guide textures"),
+            layout: &self.resolve.get_bind_group_layout(0),
+            entries: &entries,
+        });
+        let mut pass =
+            crate::profiling::viewer::pass(&mut resolve, crate::profiling::viewer::Stage::Guides);
+        pass.set_pipeline(&self.resolve);
+        pass.set_bind_group(0, &bind, &[]);
+        pass.dispatch_workgroups(size[0].div_ceil(8), size[1].div_ceil(8), 1);
+        drop(pass);
+        commands.push(resolve.finish());
+        parameters.extend([material, receivers, center, scene, resolve_params]);
+        parameters
+    }
+}
+
+// Same clip-space translation as WebGPU jitteredProjection, with native
+// metadata's top-down pixel Y. The AOV center uses the jittered raster and
+// resolve removes the image shifts to obtain OIDN's unjittered motion.
+pub(super) fn shift_projection(words: &mut [u32], jitter: [f32; 2], size: [u32; 2]) {
+    for column in words.chunks_exact_mut(4) {
+        let w = f32::from_bits(column[3]);
+        column[0] = (f32::from_bits(column[0]) - 2. * jitter[0] / size[0] as f32 * w).to_bits();
+        column[1] = (f32::from_bits(column[1]) + 2. * jitter[1] / size[1] as f32 * w).to_bits();
+    }
+}

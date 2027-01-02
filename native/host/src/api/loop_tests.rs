@@ -1246,3 +1246,1169 @@ fn custom_loop_refine_until_respects_deadline_cancellation_and_display() {
     worker.join().unwrap();
     assert!(entered.elapsed() < Duration::from_secs(1));
 }
+
+#[test]
+#[ignore = "uses the GPU history and interactive RenderLoop"]
+fn temporal_preview_reprojects_motion_and_hands_off_to_final() {
+    use crate::scene_api::{Geometry, Mesh, OpenPbrMaterial, Scene};
+    use std::path::PathBuf;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    let _test = crate::abi_test_lock();
+    let engine = software_engine(Backend::Software).expect("GPU for temporal preview");
+    engine.display().set_size(64, 48).unwrap();
+    let mut scene = Scene::new();
+    let geometry = scene
+        .add_geometry(Geometry::new(
+            vec![-2., -2., 0., 2., -2., 0., 2., 2., 0., -2., 2., 0.],
+            vec![0, 1, 2, 0, 2, 3],
+        ))
+        .unwrap();
+    let material = scene.add_material(OpenPbrMaterial::default()).unwrap();
+    scene.add_mesh(Mesh::new(geometry, material)).unwrap();
+    engine.set_scene_object(&scene).unwrap();
+    let mut camera = Camera::default();
+    camera.world_matrix[14] = 4.;
+    engine.set_camera(Some(camera)).unwrap();
+    let moving = Arc::new(AtomicBool::new(true));
+    let activity = moving.clone();
+    let mut loop_ = RenderLoop::new(
+        &engine,
+        RenderLoopOptions {
+            preview: Some(LoopRender::Settings(RenderSettings {
+                max_samples: 1,
+                size: RenderSize::Scale(1.),
+                adaptive_resolution: None,
+                ..RenderLoop::preview_settings()
+            })),
+            final_render: LoopRender::Settings(RenderSettings {
+                max_samples: 3,
+                ..Default::default()
+            }),
+            select: Some(Box::new(move |_| {
+                if activity.load(Ordering::Relaxed) {
+                    Selection::Preview
+                } else {
+                    Selection::Final
+                }
+            })),
+            coalesce_scene_updates: true,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let preview = loop_.preview().unwrap().clone();
+    preview.set_viewer_temporal_preview(None, 0, 0).unwrap();
+    let tick_until = |loop_: &mut RenderLoop, done: &dyn Fn(&RenderLoop) -> bool| {
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while !done(loop_) && Instant::now() < deadline {
+            assert_ne!(
+                loop_.tick().unwrap(),
+                RenderLoopStatus::Error,
+                "{:?}",
+                engine.last_error()
+            );
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        assert!(
+            done(loop_),
+            "{:?}: {:?}",
+            loop_.status(),
+            engine.last_error()
+        );
+    };
+    let finish_preview = |loop_: &mut RenderLoop| {
+        let presented = loop_.presentations();
+        tick_until(loop_, &|l| {
+            l.presentations() > presented && preview.diagnostics().unwrap().denoised_samples == 1
+        });
+        preview.temporal_history_weights()
+    };
+    let first = finish_preview(&mut loop_);
+    assert_eq!(first.iter().copied().fold(0., f32::max), 1.);
+
+    camera.world_matrix[12] += 0.025;
+    engine.set_camera(Some(camera)).unwrap();
+    let second = finish_preview(&mut loop_);
+    let reprojected = second.iter().filter(|&&weight| weight > 1.1).count();
+    assert!(
+        reprojected > 500,
+        "{reprojected} pixels reused the moving history"
+    );
+    let same_pose = finish_preview(&mut loop_);
+    assert!(
+        same_pose.iter().copied().fold(0., f32::max) > second.iter().copied().fold(0., f32::max)
+    );
+
+    preview.set_viewer_temporal_preview(None, 0, 1).unwrap();
+    let after_cut = finish_preview(&mut loop_);
+    assert_eq!(after_cut.iter().copied().fold(0., f32::max), 1.);
+
+    let weights = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../oidn/weights/rt_hdr_alb_nrm_small.tza");
+    preview
+        .set_viewer_temporal_preview(Some(weights), 0, 1)
+        .unwrap();
+    crate::display::effects_tests::take_order();
+    #[cfg(feature = "viewer-support")]
+    {
+        let gpu = &engine.inner.gpu;
+        if let Some(mut capture) = crate::profiling::viewer::Capture::new(&gpu.device) {
+            capture.during(|| finish_preview(&mut loop_));
+            let pending = capture.resolve(&gpu.device, &gpu.queue).unwrap();
+            crate::GpuDevice::wait(&gpu.device).unwrap();
+            let times = pending.read().unwrap().unwrap();
+            assert!(
+                times.temporal > 0. && times.denoise > 0. && times.present > 0.,
+                "{times:?}"
+            );
+        } else {
+            finish_preview(&mut loop_);
+        }
+    }
+    #[cfg(not(feature = "viewer-support"))]
+    finish_preview(&mut loop_);
+    let table: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../../tests/fixtures/display-order.json"
+    ))
+    .unwrap();
+    assert_eq!(
+        serde_json::json!(crate::display::effects_tests::take_order()),
+        table["temporalPresentation"]["nativeInteractiveTrace"]
+    );
+    let filtered = preview.read_pixels(PixelKind::Denoised).unwrap();
+    assert!(filtered.data.iter().all(|value| value.is_finite()));
+    assert!(filtered.data.chunks_exact(4).any(|pixel| pixel[3] > 0.));
+
+    // Commit a last camera edit as the user settles. Even if the fallback
+    // captures a raw sample for this pose, keep the last temporal image.
+    let held_image = engine.display().texture().unwrap();
+    let held_pixels = crate::display::read_image(&engine.inner.gpu, &held_image).unwrap();
+    let before_handoff = loop_.presentations();
+    camera.world_matrix[12] += 0.015;
+    engine.set_camera(Some(camera)).unwrap();
+    moving.store(false, Ordering::Relaxed);
+    tick_until(&mut loop_, &|l| l.final_render().display_complete());
+    assert_eq!(loop_.final_render().samples(), 1);
+    assert_eq!(loop_.presentations(), before_handoff);
+    assert_eq!(
+        crate::display::read_image(&engine.inner.gpu, &engine.display().texture().unwrap())
+            .unwrap(),
+        held_pixels
+    );
+    tick_until(&mut loop_, &|l| {
+        if l.presented_render()
+            .is_some_and(|r| r.id() == l.final_render().id())
+        {
+            assert!(l.last_presented().unwrap().samples >= 2);
+        }
+        l.status() == RenderLoopStatus::Finished && !l.needs_tick()
+    });
+    assert_eq!(loop_.samples(), 3);
+    assert_eq!(
+        loop_.presented_render().unwrap().id(),
+        loop_.final_render().id()
+    );
+
+    let final_render = loop_.final_render().clone();
+    final_render
+        .set_viewer_denoiser(Some(DenoiserOptions {
+            backend: DENOISE_OIDN_WEBGPU,
+            library: Some(
+                PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+                    .join("../../oidn/weights/rt_hdr_alb_nrm.tza"),
+            ),
+            schedule: DenoiseSchedule::Progressive,
+            max_tile_size: 0,
+        }))
+        .unwrap();
+    camera.world_matrix[12] += 0.015;
+    engine.set_camera(Some(camera)).unwrap();
+    moving.store(true, Ordering::Relaxed);
+    finish_preview(&mut loop_);
+
+    let before_handoff = loop_.presentations();
+    camera.world_matrix[12] += 0.015;
+    engine.set_camera(Some(camera)).unwrap();
+    moving.store(false, Ordering::Relaxed);
+    tick_until(&mut loop_, &|l| l.presentations() > before_handoff);
+    assert_eq!(loop_.presented_render().unwrap().id(), final_render.id());
+    assert!(final_render.diagnostics().unwrap().denoised_samples > 0);
+    println!(
+        "{reprojected} of {} pixels reused history after camera motion",
+        second.len()
+    );
+}
+
+#[test]
+#[ignore = "requires OIDN 3 weights and a real GPU"]
+fn sdk_oidn3_preview_matches_one_sample_sequence() {
+    let _guard = crate::abi_test_lock();
+    let engine = software_engine(Backend::Software).expect("GPU");
+    engine.display().set_size(64, 48).unwrap();
+    engine.set_scene(&lit_scene()).unwrap();
+    let mut camera = Camera::default();
+    camera.world_matrix[14] = 4.;
+    let new_render = || {
+        Render::new(
+            &engine,
+            RenderSettings {
+                max_samples: 1,
+                ..RenderSettings::fixed(32, 24)
+            },
+        )
+        .unwrap()
+    };
+    let preview = new_render();
+    let control = new_render();
+    let options = Oidn3TemporalOptions {
+        upscale: Oidn3Upscale::Display,
+        ..Default::default()
+    };
+    preview
+        .set_oidn3_temporal(Some(options.clone()), DenoiseSchedule::EverySample)
+        .unwrap();
+    let events = Arc::new(Mutex::new(Vec::new()));
+    let observed = events.clone();
+    let _sub = preview.on_sample(move |e| observed.lock().unwrap().push(e.samples));
+    let deadline = Instant::now() + Duration::from_secs(45);
+    let finish = |camera| {
+        engine.set_camera(Some(camera)).unwrap();
+        engine.update().unwrap();
+        events.lock().unwrap().clear();
+        loop {
+            let status = preview.refine_preview().unwrap();
+            assert_ne!(status, RenderStatus::Error, "{:?}", engine.last_error());
+            if status == RenderStatus::Finished {
+                break;
+            }
+            assert!(Instant::now() < deadline, "{status:?}");
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        assert_eq!(*events.lock().unwrap(), vec![1]);
+        assert_eq!(preview.samples(), 1);
+    };
+    finish(camera);
+    assert!(preview.denoise_report().is_none());
+    let mut sequence = options.clone().begin_with_warmup(&control, 0).unwrap();
+    for index in 0..3 {
+        loop {
+            camera.world_matrix[12] += 0.002;
+            finish(camera);
+            if preview.denoise_report().is_some() {
+                break;
+            }
+            assert!(Instant::now() < deadline);
+        }
+        let report = preview.denoise_report().unwrap();
+        assert_eq!(report.backend, "oidn3-temporal");
+        assert!(report.milliseconds > 0.);
+        assert_eq!(
+            sequence.render_frame(ConvergeOptions::new(1)).unwrap(),
+            index
+        );
+        for kind in [PixelKind::Hdr, PixelKind::Denoised] {
+            let actual = preview.read_pixels(kind).unwrap();
+            let reference = control.read_pixels(kind).unwrap();
+            assert_eq!(
+                [actual.width, actual.height],
+                [reference.width, reference.height]
+            );
+            assert!(actual.data == reference.data, "frame {index}, {kind:?}");
+        }
+    }
+    preview
+        .set_oidn3_temporal_cut(Some(options), DenoiseSchedule::EverySample, 1)
+        .unwrap();
+    assert!(preview.denoise_report().is_none());
+    #[cfg(feature = "viewer-support")]
+    {
+        let gpu = &engine.inner.gpu;
+        if let Some(mut capture) = crate::profiling::viewer::Capture::new(&gpu.device) {
+            capture.during(|| finish(camera));
+            let pending = capture.resolve(&gpu.device, &gpu.queue).unwrap();
+            crate::GpuDevice::wait(&gpu.device).unwrap();
+            let times = pending.read().unwrap().unwrap();
+            assert!(
+                times.trace > 0. && times.temporal > 0. && times.denoise > 0.,
+                "{times:?}"
+            );
+        } else {
+            finish(camera);
+        }
+    }
+    #[cfg(not(feature = "viewer-support"))]
+    finish(camera);
+    assert!(preview.denoise_report().is_some());
+    let raw = new_render();
+    raw.converge(ConvergeOptions::new(1)).unwrap();
+    let expected = raw.read_pixels(PixelKind::Hdr).unwrap();
+    assert!(preview.read_pixels(PixelKind::Hdr).unwrap().data != expected.data);
+    events.lock().unwrap().clear();
+    while preview.refine().unwrap() != RenderStatus::Finished {
+        assert!(Instant::now() < deadline, "{:?}", engine.last_error());
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    assert_eq!(*events.lock().unwrap(), vec![1]);
+    assert!(preview.read_pixels(PixelKind::Hdr).unwrap().data == expected.data);
+    assert!(preview.denoise_report().unwrap().error.is_none());
+    camera.world_matrix[12] += 0.01;
+    finish(camera);
+    assert!(preview.denoise_report().is_some());
+    preview
+        .set_oidn3_temporal(None, DenoiseSchedule::EverySample)
+        .unwrap();
+    finish(camera);
+    assert!(preview.denoise_report().is_none());
+}
+
+#[test]
+#[ignore = "requires OIDN 3 weights and a real GPU"]
+fn sdk_oidn3_multisample_preview_keeps_ordinary_hdr() {
+    let _guard = crate::abi_test_lock();
+    let engine = software_engine(Backend::Software).expect("GPU");
+    engine.set_scene(&lit_scene()).unwrap();
+    let mut camera = Camera::default();
+    camera.world_matrix[14] = 4.;
+    engine.set_camera(Some(camera)).unwrap();
+    engine.update().unwrap();
+    let settings = RenderSettings {
+        max_samples: 2,
+        ..RenderSettings::fixed(32, 24)
+    };
+    let preview = Render::new(&engine, settings.clone()).unwrap();
+    let control = Render::new(&engine, settings).unwrap();
+    preview
+        .set_oidn3_temporal(Some(Default::default()), DenoiseSchedule::Converged)
+        .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(45);
+    while preview.refine_preview().unwrap() != RenderStatus::Finished {
+        assert!(Instant::now() < deadline, "{:?}", engine.last_error());
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    let report = preview.denoise_report().unwrap();
+    assert!(report.error.is_none());
+    assert_eq!(report.samples, 2);
+    control.converge(ConvergeOptions::new(2)).unwrap();
+    assert!(
+        preview.read_pixels(PixelKind::Hdr).unwrap().data
+            == control.read_pixels(PixelKind::Hdr).unwrap().data
+    );
+}
+
+#[test]
+#[ignore = "requires OIDN 3 weights and a real GPU"]
+fn sdk_oidn3_loop_holds_preview_until_complete_with_continuous_edits() {
+    let _guard = crate::abi_test_lock();
+    let engine = software_engine(Backend::Software).expect("GPU");
+    engine.display().set_size(64, 48).unwrap();
+    engine.set_scene(&lit_scene()).unwrap();
+    let mut camera = Camera::default();
+    camera.world_matrix[14] = 4.;
+    let settings = RenderSettings {
+        max_samples: 1,
+        ..RenderSettings::fixed(32, 24)
+    };
+    let mut loop_ = RenderLoop::new(
+        &engine,
+        RenderLoopOptions {
+            preview: Some(LoopRender::Settings(settings.clone())),
+            select: Some(Box::new(|_| Selection::Preview)),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let preview = loop_.preview().unwrap().clone();
+    preview
+        .set_oidn3_temporal(Some(Default::default()), DenoiseSchedule::EverySample)
+        .unwrap();
+    let control = Render::new(&engine, settings).unwrap();
+    let mut sequence = Oidn3TemporalOptions::default()
+        .begin_with_warmup(&control, 0)
+        .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(45);
+    let mut completed = 0;
+    let mut previous = loop_.presentations();
+    while completed < 3 {
+        assert!(Instant::now() < deadline, "{:?}", engine.last_error());
+        let pending = preview.denoising();
+        camera.world_matrix[12] += 0.001;
+        engine.set_camera(Some(camera)).unwrap();
+        #[cfg(feature = "viewer-support")]
+        if pending {
+            let graphs = crate::scene_api::viewer_support::graph_diagnostics(&engine).unwrap();
+            assert!(graphs.has_scene);
+            assert!(engine.inputs_pending(), "graph polling consumed the camera");
+        }
+        assert_ne!(loop_.tick().unwrap(), RenderLoopStatus::Error);
+        if pending {
+            assert!(
+                engine.inputs_pending(),
+                "a new camera displaced an unfinished preview"
+            );
+        }
+        if loop_.presentations() > previous {
+            previous = loop_.presentations();
+            if let Some(report) = preview.denoise_report() {
+                assert!(report.error.is_none());
+                assert!(!preview.denoising());
+                assert_eq!(
+                    sequence.render_frame(ConvergeOptions::new(1)).unwrap(),
+                    completed
+                );
+                for kind in [PixelKind::Hdr, PixelKind::Denoised] {
+                    assert!(
+                        preview.read_pixels(kind).unwrap().data
+                            == control.read_pixels(kind).unwrap().data,
+                        "preview {completed} {kind:?}"
+                    );
+                }
+                completed += 1;
+            }
+        }
+        std::thread::sleep(Duration::from_millis(1));
+    }
+}
+
+#[test]
+#[ignore = "requires OIDN 3 weights and a real GPU"]
+fn sdk_oidn3_warmup_keeps_cached_previews_moving() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let _guard = crate::abi_test_lock();
+    let engine = software_engine(Backend::Software).expect("GPU");
+    engine.display().set_size(64, 48).unwrap();
+    engine.set_scene(&lit_scene()).unwrap();
+    let settings = RenderSettings {
+        max_samples: 1,
+        sampling_pattern: SamplingPattern::Random,
+        ..RenderSettings::fixed(32, 24)
+    };
+    let final_render = Arc::new(Render::new(&engine, settings.clone()).unwrap());
+    let moving = Arc::new(AtomicBool::new(false));
+    let selected = moving.clone();
+    let mut render_loop = RenderLoop::new(
+        &engine,
+        RenderLoopOptions {
+            final_render: LoopRender::Render(final_render.clone()),
+            preview: Some(LoopRender::Settings(settings)),
+            select: Some(Box::new(move |_| {
+                if selected.load(Ordering::Acquire) {
+                    Selection::Preview
+                } else {
+                    Selection::Final
+                }
+            })),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let preview = render_loop.preview().unwrap().clone();
+    preview
+        .set_oidn3_temporal(Some(Default::default()), DenoiseSchedule::EverySample)
+        .unwrap();
+    engine.update().unwrap();
+    final_render.converge(ConvergeOptions::new(1)).unwrap();
+    // Warmup must still be asynchronous after a beauty cache hit.
+    let started = engine.diagnostics().compilations_started;
+    let (entered, resume) = engine.inner.gpu.compilation.preview.arm();
+    tick_until(&mut render_loop, |l, _| {
+        l.presented() == Some(final_render.id())
+    });
+    entered.recv_timeout(Duration::from_secs(5)).unwrap();
+    assert_eq!(preview.samples(), 0);
+    assert!(preview.denoise_report().is_none());
+    let hits = engine.diagnostics().pipeline_cache_hits;
+    moving.store(true, Ordering::Release);
+    let mut camera = Camera::default();
+    camera.world_matrix[14] = 4.;
+    let before = render_loop.presentations();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while render_loop.presentations() < before + 2 {
+        camera.world_matrix[12] += 0.001;
+        engine.set_camera(Some(camera)).unwrap();
+        assert_ne!(render_loop.tick().unwrap(), RenderLoopStatus::Error);
+        assert!(Instant::now() < deadline, "preview blocked by filter warmup");
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    assert_eq!(engine.diagnostics().compilations_started, started);
+    assert!(engine.diagnostics().pipeline_cache_hits > hits);
+    assert_eq!(render_loop.presented(), Some(preview.id()));
+    assert!(preview.denoise_report().is_none());
+    resume.send(()).unwrap();
+    while preview.denoise_report().is_none() {
+        camera.world_matrix[12] += 0.001;
+        engine.set_camera(Some(camera)).unwrap();
+        assert_ne!(render_loop.tick().unwrap(), RenderLoopStatus::Error);
+        assert!(Instant::now() < deadline + Duration::from_secs(30));
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    assert!(preview.denoise_report().unwrap().error.is_none());
+}
+
+#[test]
+#[ignore = "requires OIDN 3 weights and a real GPU"]
+fn sdk_oidn3_resize_keeps_the_filtered_preview_until_reconstruction() {
+    let _guard = crate::abi_test_lock();
+    let engine = software_engine(Backend::Software).expect("GPU");
+    let display = engine.display();
+    display.set_size(64, 48).unwrap();
+    engine.set_scene(&lit_scene()).unwrap();
+    let mut camera = Camera::default();
+    camera.world_matrix[14] = 4.;
+    let settings = |width, height| RenderSettings {
+        max_samples: 1,
+        ..RenderSettings::fixed(width, height)
+    };
+    let mut render_loop = RenderLoop::new(
+        &engine,
+        RenderLoopOptions {
+            preview: Some(LoopRender::Settings(settings(32, 24))),
+            select: Some(Box::new(|_| Selection::Preview)),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let preview = render_loop.preview().unwrap().clone();
+    preview
+        .set_oidn3_temporal(
+            Some(Oidn3TemporalOptions {
+                upscale: Oidn3Upscale::Display,
+                ..Default::default()
+            }),
+            DenoiseSchedule::EverySample,
+        )
+        .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(45);
+    while preview.diagnostics().unwrap().denoised_samples == 0 {
+        camera.world_matrix[12] += 0.001;
+        engine.set_camera(Some(camera)).unwrap();
+        assert_ne!(render_loop.tick().unwrap(), RenderLoopStatus::Error);
+        assert!(Instant::now() < deadline);
+        std::thread::sleep(Duration::from_millis(1));
+    }
+
+    // No further camera edit is required to finish the new size.
+    for (w, h) in [(24, 18), (32, 24)] {
+        let previous = render_loop.presentations();
+        let image = read_texture(&engine.inner.gpu, &display.texture().unwrap());
+        preview.set_settings(settings(w, h)).unwrap();
+        camera.world_matrix[12] += 0.05;
+        engine.set_camera(Some(camera)).unwrap();
+        tick_until(&mut render_loop, |l, _| {
+            if l.presentations() == previous {
+                assert!(read_texture(&engine.inner.gpu, &display.texture().unwrap()) == image);
+                return false;
+            }
+            assert_eq!(preview.diagnostics().unwrap().denoised_samples, 1);
+            assert_eq!([preview.width(), preview.height()], [w, h]);
+            let shown = l.last_presented().unwrap();
+            assert_eq!([shown.width, shown.height], display.size());
+            true
+        });
+    }
+
+    // An unrelated scene must not wait on the previous scene's preview.
+    engine.set_scene(&crate::scene::tests::input()).unwrap();
+    preview.set_settings(settings(24, 18)).unwrap();
+    let previous = render_loop.presentations();
+    tick_until(&mut render_loop, |l, _| l.presentations() > previous);
+    assert_eq!([preview.width(), preview.height()], [24, 18]);
+    assert_eq!(preview.samples(), 1);
+    assert!(preview.denoise_report().is_none());
+}
+
+#[test]
+#[ignore = "requires OIDN 3 weights and a real GPU"]
+fn caustic_preview_warms_without_sampling_or_replacing_the_beauty() {
+    let _guard = crate::abi_test_lock();
+    let engine = software_engine(Backend::Software).expect("GPU");
+    let (scene, camera) = super::caustics_tests::caustic_plane();
+    engine.display().set_size(64, 48).unwrap();
+    engine.set_scene_object(&scene).unwrap();
+    engine.set_camera(Some(camera)).unwrap();
+    let settings = RenderSettings {
+        max_samples: 1,
+        caustics: CausticSettings {
+            light_tracing: true,
+            photon_mapping: true,
+            light_photons: 4096,
+            photon_map_photons: 4096,
+            ..Default::default()
+        },
+        ..RenderSettings::fixed(32, 24)
+    };
+    let control = Render::new(&engine, settings.clone()).unwrap();
+    let preview = Render::new(&engine, settings).unwrap();
+    preview
+        .set_oidn3_temporal(Some(Default::default()), DenoiseSchedule::EverySample)
+        .unwrap();
+    engine.update().unwrap();
+    control.converge(ConvergeOptions::new(1)).unwrap();
+    engine.update().unwrap();
+    // Warmup must still be asynchronous after a beauty cache hit.
+    let started = engine.diagnostics().compilations_started;
+    let (entered, resume) = engine.inner.gpu.compilation.preview.arm();
+    preview.warm_preview();
+    entered.recv_timeout(Duration::from_secs(5)).unwrap();
+    assert_eq!(engine.diagnostics().compilations_started, started);
+    assert_eq!(preview.samples(), 0);
+    assert!(preview.denoise_report().is_none());
+    assert_eq!(preview.refine_preview().unwrap(), RenderStatus::Preparing);
+    resume.send(()).unwrap();
+    let finish = || {
+        let deadline = Instant::now() + Duration::from_secs(45);
+        while preview.refine_preview().unwrap() != RenderStatus::Finished {
+            assert!(Instant::now() < deadline, "{:?}", engine.last_error());
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    };
+    #[cfg(feature = "viewer-support")]
+    {
+        let gpu = &engine.inner.gpu;
+        if let Some(mut capture) = crate::profiling::viewer::Capture::new(&gpu.device) {
+            capture.during(finish);
+            let pending = capture.resolve(&gpu.device, &gpu.queue).unwrap();
+            crate::GpuDevice::wait(&gpu.device).unwrap();
+            let times = pending.read().unwrap().unwrap();
+            // The main sample has its own timer. An extra trace here would
+            // mean the viewport repeated the walk just to collect guides.
+            assert!(times.temporal > 0. && times.trace == 0., "{times:?}");
+        } else {
+            finish();
+        }
+    }
+    #[cfg(not(feature = "viewer-support"))]
+    finish();
+    assert_eq!(preview.samples(), 1);
+    assert!(preview.denoise_report().unwrap().error.is_none());
+    let raw = preview.read_pixels(PixelKind::Hdr).unwrap().data;
+    let expected = control.read_pixels(PixelKind::Hdr).unwrap().data;
+    assert_eq!(raw.len(), expected.len());
+    assert!(raw.iter().zip(expected).all(|(a, b)| (a - b).abs() < 1e-4));
+    let mut sequence = Oidn3TemporalOptions::default()
+        .begin_with_warmup(&control, 0)
+        .unwrap();
+    sequence.render_frame(ConvergeOptions::new(1)).unwrap();
+    let filtered = preview.read_pixels(PixelKind::Denoised).unwrap().data;
+    let reference = control.read_pixels(PixelKind::Denoised).unwrap().data;
+    assert_eq!(filtered.len(), reference.len());
+    assert!(
+        filtered
+            .iter()
+            .zip(reference)
+            .all(|(a, b)| (a - b).abs() < 1e-4)
+    );
+
+    let mut moved = camera;
+    moved.world_matrix[12] += 0.01;
+    for (offset, pose) in [(1, moved), (2, camera)] {
+        engine.set_camera(Some(pose)).unwrap();
+        engine.update().unwrap();
+        finish();
+        finish(); // Polling a completed preview must not skip another sample.
+        let mut options = ConvergeOptions::new(1);
+        options.sample_sequence_offset = offset;
+        sequence.render_frame(options).unwrap();
+        let actual = preview.read_pixels(PixelKind::Hdr).unwrap().data;
+        let expected = control.read_pixels(PixelKind::Hdr).unwrap().data;
+        assert_eq!(actual.len(), expected.len());
+        assert!(
+            actual
+                .iter()
+                .zip(expected)
+                .all(|(a, b)| (a - b).abs() < 1e-4)
+        );
+        if offset == 2 {
+            assert_ne!(actual, raw);
+        }
+    }
+}
+
+#[test]
+#[ignore = "requires OIDN 3 weights and a real GPU"]
+fn sdk_oidn3_stationary_preview_counts_fresh_frames_and_resumes_final() {
+    let _guard = crate::abi_test_lock();
+    let engine = software_engine(Backend::Software).expect("GPU");
+    engine.display().set_size(64, 48).unwrap();
+    let (scene, mut camera) = super::caustics_tests::caustic_plane();
+    engine.set_scene_object(&scene).unwrap();
+    engine.set_camera(Some(camera)).unwrap();
+    let schedule: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../../tests/fixtures/display-schedule.json"
+    ))
+    .unwrap();
+    let request = &schedule["stationaryPreview"];
+    let limit = request["limit"].as_u64().unwrap() as u32;
+    for caustics in [false, true] {
+        let preview_settings = RenderSettings {
+            max_samples: 1,
+            caustics: CausticSettings {
+                light_tracing: caustics,
+                photon_mapping: caustics,
+                ..Default::default()
+            },
+            ..RenderSettings::fixed(32, 24)
+        };
+        let mut loop_ = RenderLoop::new(
+            &engine,
+            RenderLoopOptions {
+                preview: Some(LoopRender::Settings(preview_settings)),
+                final_render: LoopRender::Settings(RenderSettings {
+                    max_samples: limit,
+                    ..RenderSettings::fixed(64, 48)
+                }),
+                idle_ms: 0.,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let preview = loop_.preview().unwrap().clone();
+        preview
+            .set_oidn3_temporal(Some(Default::default()), DenoiseSchedule::EverySample)
+            .unwrap();
+        loop_.set_keep_temporal_preview(true);
+        for _ in 0..2 {
+            camera.world_matrix[12] += 0.01;
+            engine.set_camera(Some(camera)).unwrap();
+            let mut previous = None;
+            let mut counts = vec![0];
+            let mut images = Vec::new();
+            let deadline = Instant::now() + Duration::from_secs(45);
+            loop {
+                assert!(
+                    Instant::now() < deadline,
+                    "{counts:?} {:?}",
+                    engine.last_error()
+                );
+                let before = loop_.presentations();
+                let status = loop_.tick().unwrap();
+                assert_ne!(status, RenderLoopStatus::Error, "{:?}", engine.last_error());
+                if loop_.presentations() != before
+                    && let Some(id) = preview.viewer_temporal_frame()
+                    && Some(id) != previous
+                {
+                    previous = Some(id);
+                    counts.push(loop_.stationary_preview_samples().unwrap());
+                    images.push(preview.read_pixels(PixelKind::Hdr).unwrap().data);
+                    assert!(
+                        preview
+                            .read_pixels(PixelKind::Denoised)
+                            .unwrap()
+                            .data
+                            .iter()
+                            .all(|v| v.is_finite())
+                    );
+                }
+                if status == RenderLoopStatus::Finished {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            assert_eq!(serde_json::json!(counts), request["expectedSamples"]);
+            assert!(images.windows(2).all(|pair| pair[0] != pair[1]));
+            assert_eq!(loop_.final_render().samples(), 0);
+            assert!(!loop_.needs_tick());
+            let before = loop_.presentations();
+            assert_eq!(loop_.tick().unwrap(), RenderLoopStatus::Finished);
+            assert_eq!(before, loop_.presentations());
+        }
+        let mut settings = preview.settings().unwrap();
+        settings.bounces += 1;
+        preview.set_settings(settings).unwrap();
+        assert!(loop_.needs_tick());
+        assert_ne!(loop_.tick().unwrap(), RenderLoopStatus::Finished);
+        assert!(loop_.stationary_preview_samples().unwrap() <= 1);
+        tick_until(&mut loop_, |_, status| status == RenderLoopStatus::Finished);
+        assert_eq!(loop_.stationary_preview_samples(), Some(limit));
+        loop_.set_keep_temporal_preview(false);
+        assert!(loop_.needs_tick());
+        tick_until(&mut loop_, |_, status| status == RenderLoopStatus::Finished);
+        assert_eq!(loop_.final_render().samples(), limit);
+        assert_eq!(loop_.stationary_preview_samples(), None);
+    }
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+#[ignore = "requires OIDN 3 weights and Metal"]
+fn sdk_oidn3_preview_replays_a_discarded_trace_once_without_crediting_bad_history() {
+    let _guard = crate::abi_test_lock();
+    let engine = software_engine(Backend::Software).expect("GPU");
+    let size = [384, 240];
+    engine.display().set_size(size[0], size[1]).unwrap();
+    engine.set_scene(&lit_scene()).unwrap();
+    let mut camera = Camera::default();
+    camera.world_matrix[14] = 4.;
+    let settings = RenderSettings {
+        max_samples: 1,
+        ..RenderSettings::fixed(size[0], size[1])
+    };
+    let preview = Render::new(&engine, settings.clone()).unwrap();
+    let control = Render::new(&engine, settings).unwrap();
+    preview
+        .set_oidn3_temporal(Some(Default::default()), DenoiseSchedule::EverySample)
+        .unwrap();
+    let events = Arc::new(Mutex::new(Vec::new()));
+    let observed = events.clone();
+    let _sub = preview.on_sample(move |e| observed.lock().unwrap().push(e.samples));
+    let gpu = &engine.inner.gpu;
+    let finish = |camera| {
+        engine.set_camera(Some(camera)).unwrap();
+        engine.update().unwrap();
+        events.lock().unwrap().clear();
+        let deadline = Instant::now() + Duration::from_secs(45);
+        loop {
+            let status = preview.refine_preview().unwrap();
+            if matches!(status, RenderStatus::Finished | RenderStatus::Error) {
+                return status;
+            }
+            assert!(Instant::now() < deadline, "{status:?}");
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    };
+    let mut sequence = Oidn3TemporalOptions::default()
+        .begin_with_warmup(&control, 0)
+        .unwrap();
+    // The cold pose may use an ordinary sample while the viewport is prepared.
+    let deadline = Instant::now() + Duration::from_secs(45);
+    loop {
+        camera.world_matrix[12] += 0.01;
+        assert_eq!(
+            finish(camera),
+            RenderStatus::Finished,
+            "{:?}",
+            engine.last_error()
+        );
+        if preview.denoise_report().is_some() {
+            break;
+        }
+        assert!(Instant::now() < deadline);
+    }
+    sequence.render_frame(ConvergeOptions::new(1)).unwrap();
+    gpu.completion_test
+        .lock()
+        .unwrap()
+        .hangs
+        .push_back("preview trace and transit");
+    camera.world_matrix[12] += 0.01;
+    assert_eq!(
+        finish(camera),
+        RenderStatus::Finished,
+        "{:?}",
+        engine.last_error()
+    );
+    assert!(gpu.completion_test.lock().unwrap().hangs.is_empty());
+    assert_eq!(*events.lock().unwrap(), vec![1]);
+    assert!(preview.denoise_report().unwrap().error.is_none());
+    sequence.reset().unwrap();
+    let mut options = ConvergeOptions::new(1);
+    options.sample_sequence_offset = 1;
+    sequence.render_frame(options).unwrap();
+    for kind in [PixelKind::Hdr, PixelKind::Denoised] {
+        let actual = preview.read_pixels(kind).unwrap().data;
+        let expected = control.read_pixels(kind).unwrap().data;
+        assert_eq!(actual.len(), expected.len());
+        let max_error = actual
+            .iter()
+            .zip(expected)
+            .map(|(a, b)| (a - b).abs())
+            .fold(0f32, f32::max);
+        assert!(max_error < 1e-4, "{kind:?} {max_error}");
+    }
+    // A discarded shared upload cannot be reconstructed from a new viewport.
+    {
+        let mut hook = gpu.completion_test.lock().unwrap();
+        hook.discard_pending_writes = true;
+        hook.hangs.push_back("OIDN 3 preview");
+    }
+    camera.world_matrix[12] += 0.01;
+    assert_eq!(finish(camera), RenderStatus::Error);
+    assert!(events.lock().unwrap().is_empty());
+    assert_eq!(preview.samples(), 0);
+    gpu.completion_test.lock().unwrap().discard_pending_writes = false;
+
+    // A second fault must surface. No sample or temporal image may escape.
+    gpu.completion_test
+        .lock()
+        .unwrap()
+        .hangs
+        .extend(["OIDN 3 preview"; 2]);
+    camera.world_matrix[12] += 0.01;
+    assert_eq!(finish(camera), RenderStatus::Error);
+    assert!(gpu.completion_test.lock().unwrap().hangs.is_empty());
+    assert!(events.lock().unwrap().is_empty());
+    assert_eq!(preview.samples(), 0);
+    assert!(preview.temporal_frame_id().is_none());
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+#[ignore = "requires OIDN 3 weights and Metal"]
+fn sdk_oidn3_sequence_replays_once_and_keeps_tightened_budget() {
+    let _guard = crate::abi_test_lock();
+    let engine = software_engine(Backend::Hardware).expect("GPU");
+    let size = [384, 240];
+    engine.display().set_size(size[0], size[1]).unwrap();
+    engine.set_scene(&lit_scene()).unwrap();
+    let mut camera = Camera::default();
+    camera.world_matrix[14] = 4.;
+    engine.set_camera(Some(camera)).unwrap();
+    engine.update().unwrap();
+    let settings = RenderSettings {
+        max_samples: 1,
+        ..RenderSettings::fixed(size[0], size[1])
+    };
+    let render = Render::new(&engine, settings.clone()).unwrap();
+    let control = Render::new(&engine, settings).unwrap();
+    let mut seq = Oidn3TemporalOptions::default()
+        .begin_with_warmup(&render, 0)
+        .unwrap();
+    let mut expected = Oidn3TemporalOptions::default()
+        .begin_with_warmup(&control, 0)
+        .unwrap();
+    assert_eq!(seq.render_frame(ConvergeOptions::new(1)).unwrap(), 0);
+    assert_eq!(expected.render_frame(ConvergeOptions::new(1)).unwrap(), 0);
+
+    // Inject a recoverable hang + collateral Transit discard on frame 1.
+    let gpu = &engine.inner.gpu;
+    let scene_id = render
+        .engine()
+        .lock()
+        .shared
+        .context()
+        .and_then(|c| crate::context::temporal_query(c, true).ok())
+        .map(|(s, _)| s.scene_id)
+        .unwrap();
+    let budget = || {
+        let kind = crate::gpu_schedule::WorkloadKind::Beauty;
+        if gpu.fragment_target.is_some() {
+            gpu.schedule.fragment_budget(kind, scene_id, false)
+        } else {
+            gpu.schedule.ray_budget(kind, scene_id, false)
+        }
+    };
+    let before_hang = budget();
+    gpu.completion_test
+        .lock()
+        .unwrap()
+        .hangs
+        .push_back("preview trace and transit");
+    camera.world_matrix[12] += 0.02;
+    engine.set_camera(Some(camera)).unwrap();
+    engine.update().unwrap();
+    assert_eq!(seq.render_frame(ConvergeOptions::new(1)).unwrap(), 1);
+    assert!(gpu.completion_test.lock().unwrap().hangs.is_empty());
+
+    // Replay must preserve exact sample offset and produce clean non-black output.
+    expected.reset().unwrap();
+    let mut opts = ConvergeOptions::new(1);
+    opts.sample_sequence_offset = 1;
+    expected.render_frame(opts).unwrap();
+    for kind in [PixelKind::Hdr, PixelKind::Denoised] {
+        let actual = render.read_pixels(kind).unwrap().data;
+        let reference = control.read_pixels(kind).unwrap().data;
+        let max_err = actual
+            .iter()
+            .zip(reference)
+            .map(|(a, b)| (a - b).abs())
+            .fold(0f32, f32::max);
+        assert!(max_err < 1e-4, "{kind:?} max_err={max_err}");
+    }
+
+    // Subsequent frame must retain the tightened strip budget on the governor.
+    let after_hang = budget();
+    assert!(
+        gpu.schedule
+            .has_hang(crate::gpu_schedule::WorkloadKind::Beauty, scene_id),
+        "expected recoverable hang to be recorded in unified governor"
+    );
+    assert!(
+        after_hang < before_hang && after_hang <= crate::gpu_schedule::FINE_RAYS,
+        "before_hang={before_hang} after_hang={after_hang}"
+    );
+    camera.world_matrix[12] += 0.02;
+    engine.set_camera(Some(camera)).unwrap();
+    engine.update().unwrap();
+    assert_eq!(seq.render_frame(ConvergeOptions::new(1)).unwrap(), 2);
+    // Even after a fast healthy frame, the sticky hang cap must hold.
+    assert!(budget() <= after_hang);
+
+    // Repeated fault must fail cleanly without infinite retry.
+    gpu.completion_test
+        .lock()
+        .unwrap()
+        .hangs
+        .extend(["OIDN 3 frame"; 2]);
+    camera.world_matrix[12] += 0.02;
+    engine.set_camera(Some(camera)).unwrap();
+    engine.update().unwrap();
+    let err = seq.render_frame(ConvergeOptions::new(1)).unwrap_err();
+    assert_eq!(err.status, Status::ContextFailed);
+    assert!(gpu.completion_test.lock().unwrap().hangs.is_empty());
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+#[ignore = "requires OIDN 3 weights and Metal"]
+fn sdk_spatial_oidn_and_paired_caustic_guides_recover_once_without_black_frames() {
+    let _guard = crate::abi_test_lock();
+    let (scene, camera) = crate::api::caustics_tests::caustic_plane();
+    let engine = Engine::new(EngineOptions {
+        backend: Backend::Hardware,
+    })
+    .unwrap();
+    engine.set_scene_object(&scene).unwrap();
+    engine.set_camera(Some(camera)).unwrap();
+    engine.update().unwrap();
+    let gpu = &engine.inner.gpu;
+
+    // 1. Spatial OIDN WebGPU: recover from a single hang and match reference.
+    let spatial = Render::new(&engine, RenderSettings::fixed(128, 96)).unwrap();
+    let control = Render::new(&engine, RenderSettings::fixed(128, 96)).unwrap();
+    let opts = DenoiserOptions {
+        backend: crate::oidn_webgpu::BACKEND.into(),
+        library: None,
+        schedule: DenoiseSchedule::Converged,
+        max_tile_size: 0,
+    };
+    spatial.set_denoiser(Some(opts.clone())).unwrap();
+    control.set_denoiser(Some(opts)).unwrap();
+    control.converge(ConvergeOptions::new(2)).unwrap();
+    let reference = control.read_pixels(PixelKind::Denoised).unwrap().data;
+
+    gpu.completion_test
+        .lock()
+        .unwrap()
+        .hangs
+        .push_back("OIDN spatial");
+    spatial.converge(ConvergeOptions::new(2)).unwrap();
+    assert!(gpu.completion_test.lock().unwrap().hangs.is_empty());
+    let recovered = spatial.read_pixels(PixelKind::Denoised).unwrap().data;
+    assert_eq!(recovered, reference);
+
+    // Repeated spatial OIDN fault must error without publishing a black frame.
+    gpu.completion_test
+        .lock()
+        .unwrap()
+        .hangs
+        .extend(["OIDN spatial"; 2]);
+    let err = spatial.converge(ConvergeOptions::new(2)).unwrap_err();
+    assert_eq!(err.status, Status::ContextFailed);
+    assert!(gpu.completion_test.lock().unwrap().hangs.is_empty());
+
+    // 2. Paired dual-caustics + OIDN 3 Temporal: guide hang recovers once.
+    let caustic_settings = RenderSettings {
+        size: RenderSize::Fixed {
+            width: 128,
+            height: 96,
+        },
+        max_samples: 1,
+        bounces: 6,
+        caustics: CausticSettings {
+            light_tracing: true,
+            photon_mapping: true,
+            light_photons: 4096,
+            photon_map_photons: 4096,
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let paired = Render::new(&engine, caustic_settings).unwrap();
+    paired
+        .set_oidn3_temporal(Some(Default::default()), DenoiseSchedule::Converged)
+        .unwrap();
+    gpu.completion_test
+        .lock()
+        .unwrap()
+        .hangs
+        .push_back("OIDN 3 guides");
+    paired.converge(ConvergeOptions::new(1)).unwrap();
+    assert!(gpu.completion_test.lock().unwrap().hangs.is_empty());
+    assert_eq!(paired.samples(), 1);
+    let denoised = paired.read_pixels(PixelKind::Denoised).unwrap().data;
+    assert!(denoised.iter().all(|v| v.is_finite()));
+    assert!(denoised.chunks_exact(4).any(|p| p[0] > 0.01));
+
+    // Repeated paired guide fault must surface as ContextFailed.
+    gpu.completion_test
+        .lock()
+        .unwrap()
+        .hangs
+        .extend(["OIDN 3 guides"; 2]);
+    let err = paired.converge(ConvergeOptions::new(1)).unwrap_err();
+    assert_eq!(err.status, Status::ContextFailed);
+    assert!(gpu.completion_test.lock().unwrap().hangs.is_empty());
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+#[ignore = "requires OIDN 3 weights and Metal"]
+fn sdk_oidn3_png_observes_both_stages_and_replays_before_encoding() {
+    use crate::gpu_schedule::WorkloadKind::{Beauty, SurfaceAov};
+    let _guard = crate::abi_test_lock();
+    let engine = software_engine(Backend::Hardware).expect("GPU");
+    engine.display().set_size(384, 240).unwrap();
+    engine.set_scene(&lit_scene()).unwrap();
+    let mut camera = Camera::default();
+    camera.world_matrix[14] = 4.;
+    engine.set_camera(Some(camera)).unwrap();
+    engine.update().unwrap();
+    let render = Render::new(&engine, RenderSettings::fixed(384, 240)).unwrap();
+    let mut seq = Oidn3TemporalOptions::default()
+        .begin_with_warmup(&render, 0)
+        .unwrap();
+    let gpu = &engine.inner.gpu;
+    let mut jobs = Vec::new();
+    let mut first = None;
+    for i in 0..2 {
+        let (index, job) = seq
+            .render_frame_png(ConvergeOptions::new(1), PngCompression::Fast)
+            .unwrap();
+        assert_eq!(index, i);
+        jobs.push(job);
+        let context = engine.lock().shared.context().unwrap();
+        let id = crate::context::temporal_query(context, true)
+            .unwrap()
+            .0
+            .scene_id;
+        let observations = [Beauty, SurfaceAov].map(|kind| {
+            gpu.schedule
+                .observed_budget(kind, id)
+                .expect("missing strip measurement")
+        });
+        for (cost, budget) in observations {
+            assert!(cost > 0.);
+            assert!(budget >= crate::gpu_schedule::MIN_RAYS);
+        }
+        if let Some((scene, prior)) = first {
+            assert_eq!(scene, id);
+            for ((cost, new), (old_cost, old)) in observations.into_iter().zip(prior) {
+                // Both frames fast enough to grow, even with the EMA.
+                if f64::max(cost, old_cost) * (f64::from(old) + 1.)
+                    < crate::gpu_schedule::STRIP_GROWTH_MS * 1e6
+                {
+                    assert!(new > old, "budget did not grow after two fast frames");
+                }
+            }
+        } else {
+            first = Some((id, observations));
+        }
+    }
+    let (id, _) = first.unwrap();
+    gpu.completion_test
+        .lock()
+        .unwrap()
+        .hangs
+        .push_back("producer drain");
+    let (index, job) = seq
+        .render_frame_png(ConvergeOptions::new(1), PngCompression::Fast)
+        .unwrap();
+    assert_eq!(index, 2);
+    assert!(gpu.schedule.has_hang(Beauty, id));
+    jobs.push(job);
+    for job in jobs {
+        let image = job.wait_with_timing().unwrap();
+        assert_eq!(image.gpu_wait_ms, 0.);
+        assert!(image.bytes.starts_with(b"\x89PNG"));
+    }
+}

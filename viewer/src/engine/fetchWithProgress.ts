@@ -1,3 +1,5 @@
+import { githubMirror } from './githubMirror';
+
 class DownloadError extends Error {
   constructor(readonly status: number, url: string, statusText: string) {
     super(`${status} ${statusText || 'request failed'}: ${url}`);
@@ -22,28 +24,46 @@ function isTransientDownloadError(error: unknown) {
     : error instanceof TypeError;
 }
 
-/** Fetches bytes with bounded retries, including a mirror for research scenes. */
+async function withGithubMirror<T>(
+  url: string, signal: AbortSignal | undefined, download: (address: string) => Promise<T>,
+  reset?: () => void
+): Promise<T> {
+  try {
+    return await download(url);
+  } catch (error) {
+    signal?.throwIfAborted();
+    const mirror = githubMirror(new URL(url, 'https://localhost/'));
+    if (!mirror || !isTransientDownloadError(error)) throw error;
+    reset?.();
+    return download(mirror);
+  }
+}
+
+async function checkedFetch(url: string, options: RequestInit) {
+  const response = await fetch(url, options);
+  if (!response.ok) {
+    await response.body?.cancel();
+    throw new DownloadError(response.status, url, response.statusText);
+  }
+  return response;
+}
+
+export function fetchWithMirror(url: string, options: RequestInit) {
+  return withGithubMirror(url, options.signal ?? undefined, address => checkedFetch(address, options));
+}
+
+/** Fetches bytes with bounded retries and a fallback for GitHub Raw. */
 export async function fetchWithProgress(
   url: string,
   onProgress?: (loaded: number, total: number) => void,
   signal?: AbortSignal
 ): Promise<ArrayBuffer> {
   const parsed = new URL(url, 'https://localhost/');
-  const githubRaw = parsed.protocol === 'https:' && parsed.hostname === 'raw.githubusercontent.com';
-  const researchPath = githubRaw && parsed.pathname.match(/^(\/ErfanMo77\/gltf-research-scenes)\/([^/]+)(\/scenes\/.+)$/);
-  let bytes: ArrayBuffer;
-  try {
-    bytes = await fetchWithRetries(url, onProgress, signal);
-  } catch (error) {
-    signal?.throwIfAborted();
-    if (!researchPath || !isTransientDownloadError(error)) throw error;
-    const [, repo, ref, path] = researchPath;
-    onProgress?.(0, 0);
-    bytes = await fetchWithRetries(`https://cdn.jsdelivr.net/gh${repo}@${ref}${path}${parsed.search}`, onProgress, signal);
-  }
+  const bytes = await withGithubMirror(url, signal,
+    address => fetchWithRetries(address, onProgress, signal), () => onProgress?.(0, 0));
   // Both origins can return an LFS pointer. Resolve it using the original
   // GitHub path so the glTF resource base and cache keys stay canonical.
-  if (githubRaw && bytes.byteLength < 1024 &&
+  if (parsed.origin === 'https://raw.githubusercontent.com' && bytes.byteLength < 1024 &&
     /^version https:\/\/git-lfs.github.com\/spec\/v1\r?\noid sha256:[a-f0-9]{64}\r?\nsize \d+\s*$/.test(new TextDecoder().decode(bytes))) {
     onProgress?.(0, 0);
     return fetchWithRetries(`https://media.githubusercontent.com/media${parsed.pathname}${parsed.search}`, onProgress, signal);
@@ -74,11 +94,7 @@ async function fetchOnce(
   onProgress?: (loaded: number, total: number) => void,
   signal?: AbortSignal
 ): Promise<ArrayBuffer> {
-  const response = await fetch(url, { signal });
-  if (!response.ok) {
-    await response.body?.cancel();
-    throw new DownloadError(response.status, url, response.statusText);
-  }
+  const response = await checkedFetch(url, { signal });
   const length = Number(response.headers.get('content-length'));
   const total = Number.isSafeInteger(length) && length > 0 ? length : 0;
   if (!response.body || !onProgress) return response.arrayBuffer();

@@ -24,16 +24,33 @@ export function foldGraphTerminal(graph:GraphIR,terminal:number):{value:Numeric;
     ir.terminal=[graph.terminal[at],indices.indexOf(root),graph.terminal[at+2]];
     const diagnostics=validateGraphIR(ir);for(const d of diagnostics)if(d.node>=0)d.node=indices[d.node];
     if(diagnostics.length)return {value:[],diagnostics};
-    const values:Numeric[]=[];
-    const output=(value:Numeric,id:number)=>{const name=graphOutputs[id];return !value.length||name==='out'?value:name==='outcolor'?value.slice(0,3):[value['xyzwrgba'.indexOf(name.slice(3))%4]];};
-    for(let n=0;n<ir.nodes.length/5;n++) {
-        const category=graphCategories[ir.nodes[n*5]],type=graphTypes[ir.nodes[n*5+2]],inputs:Record<string,Numeric>={};let uniform=!varyingCategory(category);
-        for(let i=ir.nodes[n*5+3];i<ir.nodes[n*5+3]+ir.nodes[n*5+4];i++) {
-            const port=graphPorts[ir.inputs[i*5]],source=ir.inputs[i*5+3],kind=ir.inputs[i*5+2];
-            const value=kind===GraphSource.Parameter?ir.parameters.slice(source*4,source*4+width(graphTypes[ir.inputs[i*5+1]])):kind===GraphSource.Node?output(values[source],ir.inputs[i*5+4]):[];
-            inputs[port]=value;if(!value.length)uniform=false;
+    return {value:nodeOutput(foldGraphNodes(ir)[indices.indexOf(root)], ir.terminal[2]), diagnostics:[]};
+}
+
+function nodeOutput(value: Numeric, id: number) {
+    const name = graphOutputs[id];
+    if (!value.length || name === 'out') return value;
+    return name === 'outcolor' ? value.slice(0, 3) : [value['xyzwrgba'.indexOf(name.slice(3)) % 4]];
+}
+
+/** Fold a validated graph in program order. Empty entries depend on the hit.
+ * Uploads and code generation must agree on the order of the extra slots. */
+export function foldGraphNodes(graph: GraphIR) {
+    const values: Numeric[] = [];
+    for (let n = 0; n < graph.nodes.length; n += 5) {
+        const category = graphCategories[graph.nodes[n]];
+        const inputs: Record<string, Numeric> = {};
+        let uniform = !varyingCategory(category);
+        const first = graph.nodes[n + 3], end = first + graph.nodes[n + 4];
+        for (let i = first; uniform && i < end; i++) {
+            const at = i * 5, source = graph.inputs[at + 3], kind = graph.inputs[at + 2];
+            const value = kind === GraphSource.Parameter
+                ? graph.parameters.slice(source * 4, source * 4 + width(graphTypes[graph.inputs[at + 1]]))
+                : kind === GraphSource.Node ? nodeOutput(values[source], graph.inputs[at + 4]) : [];
+            inputs[graphPorts[graph.inputs[at]]] = value;
+            uniform = value.length > 0;
         }
-        values.push(uniform?evaluateNumericNode(category,type,inputs).map(Math.fround):[]);
+        values.push(uniform ? evaluateNumericNode(category, graphTypes[graph.nodes[n + 2]], inputs).map(Math.fround) : []);
     }
-    return {value:output(values[indices.indexOf(root)],ir.terminal[2]),diagnostics:[]};
+    return values;
 }

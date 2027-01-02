@@ -12,6 +12,7 @@ import { ExamplesPanel } from '../ExamplesBrowser';
 import { InspectorPanel } from '../Inspector';
 import { PolyHavenLogo } from '../PolyHavenLogo';
 import { ViewportSlot } from './ViewportHost';
+import { notifyNativeViewportLayout } from '../../engine/nativeCapabilities';
 import { setWorkspace } from './panels';
 import {
   INSPECTOR, TRANSIENT, blocksDrop, defaultModel, findTabset, panelTab, pinSizes, placePanel, restoreModel, tabsets,
@@ -121,6 +122,7 @@ export function DesktopWorkspace() {
       strip: id => { const r = rect(`[data-tabset-id="${CSS.escape(id)}"]`); return r ? Math.min(r.width, r.height) : 44; }
     };
     handle.setModel(pinSizes(model, lengths, fromLayout));
+    notifyNativeViewportLayout();
   }, [handle]);
 
   useEffect(() => {
@@ -133,6 +135,7 @@ export function DesktopWorkspace() {
 
   const onModelChanged = useCallback((next: Model, meta: WorkspaceChangedMeta) => {
     writeSaved(next);
+    notifyNativeViewportLayout();
     if (!handle) return;
     if (meta.reason === 'collapse' || meta.reason === 'expand' || meta.reason === 'close') setTimeout(() => pin(handle.getModel()), 50);
     if (meta.isUserInteraction && (meta.reason === 'resize' || meta.reason === 'move')) queueMicrotask(() => pin(next, true));

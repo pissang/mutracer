@@ -1,11 +1,17 @@
 # Using the viewer
 
-Open **Examples → MuTracer collection** for models curated for this viewer, or
-**Examples → glTF Research Scenes** for the independently maintained
-[glTF Research Scenes](https://github.com/ErfanMo77/gltf-research-scenes) collection.
-Scenes download on demand from GitHub; cards show approximate download sizes
-and link to each scene's source and license. Large scenes need more memory.
-glTF Research Scenes load with **Ground shadow** off; you can enable it in Lighting.
+Drop a GLB or a glTF folder into the [web viewer](https://mutracer.meimu-studio.com/viewer/)
+or open a scene from **Examples**. For the desktop app, see
+[MuTracer Viewer](../native/webview-viewer/README.md).
+
+## Examples
+
+The **MuTracer collection** includes models and [sketches](sketches.md) with
+custom controls, camera views and animations. Choose **glTF Research Scenes**
+to browse the [research collection](https://github.com/ErfanMo77/gltf-research-scenes).
+Research scenes download on demand from GitHub. Their cards show approximate
+download sizes and link to the author credit, glTF conversion and license.
+Research scenes open with **Ground shadow** off. Enable it in **Lighting**.
 
 On desktop, choose **Pin to right panel** in Examples to keep the collection
 open while loading models. **Unpin examples** returns it to the popover.
@@ -21,17 +27,32 @@ resampled to at most 2K width. If a source map is missing, the model still opens
 and the Lighting panel explains which map is unavailable; choose an environment
 there to replace it.
 
-MuTracer collection examples open with a curated view, under the procedural
-sky or a Poly Haven HDRI. A few also set their own tone mapping and bloom, which
-return to the defaults when you leave them. Other models with cameras open in their
-first camera. You can select any
-imported camera in the separate camera toolbar at the bottom right; it appears
-only for models with cameras. Drag, pan or zoom after selecting a camera to
-continue in **Orbit** from that view.
-Hover over a camera in the scene tree and click its camera action to apply it
-directly. **Fit to model** in the bottom toolbar (or **F**) returns to Orbit
-and frames the model.
-Reloading the current model restores your saved camera selection.
+Some MuTracer collection examples use their own tone mapping and bloom.
+Those overrides reset when you leave the example.
+
+## Camera navigation
+
+Choose **Orbit**, **Fly**, or **Walk** in the viewport's camera controls.
+**Sunlit Apartment**, **Dustfall**, and **Solstice** open in **Walk**.
+Sunlit Apartment starts at its **Entry** camera.
+
+- **Orbit** uses drag to rotate, right-drag to pan, and scroll to zoom.
+- In **Fly** or **Walk**, click the viewport to capture the mouse. Move the
+  mouse to look around and press **Esc** to release it. You can also drag to look
+  with the mouse released. Use **WASD** or the arrow keys to move and hold
+  **Shift** to move faster. In **Fly**, **Q** descends and **E** rises.
+- With the mouse released, **Alt-click** selects an object in **Fly** or **Walk**.
+  If the browser or desktop disallows mouse capture, drag to look.
+- **Walk** keeps movement level as you look up or down. In the three examples
+  above, it also follows nearby floors, climbs small steps, and checks for walls.
+  For large height changes or to move freely through geometry, use **Fly**.
+
+Models with authored cameras start with a preset view or their first camera.
+Use the camera menu to return to an authored view. You can also apply an
+imported camera from the scene tree. **Reset view** returns to the selected
+sketch view, and **Fit to model** frames an imported model. **F** does either
+when the viewer controls have focus. Reopening an imported model restores its
+saved camera selection.
 
 Picking an object in the viewport reveals it in the scene tree and scrolls it
 into view. Selection follows the rendered geometry, including
@@ -39,12 +60,48 @@ into view. Selection follows the rendered geometry, including
 it becomes available once the scene is ready to render.
 Material rows start collapsed; expand a mesh to see its materials.
 
+## Model cache
+
 The viewer caches prepared BVHs to speed up reopening unchanged models.
 Models still need to be loaded and decoded. The cache has a 4 GiB browser-storage
 budget; entries are removed as space is needed. Cached data is reused only when
 geometry, displacement and BVH settings match. Loading still works if storage
 is unavailable or full.
 Clear the site's browser storage to remove the cache.
+
+## Viewport
+
+With **Final** output and **Denoise** enabled, OIDN 3 Temporal reconstructs
+the preview as you move the camera, edit the scene or play an animation.
+Turning off **Denoise** shows raw previews.
+
+Under **Render → Viewport**, choose how the viewer responds to motion.
+
+| Control | Default | Effect |
+| --- | --- | --- |
+| Preview frame budget | 100 ms | Raise it for detail or lower it for faster feedback. The viewer adjusts resolution toward this target (16–500 ms). |
+| Preview bounces | 4 | Raise it to see more indirect light during interaction. |
+| Final handoff samples | 2 | After motion stops, keep the preview visible until the final render reaches this sample count or the sample limit, whichever is lower. Live denoising also waits for a filtered image. |
+| Keep temporal preview | Off | Stay at preview quality after motion stops. Each new frame adds one sample per pixel until **Max samples**. This replaces the handoff to the final render. |
+
+New renders in **Export** use their own quality settings.
+Reduced resolution can hide fine detail. Sudden changes in lighting,
+materials or visibility can leave brief trails. Loading another model,
+switching cameras or changing the tracing or output resolution clears history.
+
+- The web viewer downloads about 1.8 MB of OIDN 3 weights on first use. It uses the regular preview while loading or if reconstruction fails.
+- The desktop viewer bundles the weights. Its OIDN 3 preview requires depth of field to be off. Active DLSS Ray Reconstruction takes precedence.
+
+## Export
+
+Use **Export → Still** for a PNG or scene-linear OpenEXR. For animation,
+choose **Turntable** to orbit the current pose or **Scene clip** to play a
+selected glTF clip. Choose MP4 or WebM for video, PNG ZIP for transparent
+frames or EXR ZIP for HDR. See [export settings and limits](../viewer/README.md#export).
+
+To render a sketch timeline, run its trusted `.mjs` file as a
+[Node shot module](../cli/README.md#shot-modules). The viewer's **Scene clip**
+option is unavailable for sketches.
 
 ## MaterialX
 
@@ -65,8 +122,7 @@ existing material.
 
 The **MaterialX** preset category holds 55 procedural samples, from
 car paint, woods, stones, metals and leathers to textiles, tiles, glass and seven
-emissive materials. They use only graph nodes, so their patterns need WebGPU;
-WebGL 2 renders their constant fallback. Natural materials such as wood, stone,
+emissive materials. They use graph nodes. Natural materials such as wood, stone,
 metal and glass use object-space position and scale with the model; woven,
 tiled, plated and other repeating patterns use UV0 and expose a repeat count.
 Default repeats assume square UV units; on a UV sphere, halve the V repeat.
@@ -80,7 +136,7 @@ the library's [MaterialX parser](materialx.md), which lists the supported surfac
 models. The material panel shows when a graph compiles or falls back, and the
 browser console lists each unsupported node and port. When a
 network can also be baked into ordinary maps, those maps are the fallback during
-compilation, after a failure and on WebGL 2. Missing images use the node default
+compilation and after a failure. Missing images use the node default
 with a warning. Imported graphs, images and maps are saved with the cached model
 and take part in undo and reset.
 
@@ -130,29 +186,36 @@ Parameter names match the viewer settings and are case-sensitive:
 
 | Group | Parameters |
 | --- | --- |
-| Lighting | `lighting`, `studioPreset`, `studioIntensity`, `studioRotation`, `studioSize`, `studioAmbient`, `studioAmbientColor`, `envId`, `envIntensity`, `envRotation`, `envResolution` |
+| Lighting | `lighting`, `studioPreset`, `studioIntensity`, `studioRotation`, `studioSize`, `studioAmbient`, `studioAmbientColor`, `envId`, `envIntensity`, `envRotation`, `envResolution`, `skyTime` |
 | Background and ground | `background`, `backgroundColor`, `groundedHeight`, `groundedRadius`, `groundShadow`, `groundOpacity` |
-| Quality | `maxSamples`, `bounces`, `resolutionScale`, `samplingPattern`, `bvhBuilder`, `clamping`, `previewEnabled`, `previewMaxResolutionScale` |
+| Quality | `maxSamples`, `bounces`, `resolutionScale`, `resolutionHeight`, `outputAspect`, `samplingPattern`, `bvhBuilder`, `clamping` |
+| Caustics | `caustics`, `causticLightTracing`, `causticPhotonMapping` |
+| Preview | `keepTemporalPreview`, `previewHandoffSamples`, `previewFrameBudgetMs`, `previewBounces` |
 | Denoising | `denoise`, `denoiseModel`, `denoiseWhileConverging`, `jnlmStrength`, `jnlmSearchRadius`, `jnlmPatchRadius`, `jnlmAlbedoBandwidth`, `jnlmNormalBandwidth`, `jnlmIterations`, `oidnModel`, `oidnMaxTileSize` |
-| Display | `hdrOutputEnabled`, `toneMapping`, `exposure`, `contrast`, `saturation`, `temperature`, `tint`, `bloomIntensity`, `bloomThreshold`, `bloomRadius`, `vignette`, `output` |
+| Display | `hdrOutputEnabled`, `toneMapping`, [`agxContrast`](./api.md#agx-contrast), `exposure`, `contrast`, `saturation`, `temperature`, `tint`, `bloomIntensity`, `bloomThreshold`, `bloomRadius`, `vignette`, `output` |
+| AOV visualization | `aovDepthFar`, `aovPositionScale`, `aovMotionScale`, `aovIdComponent` |
 
 Booleans accept `true`/`false` or `1`/`0`. Numbers must be finite and within
 the setting's supported range. Colors use URL-encoded hex, for example
 `backgroundColor=%232a2b30`. Use `null` for automatic `groundedHeight` or
-`groundedRadius`. Choices use the setting's value, for example
+`groundedRadius`, or to clear `resolutionHeight` or `outputAspect`.
+Choices use the setting's value, for example
 `toneMapping=agx`, `envResolution=2k` or `denoiseModel=jnlm`.
+
+With HDR output off, select **AgX** under **Render → Color** and adjust
+**AgX contrast**, or open `?toneMapping=agx&agxContrast=1.4`. Switching to
+another tone mapper removes `agxContrast` from the link.
 
 Valid query parameters take priority over hash parameters, then saved local
 preferences, then defaults. Unknown parameters and invalid values are ignored.
 Explicit defaults such as `hdrOutputEnabled=false` remain in the link so they
 can override a recipient's different preference. When the viewer updates the
-address, settings move into the hash; unrelated query parameters, including
-`?webgl`, are preserved.
+address, settings move into the hash; unrelated query parameters are preserved.
 
 ### Caveats
 
 HDR output requires WebGPU, an HDR display and a compatible browser. Unsupported
-devices fall back to SDR. `?webgl` forces WebGL 2, which does not support HDR output.
+devices fall back to SDR.
 
 Links do not include uploaded models or environments, camera state, material
 edits, object visibility or panel layout. Camera state continues to follow the

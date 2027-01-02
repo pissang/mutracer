@@ -6,9 +6,10 @@ MuTracer renders a plain **scene description** with a **camera**:
 
 ```ts
 interface Scene {
-  meshes: Mesh[];          // geometry + one OpenPBRMaterial per group
-  lights: SceneLight[];    // analytic lights, environment and ambient light
-  background?: ColorRGBA | Texture | GroundedSkyboxBackground;
+  meshes: (Mesh | InstancedMesh)[];
+  lights: SceneLight[];
+  background?: SceneBackground;
+  volumes?: readonly SceneVolume[];
 }
 ```
 
@@ -17,6 +18,7 @@ interface Scene {
 - `Geometry` holds indexed or non-indexed triangle attributes. Use the helpers
   `createPlaneGeometry`, `createCubeGeometry`, `createSphereGeometry` or build
   one from arrays (see below).
+- Use [volumes](./api.md#scenevolume) for bounded fog or smoke.
 - Materials are `OpenPBRMaterial` instances. See [materials](./materials.md).
 - Units are arbitrary but consistent; light intensities are in radiometric
   units relative to them.
@@ -51,7 +53,7 @@ resize(); loop.start();
 
 RenderLoop synchronizes sources, commits changes and presents preview or final.
 Subscribe to `loop.on('status', ...)` for UI and `engine.on('progress', ...)`
-for preparation progress. Engine chooses WebGPU with WebGL 2 fallback.
+for preparation progress. WebGPU is required. Initialization rejects if unavailable.
 Preparation is automatic; see [BVH](./bvh.md) for optional CPU preparation.
 
 For custom frame control, use `loop.tick()` in your own animation frame instead
@@ -123,7 +125,7 @@ cameras have no depth of field.
 | `CylinderLight` | `{ length?, radius?, color?, intensity?, normalize?, treatAsLine? }` | Lateral surface around local X; end caps do not emit |
 | `SphereLight` | `{ radius?, color?, intensity? }` | Spherical emitter; radius 0 is a point |
 | `SpotLight` | `{ color?, intensity?, radius?, innerAngle?, outerAngle?, iesProfile? }` | Cone, optional IES emission |
-| `DirectionalLight` | `{ color?, intensity? }` | Emits along local -Z |
+| `DirectionalLight` | `{ color?, intensity?, angularDiameter? }` | Emits along local -Z. Angular diameter ranges from 0 to π radians. The default `0` gives sharp shadows. |
 | `AmbientLight` | `{ color?, intensity? }` | Uniform environment radiance |
 | `EnvironmentLight` | `{ map }` | Equirectangular HDR illumination |
 
@@ -141,8 +143,7 @@ failing the render (through `error` events when attached).
 Load `.hdr` environments with `await loadRGBE(url)`, which resolves to a
 float `Texture`. Emissive materials (`emissionLuminance > 0`) also act as
 lights. A scene supports at most 1,024 analytic lights; memory and update cost grow
-with the count. On WebGL 2, changing the light count recompiles shaders and
-light selection slows as the count grows.
+with the count.
 
 ## Backgrounds
 
@@ -182,9 +183,11 @@ const blob = await engine.display.toBlob(loop.final);
 const hdr = await loop.final.readPixels('hdr');
 ```
 
-Readback returns RGBA Float32Array values, top row first. A separate fixed-size
-Render can export another resolution or a copied camera override without
-changing the canvas. See [exporting](./progressive-rendering.md#reading-and-exporting).
+`hdr.data` holds RGBA float32 values, top row first. Use a
+[fixed-size render](./progressive-rendering.md#reading-and-exporting) for
+another resolution or a [region](./progressive-rendering.md#render-a-region)
+without resizing the canvas. For MP4 or PNG sequences, see
+[Three.js animation export](./animation.md#web-editor).
 
 Call `loop.dispose()`, `sync.dispose()`, `controls.dispose()` and `engine.dispose()`
 when finished. See [ownership](./progressive-rendering.md#options-and-ownership).
@@ -201,7 +204,7 @@ await engine.init();
 ```
 
 The caller owns the device and releases it after all engines using it have been
-disposed. Supplying a device selects WebGPU; `backend: 'webgl'` is rejected.
+disposed.
 See [device requirements](./api.md#device-requirements) for limits and OIDN.
 
 ## Running in a worker
@@ -255,7 +258,7 @@ remain on the main thread and their interaction/camera changes must be forwarded
 BVH preparation creates nested workers when Worker is available. If startup or
 transport fails, it falls back to building in the calling thread (the render
 worker here). Asset URLs stay relative to the library/module, as on the main
-thread. Browser support for OffscreenCanvas and each GPU backend is required.
+thread. The worker needs OffscreenCanvas and WebGPU.
 
 ## Loading and deployment
 

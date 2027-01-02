@@ -1,6 +1,6 @@
 // Startup preparation for the packaged native viewer.
 import {prepareTinyBvh} from '../../scripts/fetch-tinybvh.mjs';
-import {spawnCompiler} from './compiler.mjs';
+import {scriptcVersion,spawnCachedCompiler} from './compiler.mjs';
 import {spawnSync} from 'node:child_process';
 import {mkdirSync,writeFileSync} from 'node:fs';
 import {dirname,resolve} from 'node:path';
@@ -24,12 +24,12 @@ export async function prepareViewerCore(out,target,environment=process.env) {
   const env={...nativeToolchainEnv(environment),MUTRACER_SCRIPTC:compiler,CARGO_TARGET_DIR:target,
     MUTRACER_AOT_ARCHIVE:resolve(environment.MUTRACER_AOT_PREBUILT??resolve(out,archiveName('render-core')))};
   function run(command,args) {
-    const result=(command===compiler?spawnCompiler:spawnSync)(command,args,{cwd:viewerRoot,env,stdio:'inherit'});
+    const result=(command===compiler?spawnCachedCompiler:spawnSync)(command,args,{cwd:viewerRoot,env,stdio:'inherit'});
     if(result.error||result.status!==0)throw new Error(`${command} failed: ${result.error?.message??result.signal??result.status}`);
   }
-  const version=spawnCompiler(compiler,['--version'],{encoding:'utf8'});
-  if(version.status!==0||version.stdout.trim()!=='0.4.4')throw new Error('Set MUTRACER_SCRIPTC to scriptc 0.4.4.');
-  const coverage=spawnCompiler(compiler,['coverage','native/src/render-core.ts','--print','diagnostics','--fail-on','blockers'],
+  const version=spawnCachedCompiler(compiler,['--version'],{encoding:'utf8'});
+  if(version.status!==0||version.stdout.trim()!==scriptcVersion)throw new Error(`Set MUTRACER_SCRIPTC to scriptc ${scriptcVersion}.`);
+  const coverage=spawnCachedCompiler(compiler,['coverage','native/src/render-core.ts','--print','diagnostics','--fail-on','blockers'],
     {cwd:viewerRoot,encoding:'utf8',maxBuffer:32*1024*1024});
   writeFileSync(resolve(out,'coverage.json'),coverage.stdout??'');
   if(coverage.nativeMatrixPrecision!==64)throw new Error('Native viewer requires Float64 CPU matrix storage.');

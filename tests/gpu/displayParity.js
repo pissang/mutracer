@@ -1,14 +1,17 @@
+import {exposureOptions, meterGPU} from '/src/renderer/exposure.ts';
+import {checkAgX} from './agxParity.js';
 import {initOpenPbrEnergyLut} from '/src/renderer/openPbrEnergyLut.browser.ts';
 await initOpenPbrEnergyLut();
 // Fixed additive inputs; all display decisions and trace nodes belong to production.
 import {makeWGPURenderTargets} from '/src/renderer/WGPURenderingPipeline.ts';
-import {makeWebGLRenderTargets} from '/src/renderer/WebGLRenderingPipeline.ts';
-import {WebGLDevice} from '/src/renderer/webgl.ts';
 import {JNLM_DEFAULT_SHAPE} from '/src/renderer/jnlm.ts';
 import table from '/tests/fixtures/display-order.json';
 const size=16, count=size*size, samples=32;
-const backend=new URLSearchParams(location.search).has('webgl')?'webgl':'webgpu';
-const save=(name,body)=>fetch('/evidence/'+backend+'-'+name,{method:'POST',body});
+const backend='webgpu';
+const save=async(name,body)=>{
+ const response=await fetch('/evidence/'+backend+'-'+name,{method:'POST',body});
+ if(!response.ok)throw Error('Failed to save '+backend+'-'+name);
+};
 const repeat=v=>Float32Array.from({length:count*4},(_,i)=>v[i%4]);
 function accumulation(catcher){
  const color=Float32Array.from({length:count*4},(_,i)=>i%4===3?(catcher?.5:1)*samples:
@@ -28,13 +31,13 @@ function accumulation(catcher){
 }
 window.runBenchmark=async()=>{
  const canvas=document.querySelector('canvas');canvas.width=canvas.height=size;
- let device,renderer,pipeline;const errors=[];
- if(backend==='webgpu'){
-  const adapter=await navigator.gpu.requestAdapter();device=await adapter.requestDevice({requiredLimits:{maxColorAttachmentBytesPerSample:40}});
-  device.addEventListener('uncapturederror',e=>errors.push(e.error.message));pipeline=makeWGPURenderTargets(canvas,device);
- }else{renderer=new WebGLDevice({canvas,parallelShaderCompile:false});pipeline=makeWebGLRenderTargets(renderer);}
+ const errors=[];
+ const adapter=await navigator.gpu.requestAdapter(), device=await adapter.requestDevice({requiredLimits:{maxColorAttachmentBytesPerSample:40}});
+ device.addEventListener('uncapturederror',e=>errors.push(e.error.message));
+ const pipeline=makeWGPURenderTargets(canvas,device);
  const records=[];
- try{for(const row of table.cases.filter(r=>backend!=='webgl'||!r.hdr&&r.webgl!==false)){
+ try{for(const row of table.cases){
+  const trace=[];records.push({name:row.name,trace});
   const target=pipeline.createTarget(row.name);target.activate();
   const diagnostics=target._displayParity();
   target.setToneMappingParams({exposure:row.exposure??1,toneMapping:['agx','aces','cineon','reinhard','linear'][row.tone??0]});
@@ -42,7 +45,7 @@ window.runBenchmark=async()=>{
   target.setOutput(['final','normal','albedo','shadow','shadowCatcher'][row.output]);
   if(row.hdr&&!target.setHDROutputEnabled(true))throw Error('HDR surface unavailable');
   diagnostics.load(accumulation(row.catcher));
-  const trace=[];diagnostics.record(trace);
+  diagnostics.record(trace);
   // A scene filter publishes through the custom-denoiser path; its deterministic
   // stand-in scales RGB, preserving alpha through the production coverage pass.
   if(row.filter==='scene')await target.performDenoise({kind:'custom',denoiser:{denoise(input){
@@ -55,13 +58,34 @@ window.runBenchmark=async()=>{
   const {data}=await target.readPresentation();diagnostics.record();
   // LinearHDRSurface: comparison-only decode, never part of the execution trace.
   const values=row.hdr&&!row.output?data.map((x,i)=>i%4===3?x:x<=.04045?x/12.92:((x+.055)/1.055)**2.4):data;
-  records.push({name:row.name,trace});
   await save(row.name+(row.hdr?'.f32':'.rgba8'),row.hdr?values:Uint8Array.from(values,x=>Math.round(Math.max(0,Math.min(1,x))*255)));
   pipeline.releaseTarget(target);
  }
- await save('trace.json',JSON.stringify(records));
+ if(errors.length)throw Error(errors.slice(0,2).join(' '));
+ const meter=pipeline.createTarget('exposure');
+ meter.activate();
+ meter.setOutput('final');
+ let ev, time=0;
+ for(const row of table.autoExposure){
+   const input=accumulation(false);
+   input.color=repeat([row.gray*samples,row.gray*samples,row.gray*samples,samples]);
+   meter._displayParity().load(input);
+   meter.drawPostProcess();
+   if(row.cut)ev=undefined;
+   const options=exposureOptions({});
+   if(!row.locked)ev=await meterGPU(device,meter.getMeterTexture(),size,size,options,ev,row.seconds-time);
+   if(!(Math.abs(ev-row.ev)<.003))throw Error('Exposure EV '+ev+' expected '+row.ev);
+   meter.setToneMappingParams({exposure:2**ev});
+   meter.drawPostProcess();
+   time=row.seconds;
+ }
+ pipeline.releaseTarget(meter);
+ await checkAgX(pipeline, accumulation(false), table.agx, save);
  if(device)await device.queue.onSubmittedWorkDone();
- if(errors.length)throw Error(errors.join('\n'));if(renderer?.gl.getError())throw Error('WebGL error');
+ if(errors.length)throw Error(errors.join('\n'));
  return {passed:true,backend,cases:records.length};
- }finally{pipeline.dispose();if(device){await device.queue.onSubmittedWorkDone();device.destroy();}}
+ }finally{
+  try{await save('trace.json',JSON.stringify(records));}
+  finally{pipeline.dispose();if(device){await device.queue.onSubmittedWorkDone();device.destroy();}}
+ }
 };

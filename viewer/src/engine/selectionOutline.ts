@@ -40,7 +40,7 @@ export class SelectionOutline {
   private lastKey = 0;
   private failed = false;
 
-  constructor(private readonly reference: HTMLCanvasElement, private readonly root: THREE.Object3D) {
+  constructor(private readonly reference: HTMLCanvasElement, public root: THREE.Object3D) {
     this.canvas.className = 'viewport__canvas viewport__outline';
     this.canvas.setAttribute('aria-hidden', 'true');
     this.scene.matrixWorldAutoUpdate = false;

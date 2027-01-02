@@ -28,6 +28,7 @@ export async function checkShadowCatcherLayers(device: GPUDevice) {
       {label: 'exposure', type: 'f32', data: 1},
       {label: 'toneMappingParams', type: 'vec2f', data: [4, 0]},
       {label: 'hdrOutputEnabled', type: 'f32', data: 0},
+      {label: 'agxParams', type: 'vec2f', data: [1, 1]},
       {label: 'colorGradingParams', type: 'vec4f', data: [1, 1, 0, 0]},
       {label: 'flatBackgroundColor', type: 'vec4f', data: [0, 0, 0, 1]},
       {label: 'shadowCatcherColor', type: 'vec3f', data: [0, 0, 0]},
@@ -42,6 +43,9 @@ export async function checkShadowCatcherLayers(device: GPUDevice) {
   const results = [];
   try {
     for (const entry of [
+      {name: 'flat sky, no receiver', f: 0, c: 0, shadow: 0, noReceiver: true},
+      {name: 'thin edge, no receiver', f: 1 / 32, c: 0, shadow: 0, noReceiver: true},
+      {name: 'mixed edge, no receiver', f: .5, c: 0, shadow: 0, exposure: 2, noReceiver: true},
       {name: 'miss without receiver coverage', f: 0, c: 0, shadow: 0},
       {name: 'geometry/miss without receiver coverage', f: .5, c: 0, shadow: 0},
       {name: 'receiver/miss', f: 0, c: .5, shadow: 0},
@@ -62,6 +66,8 @@ export async function checkShadowCatcherLayers(device: GPUDevice) {
       const encoder = device.createCommandEncoder();
       // Raw accumulation: geometry contributes to hit count, misses do not;
       // separated background owns both receiver and flat-miss radiance/alpha.
+      layers.setSampleCount(samples, backdrop);
+      compose.setUniform('shadowCatcherEnabled', entry.noReceiver ? 0 : 1);
       layers.createPass(encoder, {
         color: buffer([...rgb, samples * (f * alpha + backgroundCoverage)]),
         normal: buffer([0, samples * (f + c), 0, samples]),
@@ -72,7 +78,7 @@ export async function checkShadowCatcherLayers(device: GPUDevice) {
           ...backdrop.map(v => v * backgroundCoverage * samples), backgroundCoverage * samples,
           0, 0, 4 * c * shadow * samples, 4 * c * samples
         ])
-      }, true);
+      }, !entry.noReceiver);
       compose.setUniform('flatBackgroundColor', [...backdrop, 1]);
       compose.setUniform('shadowCatcherColor', shadowColor);
       compose.setUniform('exposure', exposure); compose.setUniform('hdrOutputEnabled', +(entry.hdr ?? false));
@@ -89,7 +95,7 @@ export async function checkShadowCatcherLayers(device: GPUDevice) {
       const visibleBackground = m + c * (1 - shadow), shadowAlpha = c * shadow;
       const expectedAlpha = f * alpha + visibleBackground + shadowAlpha;
       const expected = geometry.map((v, ch) => {
-        const encode = (value: number) => entry.hdr ? srgb(value * exposure) : Math.min(1, value * exposure) ** (1 / 2.2);
+        const encode = (value: number) => srgb(entry.hdr ? value * exposure : Math.min(1, value * exposure));
         const spill = bloomRGB[ch] * (entry.bloom ?? 0);
         const encoded = encode(v + spill);
         const backdropDisplay = srgb(backdrop[ch]) + Math.max(encode(backdrop[ch] + spill) - encode(backdrop[ch]), 0);

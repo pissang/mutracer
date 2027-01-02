@@ -5,6 +5,7 @@ import { readMeshInstance, meshInstancesLength, type MeshInstances } from './pac
 
 import Geometry from '../scene/Geometry.js';
 import { mat4, vec3 } from '../math.js';
+import { set as setVec3 } from '../math/sceneVec3.js';
 import { buildBinnedSahBvh, layoutBvh2 } from './binnedSahBvh.js';
 
 import { read, write } from '../math/access.js';
@@ -634,8 +635,8 @@ export function refitTLAS(
   function readNodeBounds(index: number) {
     const base = index * 4;
     const bounds = new Box3();
-    vec3.set(bounds.min, floats[base], floats[base + 1], floats[base + 2]);
-    vec3.set(
+    setVec3(bounds.min, floats[base], floats[base + 1], floats[base + 2]);
+    setVec3(
       bounds.max,
       floats[base + 4],
       floats[base + 5],
@@ -797,9 +798,9 @@ function getBlasRefitData(buffer: ArrayBuffer): BlasRefitData {
 }
 
 /** Refit a BVH2 BLAS after vertex deformation, preserving topology. */
-export function refitBLAS(
+export function refitBLAS<G extends Pick<Geometry, 'position'> & Partial<Pick<Geometry, 'dynamic'>>>(
   flattened: FlattendBVH,
-  geometry: Pick<Geometry, 'position'> & Partial<Pick<Geometry, 'dynamic'>>,
+  geometry: G,
   displacement?: {normal: Float32Array; scale: number; ranges: Float32Array}
 ) {
   if ((flattened.layout ?? 'bvh2') !== 'bvh2' || !flattened.buffer.byteLength) {

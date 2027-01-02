@@ -1,13 +1,16 @@
 # Denoising
 
-Denoising never changes a render's accumulation: raw HDR and guide readback keep
-following the samples. Output can differ from the browser library's denoisers.
+Raw HDR and guide readback show the accumulated samples. Denoised output can
+differ from the browser library's denoisers.
 
 ## Denoise a render
 
 Set a built-in backend with `Render::set_denoiser` / `mt_render_set_denoiser`, or a
 [custom filter](#custom-denoisers). The schedule (`DenoiseSchedule` /
 `mt_denoise_schedule`) is Converged (default), Progressive or EverySample.
+See [`Render::set_denoiser`](../host/src/api/render.rs) and
+[`mt_render_set_denoiser`](../include/mutracer-engine.h) for when switching
+denoisers restarts accumulation.
 
 - `converge` denoises after its last sample and waits for the result.
 - With Progressive and EverySample, sampling pauses while a filter runs and the
@@ -30,7 +33,6 @@ image to the CPU.
 ```rust
 render.set_denoiser(Some(DenoiserOptions {
     backend: DENOISE_OIDN_WEBGPU,
-    max_tile_size: 512,
     ..Default::default()
 }))?;
 ```
@@ -42,10 +44,11 @@ keep `rt_hdr_calb_cnrm_large.tza`, `rt_alb_large.tza` and `rt_nrm_large.tza`
 together and select the first file. Its albedo and normal prefilters run before
 beauty filtering; they use more GPU memory and time than Standard or Small.
 
-Rust callers can lower `max_tile_size` to reduce temporary GPU memory at the
-cost of overlapping work. The C render interface uses whole-image inference.
-Preparing the first image or a new size can block; later frames reuse that
-preparation.
+Rust and C process the whole image when it fits the device limits.
+Larger images can use row strips or rectangular tiles. The Rust field
+`max_tile_size` no longer controls the layout. If you previously used small
+tiles, temporary GPU memory use may increase. Preparing the first image or
+a new size can block. Later frames reuse that preparation.
 
 Color is normalized like `MT_IMAGE_HDR`, guides are per-sample averages, and
 color alpha passes through unchanged. The filter uses HDR/PU with input scale 1;
@@ -55,6 +58,74 @@ these kernels. DX12 and devices without that support use implicit GEMM.
 A caller-owned device uses only the features enabled by its host.
 
 After device loss, create a new engine.
+
+## OIDN 3 Temporal
+
+For animation export, use a full-frame render with no other denoiser.
+Perspective depth of field is supported. In Rust, `render_frame` converges
+the requested samples and filters the frame without waiting for future
+frames. Read the denoised output before the next frame.
+
+```rust
+let mut sequence = Oidn3TemporalOptions::default().begin(&render)?;
+for i in 0..frame_count {
+    pose(i);
+    engine.update()?;
+    let index = sequence.render_frame(ConvergeOptions::new(4))?;
+    save(index, render.read_pixels(PixelKind::Denoised)?)?;
+}
+```
+
+Use `render_frame_png` with a `PngCompression` choice to encode frames
+asynchronously. On Metal the call waits for rendering and display readback.
+CPU compression can overlap the next frame. Limit outstanding jobs to
+control memory and CPU usage. Wait on each returned `PngEncoding` to retrieve
+the image and check for errors. If GPU execution fails, start a fresh
+sequence and replay from the initial pose before publishing more frames.
+
+In C, call `mt_render_begin_oidn3_temporal`, then `mt_render_push_oidn3_temporal`
+after each convergence. Finish with `mt_render_end_oidn3_temporal`.
+
+When light tracing or photon mapping is active, Rust and C both filter the
+completed HDR image, including caustics. Both reuse the main render for
+temporal guides on full frames without volumes, extra AOVs, reflected
+radiance capture or JNLM. Other configurations trace guides separately.
+
+With default caustic settings, use Rust's `render_frame` without extra AOVs
+or JNLM to avoid a second path trace on full frames.
+
+The first output renders eight extra inputs at the initial pose, each with
+the requested sample count.
+Use `begin_with_warmup` in Rust or
+`mt_render_begin_oidn3_temporal_with_warmup` in C to choose 0–64 extra inputs.
+Zero disables warmup. Extra inputs increase first-frame time and advance
+automatic sample offsets.
+
+For interactive previews, set `max_samples` to 1 and enable OIDN 3 with
+`Render::set_oidn3_temporal` or `mt_render_set_oidn3_temporal`. The render loop
+automatically shares one jittered sample between HDR and reconstruction on
+full frames without extra AOVs, caustics or JNLM. With caustics enabled,
+each camera or scene change uses a new sample so bright paths are less
+likely to persist across frames. The loop finishes the current preview
+before committing further camera edits.
+
+If you drive rendering yourself, call `Render::refine_preview` or
+`mt_render_refine_preview` for each preview tick. Collect camera edits and
+commit the latest pose once the current preview finishes. While the filter
+prepares, a pose can finish with raw HDR only. Use ordinary refinement or
+convergence when you need an independent HDR accumulation.
+
+OIDN 3 Temporal tracks vertex motion on deforming meshes. Keep object and
+instance IDs, vertex order and triangle indices stable across frames.
+Position history costs about 12 CPU bytes per vertex per snapshot, shared
+across instances. Reprojecting a deformed mesh also uses about 12 GPU bytes
+per vertex for its previous positions.
+
+Lighting, visibility and scene changes preserve history. Abrupt changes can
+leave trails. Call `sequence.reset()` or `mt_render_reset_temporal_history`
+before a cut. Reconstruction supports 1–3× per axis. OIDN 3 uses the same
+[reflection and transmission guides](../../docs/temporal-denoising.md#oidn-3-temporal-and-manual-preview)
+as WebGPU. Curved reflectors and overlapping reflections can still leave trails.
 
 ## JNLM display filtering
 
@@ -171,3 +242,84 @@ The Auto backend tries Metal, CUDA, HIP, then CPU; explicit backends never fall
 back. GPU backends need supported hardware and drivers, and HIP also needs the
 matching AMD HIP runtime; see
 [OIDN's system requirements](https://github.com/RenderKit/oidn/blob/v2.5.1/README.md#system-requirements).
+
+## Offline animation
+
+After committing the first pose, call `TemporalRequest::resolve_for` and
+create a Rust `TemporalDenoiser` on the same engine. Use render-resolution
+AOVs and set `RenderSettings::capture_reflections` to the resolved
+`reflection_motion`. Before rendering, call `denoiser.begin(&render)` or use
+`denoiser.begin_bounded(&render, first, frame_count)` to save memory on short
+shots. The latter starts at output index `first` and accepts at most
+`frame_count` inputs across cuts. You can flush early.
+
+- Call `sequence.push()?` after each `render.converge()`. Sample ranges advance
+  automatically. Save each `Some(frame)` by `frame.index`.
+- Call `sequence.reset()` before a cut. Earlier outputs stay queued.
+- Call `sequence.flush()?` until it returns `None` to save the last frames.
+  Dropping the sequence discards pending outputs.
+
+`frame.read_pixels(false)` returns display-linear colors with offline OIDN.
+Use `frame.read_pixels(true)` for scene-linear HDR before spatial filtering.
+
+Set `request.motion_blur = MotionBlur { shutter_angle: 120.0 };` for
+[vector motion blur](../../docs/temporal-denoising.md#vector-motion-blur)
+on the finished frame. The centered angle ranges from 0° (default, off)
+to 360° (one frame). At 1080p, allow about 63 MiB of scratch space and
+potentially more history at high strength. The sample count stays the same.
+
+The default `TemporalRequest` uses strength 0.5. With offline OIDN, automatic
+history invalidation and active reflection tracking, this adds up to four
+frames per side for stationary surfaces. Disabling tracking, using a custom
+spatial filter, skipping spatial filtering or invalidating history manually
+keeps the extra window off. Set `strength` to 0.15 or less to skip it while
+retaining automatic reflection tracking.
+
+Higher strength can reduce flicker and increase lag. See the shared
+[strength curve](../../docs/temporal-denoising.md#strength) for the radii and
+latencies. Save the request as JSON to reuse it across shots. Resolve it
+again for each new scene.
+
+Call `estimate_scene` with material and mesh counts for a conservative
+estimate before rendering. Check `sequence.plan()` and `sequence.latency()`
+after the first push. For long shots with compact IDs and tracking, allow
+about 2.57 GB at 720p or 5.78 GB at 1080p for default temporal filtering,
+plus space for the scene, renderer and OIDN. Large IDs or instance counts
+can increase memory use. An edit can fail if the budget cannot cover the
+transition to larger IDs. A tight budget shortens
+or removes the extra window, then disables automatic tracking before
+reducing the main windows. Explicit tracking stays on. A lower effective
+`strength()` can reflect a missing extra window even with full main history.
+
+The extra window follows camera motion on stationary surfaces, including
+unchanged instances. Changing the instance count, transforms or colors
+restarts this history for the whole batch. Moving meshes and pixels within
+two pixels of moving silhouettes keep the short post result. In perspective
+views, [fine edges use less history at higher sample counts](../../docs/temporal-denoising.md#strength).
+
+A display settings change breaks history. Gradual
+changes to directional lights, untextured rectangles and spots without
+IES profiles can retain history. Other light types can interrupt reuse
+on every lighting edit. Moving reflections and shadows on stationary
+surfaces can still leave trails.
+
+Smooth metals reuse more surface history as roughness increases. Mirrors
+rely more on the current frame when reflected content moves or becomes
+visible. Moving highlights can retain more noise where motion is uncertain.
+Curvature correction is available in perspective views. Glass reflections
+can fall back to surface motion.
+
+Transmitted light follows surface motion even with reflection motion
+enabled. When the view through smooth, clear glass changes, the offline
+denoiser uses less history to limit trails. This can leave more noise.
+
+Offline OIDN selects the whole image, row strips or rectangular tiles to fit
+the GPU and a 448 MiB workspace limit per filter. Setting `memoryBudget`
+lowers this limit to 224 MiB per filter and can increase processing time.
+These workspaces are separate from the temporal frame budget. Large clean-aux
+keeps three workspaces in memory, one each for color, albedo and normal.
+
+A failed convergence leaves previously pushed frames available to flush. On
+an observed Metal queue, a failed input capture also leaves the window usable.
+If processing the window or its tail fails, recreate the denoiser and feed it
+the input frames needed for the pending outputs.

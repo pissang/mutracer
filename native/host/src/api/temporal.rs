@@ -1,4 +1,4 @@
-//! Separate one-sample frames for resident temporal filters.
+//! Independent frames for resident temporal filters.
 use super::*;
 use crate::denoiser_inputs as frame;
 pub use crate::denoiser_inputs::{
@@ -11,12 +11,13 @@ pub use crate::denoiser_inputs::{
 use std::sync::Arc;
 use std::time::Instant;
 
-/// Immutable separate 1-spp frame. Guide textures are top row first; raw pixel
+/// Immutable independent frame. Guide textures are top row first; raw pixel
 /// records and stable RGBA32UI IDs are bottom row first. Keep this object alive
 /// until submitted work completes; never destroy or write its borrowed resources.
 #[derive(Clone)]
 pub struct TemporalFrame {
     pub(crate) frame: Arc<frame::GpuFrame>,
+    display_metadata: crate::display::Metadata,
 }
 impl TemporalFrame {
     /// Current unjittered camera, jitter, sequence and capability declarations.
@@ -42,25 +43,63 @@ impl TemporalFrame {
     }
     /// First-surface, optical and RNG records; each pixel occupies 240 bytes.
     pub fn pixel_records(&self) -> &wgpu::Buffer {
-        &self.frame.current.resources.producer_buffers[6]
+        self.frame.current.resources.pixel_records.as_ref().unwrap()
+    }
+    pub(super) fn raw_buffers(&self) -> super::DenoiseBuffers {
+        let [color, normal, albedo] = self.frame.current.resources.independent_sums();
+        super::DenoiseBuffers {
+            color: color.clone(),
+            normal: normal.clone(),
+            albedo: albedo.clone(),
+        }
+    }
+    pub(super) fn capture_display(&self, display: &mut crate::display::Display) {
+        let resources = &self.frame.current.resources;
+        let [color, normal, albedo] = resources.independent_sums();
+        display.capture(
+            color,
+            normal,
+            albedo,
+            &resources.producer_buffers[5],
+            self.display_metadata,
+            self.metadata().sample_count,
+        );
     }
 }
 pub(crate) struct Request<'a> {
+    pub reproject_edits: bool,
+    pub viewport: bool,
+    pub recovering: bool,
+    pub samples: u32,
+    pub aov_samples: u32,
+    pub sequence_offset: Option<u32>,
     pub context: u64,
     pub size: [u32; 2],
     pub camera: &'a [u8],
+    pub window: Option<RenderWindow>,
     pub settings: &'a crate::settings::RenderSettings,
     pub quality: u32,
     pub alpha: u32,
     pub scene_revision: u64,
     pub camera_revision: u64,
 }
+pub(super) enum Preview {
+    Warm([u32; 2]),
+    Capture([u32; 2]),
+}
+
 pub(crate) struct State {
     history: frame::GpuFrameHistory,
     pending: Option<frame::FrameSubmission<frame::GpuFrameResources>>,
+    pub(super) prepared: Option<TemporalFrame>,
     producer: Option<frame::FrameProducer>,
+    continuation: crate::continuation::Viewport,
+    viewport: bool,
     source: String,
     sequence: u32,
+    next_sample: u32,
+    last_start: (u32, u32),
+    last_dispatch: Option<(u64, frame::Dispatch)>,
     last: Option<Instant>,
     projection: Option<(Camera, [u32; 2], glam::Mat4)>,
 }
@@ -69,50 +108,133 @@ impl State {
         Self {
             history: frame::GpuFrameHistory::new(gpu.frame_device, size),
             pending: None,
+            prepared: None,
             producer: None,
+            continuation: Default::default(),
+            viewport: false,
             source: String::new(),
             sequence: 0,
+            next_sample: 0,
+            last_start: (0, 0),
+            last_dispatch: None,
             last: None,
             projection: None,
         }
     }
+    pub(super) fn observe_completed(
+        &self,
+        gpu: &crate::GpuDevice,
+        beauty_peak_ms: Option<f64>,
+        aov_peak_ms: Option<f64>,
+    ) {
+        if let Some((scene, dispatch)) = self.last_dispatch {
+            dispatch.observe(gpu, scene, beauty_peak_ms, aov_peak_ms);
+        }
+    }
+    pub(super) fn record_hang_and_reset(&mut self, gpu: &crate::GpuDevice) {
+        if let Some((scene, dispatch)) = self.last_dispatch {
+            dispatch.record_hang(gpu, scene);
+        }
+        // The producer advanced both the jitter and the path sequence when it
+        // submitted the frame. Replay that exact input with fresh GPU storage.
+        (self.sequence, self.next_sample) = self.last_start;
+        self.reset();
+    }
+    pub(super) fn has_viewport_history(&self, scene_revision: u64) -> bool {
+        self.viewport
+            && self
+                .history
+                .previous_snapshot()
+                .is_some_and(|frame| frame.metadata.scene_revision == scene_revision)
+    }
     pub fn reject(&mut self) {
+        self.prepared = None;
         if let Some(receipt) = self.pending.take() {
             let _ = self.history.reject(receipt.key());
         }
     }
     pub fn accept(&mut self) -> crate::Result<()> {
         if let Some(receipt) = self.pending.take() {
-            self.history.accept(&receipt)?;
+            self.history.accept_gpu(&receipt)?;
+            self.continuation.accept();
         }
         Ok(())
     }
     pub fn reset(&mut self) {
         self.reject();
         self.history.invalidate(frame::ResetReason::Explicit);
+        self.continuation = Default::default();
     }
-    pub fn produce(&mut self, request: Request<'_>) -> crate::Result<TemporalFrame> {
-        self.history.resize(request.size);
-        let (snapshot, retained) = crate::context::temporal_query(request.context)?;
-        let packet = retained.target(
-            request.settings,
-            request.size,
-            request.quality,
-            request.alpha,
-            snapshot.hwrt_shader,
-            request.camera,
-            &snapshot.gpu.loss,
-            true,
-        )?;
+    pub fn produce(
+        &mut self,
+        request: Request<'_>,
+        mut preview: Option<(&mut Oidn3, Preview)>,
+    ) -> crate::Result<Option<TemporalFrame>> {
+        if let Some((preview, _)) = &mut preview
+            && !preview.poll(self)?
+        {
+            return Ok(None);
+        }
+        let (mut snapshot, retained) =
+            crate::context::temporal_query(request.context, request.viewport)?;
+        let plan = if request.viewport
+            && snapshot.beauty.is_none()
+            && snapshot.can_queue
+            && request.window.is_none()
+        {
+            self.continuation
+                .request(&snapshot, request.size, request.camera.try_into()?)
+        } else {
+            Default::default()
+        };
+        let packet = plan.packet(|mode| {
+            retained.target_with_reflections(
+                request.settings,
+                request.size,
+                request.quality,
+                request.alpha,
+                snapshot.hwrt_shader,
+                request.camera,
+                &snapshot.gpu.loss,
+                if request.viewport {
+                    crate::scene::TargetInputs::ViewportFrame
+                } else {
+                    crate::scene::TargetInputs::Independent
+                },
+                false,
+                false,
+                request.window,
+                mode,
+            )
+        })?;
+        snapshot.continuation = crate::continuation::prepare(packet.volume, packet.scratch)?;
         let source = packet.shader.ok_or("Missing temporal frame shader")?;
-        if self.producer.is_none() || self.source != source {
+        let compile =
+            self.producer.is_none() || self.source != source || self.viewport != request.viewport;
+        snapshot.recovering = request.recovering;
+        if let Some((preview, mode)) = preview {
+            let (Preview::Warm(display) | Preview::Capture(display)) = mode;
+            let key = (request.context, request.size, display);
+            preview.requested = Some((request.scene_revision, key));
+            if compile || preview.ready != Some(key) {
+                preview.start(snapshot, source, compile, key)?;
+                return Ok(None);
+            }
+            if matches!(mode, Preview::Warm(_)) {
+                return Ok(None);
+            }
+        } else if compile {
             self.producer = Some(frame::FrameProducer::new_snapshot(
                 &snapshot,
                 source.clone(),
+                request.viewport,
             )?);
             self.source = source;
+            self.viewport = request.viewport;
         }
-        let camera_values: Vec<_> = bytemuck::pod_collect_to_vec::<u8, f32>(&packet.camera);
+        self.history.resize(request.size);
+        self.history.reproject_edits = request.reproject_edits;
+        let camera_values: [f32; 33] = bytemuck::pod_read_unaligned(&packet.camera[..132]);
         let raw = Camera::from_bytes(request.camera).ok_or("Invalid temporal camera")?;
         let world = glam::Mat4::from_cols_slice(&camera_values[16..32]);
         let view = world.inverse();
@@ -120,19 +242,25 @@ impl State {
         // loses precision, especially with small near planes. Pack the same
         // lens with an identity view through the shared camera implementation.
         // Cache it across ordinary camera movement; do not duplicate TS math.
+        let full_size = request
+            .window
+            .map_or(request.size, |window| [window.raster[2], window.raster[3]]);
         let mut lens = raw;
         lens.world_matrix = glam::Mat4::IDENTITY.to_cols_array();
         if self
             .projection
             .as_ref()
-            .is_none_or(|(camera, size, _)| *camera != lens || *size != request.size)
+            .is_none_or(|(camera, size, _)| *camera != lens || *size != full_size)
         {
             let packed =
-                crate::scene::prepare_camera(&lens.to_bytes(), request.size[0], request.size[1])?;
-            let values: Vec<_> = bytemuck::pod_collect_to_vec::<u8, f32>(&packed[..64]);
-            self.projection = Some((lens, request.size, glam::Mat4::from_cols_slice(&values)));
+                crate::scene::prepare_camera(&lens.to_bytes(), full_size[0], full_size[1])?;
+            let values: [f32; 16] = bytemuck::pod_read_unaligned(&packed[..64]);
+            self.projection = Some((lens, full_size, glam::Mat4::from_cols_slice(&values)));
         }
-        let projection_inverse = self.projection.as_ref().unwrap().2;
+        let mut projection_inverse = self.projection.as_ref().unwrap().2;
+        if let Some(window) = request.window {
+            projection_inverse *= window.local_to_full_clip();
+        }
         let camera = frame::CameraSnapshot {
             view: view.to_cols_array(),
             projection: projection_inverse.inverse().to_cols_array(),
@@ -147,16 +275,40 @@ impl State {
             },
             aperture_radius: camera_values[32],
         };
+        let sample_index = if snapshot.beauty.is_some() {
+            request.settings.sample_sequence_offset
+        } else {
+            request.sequence_offset.unwrap_or(self.next_sample)
+        };
+        let next_sample = sample_index
+            .checked_add(request.samples)
+            .ok_or("Temporal sample sequence exhausted")?;
+        let jitter_pixels = if snapshot.beauty.is_some() {
+            // The main raster already samples within each pixel. There is no
+            // additional frame-wide offset to undo in motion or reconstruction.
+            [0.; 2]
+        } else if request.samples == 1 {
+            [
+                halton(self.sequence + 1, 2) - 0.5,
+                halton(self.sequence + 1, 3) - 0.5,
+            ]
+        } else {
+            let policy = crate::postprocess::sources()?;
+            if request.samples <= policy.viewport_jitter_max_samples {
+                let jitter =
+                    policy.viewport_jitter[self.sequence as usize % policy.viewport_jitter.len()];
+                [jitter[0], -jitter[1]]
+            } else {
+                [0.; 2]
+            }
+        };
         let metadata = frame::FrameMetadata {
             scene_revision: request.scene_revision,
             camera_revision: request.camera_revision,
             seed: request.settings.seed,
-            sample_index: self.sequence,
-            sample_count: 1,
-            jitter_pixels: [
-                halton(self.sequence + 1, 2) - 0.5,
-                halton(self.sequence + 1, 3) - 0.5,
-            ],
+            sample_index,
+            sample_count: request.samples,
+            jitter_pixels,
             input_extent: request.size,
             output_extent: request.size,
             camera,
@@ -166,34 +318,40 @@ impl State {
             pre_exposure: 1.,
             capabilities: Default::default(),
         };
-        let words = retained.aov_metadata(request.camera, request.size)?;
-        if let Some(previous) = self.history.previous_snapshot() {
-            let old = &previous.geometry.aov_words;
-            let mut topology = std::collections::HashMap::new();
-            if old.len() >= 52 {
-                for o in (52..old[16] as usize).step_by(24) {
-                    topology.insert((old[o], old[o + 1]), (old[o + 20], old[o + 22]));
-                }
-            }
-            if (52..words[16] as usize).step_by(24).any(|o| {
-                topology
-                    .get(&(words[o], words[o + 1]))
-                    .is_some_and(|v| *v != (words[o + 20], words[o + 22]))
-            }) {
-                self.history.invalidate(frame::ResetReason::TopologyChanged);
-            }
+        let cached = self.history.correspondence.as_ref().map(|c| &c.frame);
+        let known = crate::aov::metadata::Known {
+            body: cached.map_or(0, |f| f.revision),
+            scene: request.scene_revision.try_into().unwrap_or(0),
+        };
+        let current = retained
+            .aov_metadata_for(
+                request.camera,
+                request.size,
+                request.viewport,
+                request.window,
+                known,
+            )?
+            .resolve(cached)?;
+        if !request.reproject_edits
+            && let Some(previous) = self.history.previous_snapshot()
+            && let Some(old) = &previous.geometry.aov
+            && current.topology_changed(old)
+        {
+            self.history.invalidate(frame::ResetReason::TopologyChanged);
         }
         let geometry = frame::GeometrySnapshot {
-            aov_words: words,
+            aov: Some(current),
             ..Default::default()
         };
-        let (frame, dependency) = self.producer.as_ref().unwrap().produce_snapshot(
-            &snapshot,
+        let (frame, dependency, dispatch) = self.producer.as_ref().unwrap().produce_snapshot(
+            &mut snapshot,
             &mut self.history,
             metadata,
             geometry,
             &packet.camera,
             &packet.trace,
+            request.window,
+            request.aov_samples,
         )?;
         let receipt = self
             .history
@@ -203,13 +361,21 @@ impl State {
                     consumer: vec![],
                 })
             })?;
+        self.last_start = (self.sequence, self.next_sample);
+        self.last_dispatch = Some((snapshot.scene_id, dispatch));
+        self.continuation
+            .submitted(plan, snapshot.continuation.take());
         self.pending = Some(receipt);
         self.sequence = self
             .sequence
             .checked_add(1)
             .ok_or("Temporal sample sequence exhausted")?;
+        self.next_sample = next_sample;
         self.last = Some(Instant::now());
-        Ok(TemporalFrame { frame })
+        Ok(Some(TemporalFrame {
+            frame,
+            display_metadata: crate::display::Metadata::from_trace(&packet.trace),
+        }))
     }
 }
 fn halton(mut index: u32, base: u32) -> f32 {
@@ -225,3 +391,107 @@ fn halton(mut index: u32, base: u32) -> f32 {
 
 pub use crate::denoiser_inputs::FramePixelRecord as TemporalPixelRecord;
 pub use crate::denoiser_inputs::validity as temporal_validity;
+
+// Interactive renders can keep tracing ordinary previews while the first
+// jittered pipeline and OIDN workspace compile. Only one preparation per
+// filter may own the workspace, even across rapid camera and resize events.
+type PreviewKey = (u64, [u32; 2], [u32; 2]);
+struct Prepared {
+    key: PreviewKey,
+    producer: Option<(String, frame::FrameProducer)>,
+}
+
+pub(super) struct Oidn3 {
+    pub repeats: u32,
+    pub last_preview: Option<(u64, u64)>,
+    pub cut: u64,
+    pub filter: Arc<Oidn3TemporalDenoiser>,
+    gpu: crate::GpuDevice,
+    pub started: Option<Instant>,
+    ready: Option<PreviewKey>,
+    requested: Option<(u64, PreviewKey)>,
+    pending: Option<std::sync::mpsc::Receiver<std::result::Result<Prepared, String>>>,
+}
+impl Oidn3 {
+    pub fn new(filter: Arc<Oidn3TemporalDenoiser>, gpu: crate::GpuDevice, cut: u64) -> Box<Self> {
+        Box::new(Self {
+            cut,
+            repeats: 0,
+            last_preview: None,
+            filter,
+            gpu,
+            ready: None,
+            requested: None,
+            pending: None,
+            started: None,
+        })
+    }
+
+    pub fn cancel(&mut self, status: Option<&DenoiseFrameStatus>) {
+        // No further render ticks are guaranteed after cancellation or shutdown.
+        if self.started.take().is_some()
+            && let Some(status) = status
+            && !status.is_retired()
+        {
+            let status = status.clone();
+            let gpu = self.gpu.clone();
+            std::thread::spawn(move || status.maintain_retirement(&gpu));
+        }
+    }
+
+    pub(super) fn cold(&self, scene: u64, context: u64, size: [u32; 2], display: [u32; 2]) -> bool {
+        self.requested != Some((scene, (context, size, display)))
+    }
+
+    pub(super) fn poll(&mut self, state: &mut State) -> crate::Result<bool> {
+        use std::sync::mpsc::TryRecvError;
+        let Some(rx) = &self.pending else {
+            return Ok(true);
+        };
+        let result = match rx.try_recv() {
+            Err(TryRecvError::Empty) => return Ok(false),
+            Err(TryRecvError::Disconnected) => Err("Temporal preparation stopped".to_string()),
+            Ok(result) => result,
+        };
+        self.pending = None;
+        let prepared = result?;
+        if let Some((source, producer)) = prepared.producer {
+            state.source = source;
+            state.producer = Some(producer);
+            state.viewport = true;
+        }
+        self.ready = Some(prepared.key);
+        Ok(true)
+    }
+
+    fn start(
+        &mut self,
+        scene: frame::ProducerScene,
+        source: String,
+        compile: bool,
+        key: PreviewKey,
+    ) -> crate::Result<()> {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let filter = self.filter.clone();
+        std::thread::Builder::new()
+            .name("MuTracer temporal preview".into())
+            .spawn(move || {
+                let prepare = || -> crate::Result<Prepared> {
+                    let producer = if compile {
+                        let pipeline =
+                            frame::FrameProducer::new_snapshot(&scene, source.clone(), true)?;
+                        Some((source, pipeline))
+                    } else {
+                        None
+                    };
+                    #[cfg(test)]
+                    scene.gpu.compilation.preview.wait();
+                    filter.prepare_preview(&scene.gpu, key.0, key.1, key.2)?;
+                    Ok(Prepared { key, producer })
+                };
+                let _ = tx.send(prepare().map_err(|e| e.to_string()));
+            })?;
+        self.pending = Some(rx);
+        Ok(())
+    }
+}

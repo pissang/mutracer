@@ -68,4 +68,4 @@ official binary tree into MuTracer's existing 64-byte GPU nodes instead, preserv
 full-width leaf counts and offsets without changing either traversal shader.
 Keep aligned vertex storage alive until all conversions finish. Check every
 layout with spatial splits on/off, conservative bounds, triangle identity and
-actual WebGPU/WebGL rendering after changing upstream.
+actual WebGPU rendering after changing upstream.

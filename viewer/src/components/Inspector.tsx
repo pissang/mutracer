@@ -22,7 +22,7 @@ const PANELS: Record<InspectorTab, () => JSX.Element> = {
 
 /** The mobile inspector: a bottom sheet with the scene tree and every panel. */
 export function Inspector() {
-  const tab = useViewer((s) => s.ui.mobileTab);
+  const tab = useViewer(s => s.ui.mobileTab);
   const Panel = tab === 'scene' ? null : PANELS[tab];
   return (
     <section className="panel inspector inspector--sheet" aria-label="Inspector">

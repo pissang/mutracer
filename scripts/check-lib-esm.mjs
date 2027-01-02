@@ -51,13 +51,14 @@ function checkDeclarations(directory) {
 checkDeclarations(declarationsRoot);
 console.log('Library declarations contain no @internal or public underscore members.');
 
-const oidn = await import('../lib/oidn.js');
+const oidn = await import('@meimu/mutracer/oidn');
 const oidnExports = ['OIDN_MODEL_FILENAMES', 'OIDN_AUXILIARY_MODEL_FILENAMES',
   'OIDN_WEIGHTS_PACKAGE', 'OIDN_WEIGHTS_PACKAGE_VERSION',
   'DEFAULT_OIDN_WEIGHTS_BASE_URL', 'DEFAULT_OIDN_WEIGHTS_PACKAGE_BASE_URL',
-  'resolveOIDNModelUrl', 'resolveOIDNAuxiliaryModelUrls'].sort();
+  'resolveOIDNModelUrl', 'resolveOIDNAuxiliaryModelUrls', 'createOIDNFilter'].sort();
 if (JSON.stringify(Object.keys(oidn).sort()) !== JSON.stringify(oidnExports)) throw new Error('Unexpected OIDN runtime exports.');
-console.log('OIDN ESM resolves in Node with only constants and URL helpers.');
+if (typeof oidn.createOIDNFilter !== 'function') throw new Error('Missing OIDN filter factory.');
+console.log('OIDN ESM resolves in Node with constants, URL helpers and the filter factory.');
 
 // Follow static dependencies only: Render intentionally loads OIDN with import().
 const visited = new Set();

@@ -1,6 +1,6 @@
 import { TURBIDITY, GROUND_ALBEDO, ILLUMINANCE, REFERENCE_ILLUMINANCE } from '../skyModel.js';
 
-// Same atmosphere, quadrature and pass order as WebGLSkyBaker. Distances in km.
+// Atmospheric scattering distances are in km.
 export const proceduralSkyWGSL = /* wgsl */ `
 struct Params { sun: vec4f, sunWorld: vec4f, size: vec4f, scale: vec4f, ambient: vec4f }
 @group(0) @binding(0) var<uniform> params: Params;

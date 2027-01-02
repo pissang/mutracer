@@ -5,7 +5,7 @@ import ts from 'typescript';
 // Specialize only statically known numeric storage in the closed native graph.
 // Clone the shared function AST, never maintain a second arithmetic body. Open
 // arrays/unions and callbacks keep the existing compatibility implementation.
-export function specializeVectorCalls(stage, entry) {
+export function specializeVectorCalls(stage, entry, writeSource = writeFileSync) {
   // TypeScript canonicalizes Windows source-file names to forward slashes.
   stage = resolve(stage).replaceAll('\\', '/');
   entry = resolve(stage, entry).replaceAll('\\', '/');
@@ -68,7 +68,7 @@ export function specializeVectorCalls(stage, entry) {
       clone.dispose();
     }
     const result = f.updateSourceFile(transformed.transformed[0], [...transformed.transformed[0].statements, ...extra]);
-    writeFileSync(file.fileName, ts.createPrinter().printFile(result)); transformed.dispose();
+    writeSource(file.fileName, ts.createPrinter().printFile(result)); transformed.dispose();
   }
   const summary = {calls, functions:[...variants.values()].reduce((n, v) => n + v.size, 0)};
   writeFileSync(resolve(stage, 'vector-specialization.json'), JSON.stringify(summary, null, 2));

@@ -16,11 +16,11 @@
  * rough-diffuse/specular coupling; fuzz still uses an analytic approximation.
  */
 
-import { OPENPBR_METAL_ENERGY_LUT_ROW, OPENPBR_METAL_ENERGY_LUT_AVERAGE_ROW, OPENPBR_DIELECTRIC_ENERGY_LUT_ROW, OPENPBR_DIELECTRIC_ENERGY_LUT_AVERAGE_ROW, OPENPBR_DIELECTRIC_REFLECTION_RATIO_LUT_ROW } from '../../decodeOpenPbrEnergyLut.js';
+import { OPENPBR_ENERGY_LUT_AVERAGE_ROW, OPENPBR_ENERGY_LUT_SIZE, OPENPBR_METAL_ENERGY_LUT_ROW, OPENPBR_METAL_ENERGY_LUT_AVERAGE_ROW, OPENPBR_DIELECTRIC_ENERGY_LUT_ROW, OPENPBR_DIELECTRIC_ENERGY_LUT_AVERAGE_ROW, OPENPBR_DIELECTRIC_REFLECTION_RATIO_LUT_ROW } from '../../decodeOpenPbrEnergyLut.js';
 import type {MaterialShaderHooks} from '../materialShaderHooks.js';
-const LOBE_INDICES = [0, 1, 2, 3, 4, 5, 6];
+import {filmWavelengthsWgsl, LOBE_INDICES, normalizeProbabilitiesWgsl, nullBoundaryCosine, nullBoundaryTest} from './openPbrLobes.wgsl.js';
 
-export function createOpenPbrBsdfWgsl(hasAnisotropyDirections = true, hasCoatNormals = false, materialHooks: MaterialShaderHooks = {}) {
+export function createOpenPbrBsdfWgsl(hasAnisotropyDirections = true, hasCoatNormals = false, materialHooks: MaterialShaderHooks = {}, radianceOutputs = false, pairGuides = false, splitGuide = false) {
   // Preserve the existing member position: bit 0 is texture/rotation; bit 1 is MaterialX.
   const directionFlags = !!(materialHooks.graph || materialHooks.materialXNormals);
   return /* wgsl */ `
@@ -110,154 +110,49 @@ fn openpbr_energy_ior_index(ior: f32) -> f32 {
     return 16.0 + ((ior - 1.0) / 1.5) * 15.0;
 }
 
-fn openpbr_energy_fetch(cosIndex: i32, row: i32) -> f32 {
-    return textureLoad(openPbrEnergyLut, vec2i(cosIndex, row), 0).r;
+// Keep the interpolation order identical for scalar and packed tables.
+// xy are the current row, zw the next row in the same IOR slice.
+fn openpbr_energy_quad(x: i32, y: i32, base: i32) -> vec4f {
+${materialHooks.packedEnergyLut ? /* wgsl */ `    return textureLoad(openPbrEnergyLut, vec2i(x, base + y), 0);` : /* wgsl */ `    let right = min(x + 1, ${OPENPBR_ENERGY_LUT_SIZE - 1});
+    let next = min(y + 1, ${OPENPBR_ENERGY_LUT_SIZE - 1});
+    return vec4f(
+        textureLoad(openPbrEnergyLut, vec2i(x, base + y), 0).r,
+        textureLoad(openPbrEnergyLut, vec2i(right, base + y), 0).r,
+        textureLoad(openPbrEnergyLut, vec2i(x, base + next), 0).r,
+        textureLoad(openPbrEnergyLut, vec2i(right, base + next), 0).r
+    );`}
 }
 
-fn openpbr_energy_trilinear(
-    exactIor: f32,
-    exactAlpha: f32,
-    exactCosine: f32
-) -> f32 {
-    let iorIndex = clamp(exactIor, 0.0, 31.0);
-    let alphaIndex = clamp(exactAlpha, 0.0, 31.0);
-    let cosineIndex = clamp(exactCosine, 0.0, 31.0);
-    let ior0 = i32(floor(iorIndex));
-    let alpha0 = i32(floor(alphaIndex));
-    let cosine0 = i32(floor(cosineIndex));
-    let ior1 = min(ior0 + 1, 31);
-    let alpha1 = min(alpha0 + 1, 31);
-    let cosine1 = min(cosine0 + 1, 31);
-    let iorMix = iorIndex - f32(ior0);
-    let alphaMix = alphaIndex - f32(alpha0);
-    let cosineMix = cosineIndex - f32(cosine0);
-
-    let v000 = openpbr_energy_fetch(cosine0, ior0 * 32 + alpha0);
-    let v001 = openpbr_energy_fetch(cosine1, ior0 * 32 + alpha0);
-    let v010 = openpbr_energy_fetch(cosine0, ior0 * 32 + alpha1);
-    let v011 = openpbr_energy_fetch(cosine1, ior0 * 32 + alpha1);
-    let v100 = openpbr_energy_fetch(cosine0, ior1 * 32 + alpha0);
-    let v101 = openpbr_energy_fetch(cosine1, ior1 * 32 + alpha0);
-    let v110 = openpbr_energy_fetch(cosine0, ior1 * 32 + alpha1);
-    let v111 = openpbr_energy_fetch(cosine1, ior1 * 32 + alpha1);
-    let v00 = mix(v000, v100, iorMix);
-    let v01 = mix(v001, v101, iorMix);
-    let v10 = mix(v010, v110, iorMix);
-    let v11 = mix(v011, v111, iorMix);
-    return mix(
-        mix(v00, v10, alphaMix),
-        mix(v01, v11, alphaMix),
-        cosineMix
-    );
+fn openpbr_energy_trilinear(exactIor: f32, exactAlpha: f32, exactCosine: f32, base: i32) -> f32 {
+    let index = clamp(vec3f(exactIor, exactAlpha, exactCosine), vec3f(0), vec3f(${OPENPBR_ENERGY_LUT_SIZE - 1}));
+    let lo = vec3i(floor(index));
+    let hi = min(lo.x + 1, ${OPENPBR_ENERGY_LUT_SIZE - 1});
+    let f = index - vec3f(lo);
+    let a = openpbr_energy_quad(lo.z, lo.y, base + lo.x * ${OPENPBR_ENERGY_LUT_SIZE});
+    let b = openpbr_energy_quad(lo.z, lo.y, base + hi * ${OPENPBR_ENERGY_LUT_SIZE});
+    let h = mix(a, b, f.x);
+    let v = mix(h.xy, h.zw, f.y);
+    return mix(v.x, v.y, f.z);
 }
 
-fn openpbr_energy_bilinear(exactIor: f32, exactAlpha: f32) -> f32 {
-    let iorIndex = clamp(exactIor, 0.0, 31.0);
-    let alphaIndex = clamp(exactAlpha, 0.0, 31.0);
-    let ior0 = i32(floor(iorIndex));
-    let alpha0 = i32(floor(alphaIndex));
-    let ior1 = min(ior0 + 1, 31);
-    let alpha1 = min(alpha0 + 1, 31);
-    let iorMix = iorIndex - f32(ior0);
-    let alphaMix = alphaIndex - f32(alpha0);
-    let v00 = openpbr_energy_fetch(alpha0, 1024 + ior0);
-    let v01 = openpbr_energy_fetch(alpha1, 1024 + ior0);
-    let v10 = openpbr_energy_fetch(alpha0, 1024 + ior1);
-    let v11 = openpbr_energy_fetch(alpha1, 1024 + ior1);
-    return mix(
-        mix(v00, v10, iorMix),
-        mix(v01, v11, iorMix),
-        alphaMix
-    );
+fn openpbr_energy_bilinear(exactIor: f32, exactAlpha: f32, base: i32) -> f32 {
+    let index = clamp(vec2f(exactIor, exactAlpha), vec2f(0), vec2f(${OPENPBR_ENERGY_LUT_SIZE - 1}));
+    let lo = vec2i(floor(index));
+    let f = index - vec2f(lo);
+    let h = openpbr_energy_quad(lo.y, lo.x, base);
+    let v = mix(h.xy, h.zw, f.x);
+    return mix(v.x, v.y, f.y);
 }
 
-// Adobe c91aad1 ideal dielectric tables clamp IOR indices; unlike opaque
-// dielectric data they do not extrapolate outside [0.4, 2.5].
-fn openpbr_ideal_energy_trilinear(
-    exactIor: f32,
-    exactAlpha: f32,
-    exactCosine: f32
-) -> f32 {
-    let iorIndex = clamp(exactIor, 0.0, 31.0);
-    let alphaIndex = clamp(exactAlpha, 0.0, 31.0);
-    let cosineIndex = clamp(exactCosine, 0.0, 31.0);
-    let ior0 = i32(floor(iorIndex));
-    let alpha0 = i32(floor(alphaIndex));
-    let cosine0 = i32(floor(cosineIndex));
-    let ior1 = min(ior0 + 1, 31);
-    let alpha1 = min(alpha0 + 1, 31);
-    let cosine1 = min(cosine0 + 1, 31);
-    let iorMix = iorIndex - f32(ior0);
-    let alphaMix = alphaIndex - f32(alpha0);
-    let cosineMix = cosineIndex - f32(cosine0);
-
-    let v000 = openpbr_energy_fetch(cosine0, ${OPENPBR_DIELECTRIC_ENERGY_LUT_ROW} + ior0 * 32 + alpha0);
-    let v001 = openpbr_energy_fetch(cosine1, ${OPENPBR_DIELECTRIC_ENERGY_LUT_ROW} + ior0 * 32 + alpha0);
-    let v010 = openpbr_energy_fetch(cosine0, ${OPENPBR_DIELECTRIC_ENERGY_LUT_ROW} + ior0 * 32 + alpha1);
-    let v011 = openpbr_energy_fetch(cosine1, ${OPENPBR_DIELECTRIC_ENERGY_LUT_ROW} + ior0 * 32 + alpha1);
-    let v100 = openpbr_energy_fetch(cosine0, ${OPENPBR_DIELECTRIC_ENERGY_LUT_ROW} + ior1 * 32 + alpha0);
-    let v101 = openpbr_energy_fetch(cosine1, ${OPENPBR_DIELECTRIC_ENERGY_LUT_ROW} + ior1 * 32 + alpha0);
-    let v110 = openpbr_energy_fetch(cosine0, ${OPENPBR_DIELECTRIC_ENERGY_LUT_ROW} + ior1 * 32 + alpha1);
-    let v111 = openpbr_energy_fetch(cosine1, ${OPENPBR_DIELECTRIC_ENERGY_LUT_ROW} + ior1 * 32 + alpha1);
-    let v00 = mix(v000, v100, iorMix);
-    let v01 = mix(v001, v101, iorMix);
-    let v10 = mix(v010, v110, iorMix);
-    let v11 = mix(v011, v111, iorMix);
-    return mix(
-        mix(v00, v10, alphaMix),
-        mix(v01, v11, alphaMix),
-        cosineMix
-    );
-}
-
-fn openpbr_ideal_average_bilinear(exactIor: f32, exactAlpha: f32) -> f32 {
-    let iorIndex = clamp(exactIor, 0.0, 31.0);
-    let alphaIndex = clamp(exactAlpha, 0.0, 31.0);
-    let ior0 = i32(floor(iorIndex));
-    let alpha0 = i32(floor(alphaIndex));
-    let ior1 = min(ior0 + 1, 31);
-    let alpha1 = min(alpha0 + 1, 31);
-    let iorMix = iorIndex - f32(ior0);
-    let alphaMix = alphaIndex - f32(alpha0);
-    let v00 = openpbr_energy_fetch(alpha0, ${OPENPBR_DIELECTRIC_ENERGY_LUT_AVERAGE_ROW} + ior0);
-    let v01 = openpbr_energy_fetch(alpha1, ${OPENPBR_DIELECTRIC_ENERGY_LUT_AVERAGE_ROW} + ior0);
-    let v10 = openpbr_energy_fetch(alpha0, ${OPENPBR_DIELECTRIC_ENERGY_LUT_AVERAGE_ROW} + ior1);
-    let v11 = openpbr_energy_fetch(alpha1, ${OPENPBR_DIELECTRIC_ENERGY_LUT_AVERAGE_ROW} + ior1);
-    return mix(
-        mix(v00, v10, iorMix),
-        mix(v01, v11, iorMix),
-        alphaMix
-    );
-}
-
-fn openpbr_ideal_ratio_bilinear(exactIor: f32, exactAlpha: f32) -> f32 {
-    let iorIndex = clamp(exactIor, 0.0, 31.0);
-    let alphaIndex = clamp(exactAlpha, 0.0, 31.0);
-    let ior0 = i32(floor(iorIndex));
-    let alpha0 = i32(floor(alphaIndex));
-    let ior1 = min(ior0 + 1, 31);
-    let alpha1 = min(alpha0 + 1, 31);
-    let iorMix = iorIndex - f32(ior0);
-    let alphaMix = alphaIndex - f32(alpha0);
-    let v00 = openpbr_energy_fetch(alpha0, ${OPENPBR_DIELECTRIC_REFLECTION_RATIO_LUT_ROW} + ior0);
-    let v01 = openpbr_energy_fetch(alpha1, ${OPENPBR_DIELECTRIC_REFLECTION_RATIO_LUT_ROW} + ior0);
-    let v10 = openpbr_energy_fetch(alpha0, ${OPENPBR_DIELECTRIC_REFLECTION_RATIO_LUT_ROW} + ior1);
-    let v11 = openpbr_energy_fetch(alpha1, ${OPENPBR_DIELECTRIC_REFLECTION_RATIO_LUT_ROW} + ior1);
-    return mix(
-        mix(v00, v10, iorMix),
-        mix(v01, v11, iorMix),
-        alphaMix
-    );
-}
-
+// Ideal dielectric tables clamp IOR indices without extrapolation.
 fn openpbr_ideal_dielectric_loss(ior: f32, alpha: f32, cosine: f32) -> f32 {
-    return openpbr_ideal_energy_trilinear(openpbr_energy_ior_index(ior), sqrt(alpha) * 31.0, cosine * 31.0);
+    return openpbr_energy_trilinear(openpbr_energy_ior_index(ior), sqrt(alpha) * 31.0, cosine * 31.0, ${OPENPBR_DIELECTRIC_ENERGY_LUT_ROW});
 }
 fn openpbr_ideal_dielectric_average_loss(ior: f32, alpha: f32) -> f32 {
-    return openpbr_ideal_average_bilinear(openpbr_energy_ior_index(ior), sqrt(alpha) * 31.0);
+    return openpbr_energy_bilinear(openpbr_energy_ior_index(ior), sqrt(alpha) * 31.0, ${OPENPBR_DIELECTRIC_ENERGY_LUT_AVERAGE_ROW});
 }
 fn openpbr_ideal_dielectric_reflection_ratio(ior: f32, alpha: f32) -> f32 {
-    return openpbr_ideal_ratio_bilinear(openpbr_energy_ior_index(ior), sqrt(alpha) * 31.0);
+    return openpbr_energy_bilinear(openpbr_energy_ior_index(ior), sqrt(alpha) * 31.0, ${OPENPBR_DIELECTRIC_REFLECTION_RATIO_LUT_ROW});
 }
 
 // Adobe openpbr_microfacet_multiple_scattering_{data,lobes}.h (c91aad1):
@@ -267,19 +162,16 @@ fn openpbr_metal_energy_complement(alpha: f32, cosine: f32) -> f32 {
     let cosineIndex = clamp(cosine * 31.0, 0.0, 31.0);
     let r0 = i32(floor(roughnessIndex));
     let c0 = i32(floor(cosineIndex));
-    let r1 = min(r0 + 1, 31);
-    let c1 = min(c0 + 1, 31);
-    return mix(
-        mix(openpbr_energy_fetch(c0, ${OPENPBR_METAL_ENERGY_LUT_ROW} + r0), openpbr_energy_fetch(c1, ${OPENPBR_METAL_ENERGY_LUT_ROW} + r0), fract(cosineIndex)),
-        mix(openpbr_energy_fetch(c0, ${OPENPBR_METAL_ENERGY_LUT_ROW} + r1), openpbr_energy_fetch(c1, ${OPENPBR_METAL_ENERGY_LUT_ROW} + r1), fract(cosineIndex)),
-        fract(roughnessIndex));
+    let h = openpbr_energy_quad(c0, r0, ${OPENPBR_METAL_ENERGY_LUT_ROW});
+    let v = mix(h.xz, h.yw, fract(cosineIndex));
+    return mix(v.x, v.y, fract(roughnessIndex));
 }
 
 fn openpbr_metal_average_energy_complement(alpha: f32) -> f32 {
     let index = clamp(sqrt(alpha) * 31.0, 0.0, 31.0);
     let i0 = i32(floor(index));
-    return mix(openpbr_energy_fetch(i0, ${OPENPBR_METAL_ENERGY_LUT_AVERAGE_ROW}),
-        openpbr_energy_fetch(min(i0 + 1, 31), ${OPENPBR_METAL_ENERGY_LUT_AVERAGE_ROW}), fract(index));
+    let a = textureLoad(openPbrEnergyLut, vec2i(i0, ${OPENPBR_METAL_ENERGY_LUT_AVERAGE_ROW}), 0);
+    return mix(a.x, ${materialHooks.packedEnergyLut ? 'a.y' : `textureLoad(openPbrEnergyLut, vec2i(min(i0 + 1, 31), ${OPENPBR_METAL_ENERGY_LUT_AVERAGE_ROW}), 0).r`}, fract(index));
 }
 
 fn openpbr_extrapolate_energy_complement(value: f32, ior: f32) -> f32 {
@@ -299,7 +191,7 @@ fn openpbr_opaque_energy_complement(
     let value = openpbr_energy_trilinear(
         openpbr_energy_ior_index(ior),
         sqrt(alpha) * 31.0,
-        cosine * 31.0
+        cosine * 31.0, 0
     );
     return openpbr_extrapolate_energy_complement(value, ior);
 }
@@ -307,7 +199,7 @@ fn openpbr_opaque_energy_complement(
 fn openpbr_opaque_average_energy_complement(ior: f32, alpha: f32) -> f32 {
     let value = openpbr_energy_bilinear(
         openpbr_energy_ior_index(ior),
-        sqrt(alpha) * 31.0
+        sqrt(alpha) * 31.0, ${OPENPBR_ENERGY_LUT_AVERAGE_ROW}
     );
     return openpbr_extrapolate_energy_complement(value, ior);
 }
@@ -749,25 +641,7 @@ fn openpbr_eval_subsurface_boundary(
     return vec3f(1.0 - entryFresnel) * INVPI;
 }
 
-fn openpbr_normalize_probabilities(prepared: ptr<function, OpenPbrPreparedBsdf>) {
-    // Keep the loops dynamically bounded: explicit unrolling regresses Metal
-    // rendering performance. The uniform guard is four, covering all lobes.
-    let lobeCount = min(OPENPBR_LOBE_COUNT, i32(rtUniform.loopUnrollGuard * 2u));
-    var total = (*prepared).probabilities[OPENPBR_LOBE_FUZZ];
-    for (var lobe = 1; lobe < lobeCount; lobe++) {
-        total += (*prepared).probabilities[lobe];
-    }
-    if (total <= 1e-8) {
-        for (var lobe = 0; lobe < lobeCount; lobe++) {
-            (*prepared).probabilities[lobe] = 0.0;
-        }
-        return;
-    }
-    let inverseTotal = 1.0 / total;
-    for (var lobe = 0; lobe < lobeCount; lobe++) {
-        (*prepared).probabilities[lobe] *= inverseTotal;
-    }
-}
+${normalizeProbabilitiesWgsl(pairGuides, splitGuide)}
 
 // Adapted from Adobe c91aad1 impl/openpbr_lobe_utils.h and
 // impl/openpbr_bsdf.h::openpbr_prepare_lobes (Apache-2.0).
@@ -963,11 +837,6 @@ ${hasCoatNormals ? /* wgsl */ `    prepared.coatViewLocal = openpbr_to_local(pre
         ),
         material.thinWalled
     );
-    let metalFresnelEstimate = material.specularWeight * openpbr_metal_fresnel(
-        viewCosine,
-        material.baseWeight * material.baseColor,
-        material.specularColor
-    );
     let transmissionFresnel = select(
         openpbr_dielectric_fresnel(viewCosine, prepared.transmissionReflectionIor),
         openpbr_thin_wall_fresnel(openpbr_dielectric_fresnel(viewCosine, prepared.transmissionReflectionIor)),
@@ -978,7 +847,7 @@ ${hasCoatNormals ? /* wgsl */ `    prepared.coatViewLocal = openpbr_to_local(pre
         viewCosine,
         prepared.refractionEtaTOverEtaI
     );
-    let viewEnergyComplement = openpbr_opaque_energy_complement(
+${pairGuides ? '    if (opaqueDielectricWeight > 0.0) {\n' : ''}    let viewEnergyComplement = openpbr_opaque_energy_complement(
         prepared.specularEtaTOverEtaI,
         prepared.specularAlpha,
         viewCosine
@@ -989,7 +858,7 @@ ${hasCoatNormals ? /* wgsl */ `    prepared.coatViewLocal = openpbr_to_local(pre
     );
     prepared.diffuseSpecularEnergyCompensation = viewEnergyComplement
         / max(averageEnergyComplement, 1e-12);
-
+${pairGuides ? '    }\n' : ''}
     prepared.probabilities[OPENPBR_LOBE_FUZZ] = prepared.weights[OPENPBR_LOBE_FUZZ]
         * openpbr_luminance(material.fuzzColor)
         * max(openpbr_fuzz_directional_albedo(
@@ -1005,21 +874,23 @@ ${hasCoatNormals ? /* wgsl */ `    prepared.coatViewLocal = openpbr_to_local(pre
         prepared.coatBaseScale = openpbr_coat_passage(material, ${hasCoatNormals ? 'coatViewCosine' : 'viewCosine'})
             * (1.0 - prepared.weights[OPENPBR_LOBE_COAT] * coatEnergy) * openpbr_coat_darkening(prepared);
     }
-    prepared.probabilities[OPENPBR_LOBE_METAL] = prepared.weights[OPENPBR_LOBE_METAL]
-        * openpbr_luminance(metalFresnelEstimate);
-    prepared.metalMsScale = vec3f(0.0);
-    prepared.metalMsFactor = 0.0;
-    prepared.metalMsProbability = 0.0;
-    // Reference suppresses loss below roughness .04 and uses the original
-    // isotropic alpha even when the single-scattering lobe is anisotropic.
-    if ((material.specularRoughness >= 0.04) & (prepared.weights[OPENPBR_LOBE_METAL] > 0.0)) {
-        let averageFresnel = openpbr_metal_average_fresnel(material.baseWeight * material.baseColor, material.specularColor);
-        prepared.metalMsScale = material.specularWeight * averageFresnel * averageFresnel;
-        let viewLoss = openpbr_metal_energy_complement(prepared.specularAlpha, viewCosine);
-        prepared.metalMsFactor = viewLoss / max(openpbr_metal_average_energy_complement(prepared.specularAlpha), 1e-12);
-        let msEstimate = prepared.weights[OPENPBR_LOBE_METAL] * openpbr_luminance(prepared.metalMsScale) * viewLoss;
-        prepared.probabilities[OPENPBR_LOBE_METAL] += msEstimate;
-        prepared.metalMsProbability = msEstimate / max(prepared.probabilities[OPENPBR_LOBE_METAL], 1e-12);
+    if (material.baseMetalness > 0.0) {
+        let metalColor = material.baseWeight * material.baseColor;
+        let metalFresnelEstimate = material.specularWeight
+            * openpbr_metal_fresnel(viewCosine, metalColor, material.specularColor);
+        prepared.probabilities[OPENPBR_LOBE_METAL] = prepared.weights[OPENPBR_LOBE_METAL]
+            * openpbr_luminance(metalFresnelEstimate);
+        // Reference suppresses loss below roughness .04 and uses the original
+        // isotropic alpha even when the single-scattering lobe is anisotropic.
+        if (material.specularRoughness >= 0.04) {
+            let averageFresnel = openpbr_metal_average_fresnel(metalColor, material.specularColor);
+            prepared.metalMsScale = material.specularWeight * averageFresnel * averageFresnel;
+            let viewLoss = openpbr_metal_energy_complement(prepared.specularAlpha, viewCosine);
+            prepared.metalMsFactor = viewLoss / max(openpbr_metal_average_energy_complement(prepared.specularAlpha), 1e-12);
+            let msEstimate = prepared.weights[OPENPBR_LOBE_METAL] * openpbr_luminance(prepared.metalMsScale) * viewLoss;
+            prepared.probabilities[OPENPBR_LOBE_METAL] += msEstimate;
+            prepared.metalMsProbability = msEstimate / max(prepared.probabilities[OPENPBR_LOBE_METAL], 1e-12);
+        }
     }
     prepared.probabilities[OPENPBR_LOBE_SPECULAR] = prepared.weights[OPENPBR_LOBE_SPECULAR]
         * openpbr_luminance(dielectricFresnelEstimate);
@@ -1089,10 +960,11 @@ fn openpbr_substrate_fresnel(prepared: OpenPbrPreparedBsdf, cosine: f32, reflect
     return mix(opaqueFresnel, transFresnel, nonOpaque);
 }
 
-fn openpbr_eval_prepared_lobe(
+fn openpbr_eval_prepared_lobe_mode(
     prepared: OpenPbrPreparedBsdf,
     lightDirection: vec3f,
     allowedLobe: i32,
+    includeProjectedCosine: bool,
     pdf: ptr<function, f32>
 ) -> vec3f {
     let material = prepared.material;
@@ -1120,11 +992,11 @@ ${hasCoatNormals ? /* wgsl */ `
     var response = vec3f(0.0);
     *pdf = 0.0;
     var lobePdf = 0.0;
-    let allowAll = allowedLobe < 0;
-    let allowFuzz = allowAll | (allowedLobe == OPENPBR_LOBE_FUZZ);
-    let allowCoat = allowAll | (allowedLobe == OPENPBR_LOBE_COAT);
-    let allowMetal = allowAll | (allowedLobe == OPENPBR_LOBE_METAL);
-    let allowSpecular = allowAll | (allowedLobe == OPENPBR_LOBE_SPECULAR);
+    let allowAll = ${radianceOutputs ? 'allowedLobe == -1' : 'allowedLobe < 0'};
+    let allowFuzz = allowAll${radianceOutputs ? ' | (allowedLobe == -2)' : ''} | (allowedLobe == OPENPBR_LOBE_FUZZ);
+    let allowCoat = allowAll${radianceOutputs ? ' | (allowedLobe == -2)' : ''} | (allowedLobe == OPENPBR_LOBE_COAT);
+    let allowMetal = allowAll${radianceOutputs ? ' | (allowedLobe == -2)' : ''} | (allowedLobe == OPENPBR_LOBE_METAL);
+    let allowSpecular = allowAll${radianceOutputs ? ' | (allowedLobe == -2)' : ''} | (allowedLobe == OPENPBR_LOBE_SPECULAR);
     let allowTransmission = allowAll | (allowedLobe == OPENPBR_LOBE_TRANSMISSION);
     let allowDiffuse = allowAll | (allowedLobe == OPENPBR_LOBE_DIFFUSE);
     let allowSubsurface = allowAll | (allowedLobe == OPENPBR_LOBE_SUBSURFACE);
@@ -1147,11 +1019,11 @@ ${hasCoatNormals ? /* wgsl */ `
     if (evaluateDielectric) {
         fresnels[0] = vec3f(openpbr_substrate_fresnel(prepared, dielectricViewHalf, reflection));
     }
-    if (evaluateMetal) {
+    if (evaluateMetal && HAS_THIN_FILM) {
         fresnels[1] = openpbr_metal_fresnel(viewHalf, material.baseWeight * material.baseColor, material.specularColor);
     }
     if (HAS_THIN_FILM & (material.thinFilmWeight > 0.0)) {
-        let wavelengths = vec3f(620.0, 540.0, 450.0);
+        let wavelengths = ${filmWavelengthsWgsl};
         // Dielectric and conductor substrates share one complete optical graph.
         for (var substrate = 0u; substrate < (rtUniform.loopUnrollGuard >> 1u); substrate++) {
             if (!select(evaluateDielectric, evaluateMetal, substrate == 1u)) { continue; }
@@ -1170,14 +1042,16 @@ ${hasCoatNormals ? /* wgsl */ `
         }
     }
     let substrateFresnel = fresnels[0];
-    let diffuseSpecularEnergyCompensation =
+${pairGuides ? /* wgsl */ `    var diffuseSpecularEnergyCompensation = 0.0;
+    if ((prepared.weights[OPENPBR_LOBE_DIFFUSE] > 0.0) | (prepared.weights[OPENPBR_LOBE_SUBSURFACE] > 0.0)) {
+        ` : '    let '}diffuseSpecularEnergyCompensation =
         prepared.diffuseSpecularEnergyCompensation
         * openpbr_opaque_energy_complement(
             prepared.specularEtaTOverEtaI,
             prepared.specularAlpha,
             abs(lightLocal.z)
         );
-
+${pairGuides ? '    }\n' : ''}
 ${hasCoatNormals ? /* wgsl */ `
     // Each lobe retains its own shading hemisphere; topology is geometric.
     if (!independentCoat | ((lightLocal.z != 0.0) & (reflection == geometricReflection))) {
@@ -1228,7 +1102,9 @@ ${hasCoatNormals ? /* wgsl */ `
         }
 
         if ((prepared.weights[OPENPBR_LOBE_METAL] > 0.0) & allowMetal) {
-            let fresnel = material.specularWeight * fresnels[1];
+            // Without thin film the conductor Fresnel is only needed here.
+            let fresnel = material.specularWeight * select(
+                openpbr_metal_fresnel(viewHalf, material.baseWeight * material.baseColor, material.specularColor), fresnels[1], HAS_THIN_FILM);
             response += prepared.weights[OPENPBR_LOBE_METAL] * openpbr_eval_microfacet_reflection(
                 material,
                 viewLocal,
@@ -1336,7 +1212,7 @@ ${hasCoatNormals ? /* wgsl */ `    } // base hemisphere support` : ''}
     }
 ${hasCoatNormals ? /* wgsl */ `
     // Values are BSDF*cos in world solid angle before the frames are combined.
-    if (independentCoat) { response *= abs(lightLocal.z); }
+    if (independentCoat & includeProjectedCosine) { response *= abs(lightLocal.z); }
 ` : ''}
 
 ${hasAnisotropyDirections ? /* wgsl */ `
@@ -1362,7 +1238,7 @@ ${hasAnisotropyDirections ? /* wgsl */ `
         coatMaterial.alphaX = coatAlpha.x;
         coatMaterial.alphaY = coatAlpha.y;
         if (allowCoat) {
-            response += prepared.weights[OPENPBR_LOBE_COAT]${hasCoatNormals ? ' * select(1.0, max(coatLightCosine, 0.0), independentCoat)' : ''} * openpbr_eval_microfacet_reflection(
+            response += prepared.weights[OPENPBR_LOBE_COAT]${hasCoatNormals ? ' * select(1.0, max(coatLightCosine, 0.0), independentCoat & includeProjectedCosine)' : ''} * openpbr_eval_microfacet_reflection(
                 coatMaterial,
                 coatView,
                 coatLight,
@@ -1384,7 +1260,7 @@ ${hasAnisotropyDirections ? /* wgsl */ `
         coatMaterial.alphaX = coatAlpha.x;
         coatMaterial.alphaY = coatAlpha.y;
         if (allowCoat) {
-            response += prepared.weights[OPENPBR_LOBE_COAT]${hasCoatNormals ? ' * select(1.0, max(coatLightCosine, 0.0), independentCoat)' : ''} * openpbr_eval_microfacet_reflection(
+            response += prepared.weights[OPENPBR_LOBE_COAT]${hasCoatNormals ? ' * select(1.0, max(coatLightCosine, 0.0), independentCoat & includeProjectedCosine)' : ''} * openpbr_eval_microfacet_reflection(
                 coatMaterial,
                 viewLocal,
                 lightLocal,
@@ -1407,7 +1283,7 @@ ${hasAnisotropyDirections ? /* wgsl */ `
             vec3f(1.0 - prepared.weights[OPENPBR_LOBE_FUZZ] * fuzzAlbedo)
         );
         if (allowFuzz) {
-            response += prepared.weights[OPENPBR_LOBE_FUZZ]${hasCoatNormals ? ' * select(1.0, max(lightLocal.z, 0.0), independentCoat)' : ''} * openpbr_eval_fuzz(
+            response += prepared.weights[OPENPBR_LOBE_FUZZ]${hasCoatNormals ? ' * select(1.0, max(lightLocal.z, 0.0), independentCoat & includeProjectedCosine)' : ''} * openpbr_eval_fuzz(
                 material,
                 viewLocal,
                 lightLocal,
@@ -1417,7 +1293,7 @@ ${hasAnisotropyDirections ? /* wgsl */ `
         }
     }
 
-    return response * ${hasCoatNormals ? 'select(abs(lightLocal.z), 1.0, independentCoat)' : 'abs(lightLocal.z)'};
+    return response * ${hasCoatNormals ? 'select(select(1.0, abs(lightLocal.z), includeProjectedCosine), 1.0, independentCoat & includeProjectedCosine)' : 'select(1.0, abs(lightLocal.z), includeProjectedCosine)'};
 }
 
 fn openpbr_eval_prepared(
@@ -1428,11 +1304,39 @@ fn openpbr_eval_prepared(
     return openpbr_eval_prepared_lobe(prepared, lightDirection, -1, pdf);
 }
 
+// Keep the established four-argument entry point for shared native WGSL callers.
+fn openpbr_eval_prepared_lobe(
+    prepared: OpenPbrPreparedBsdf,
+    lightDirection: vec3f,
+    allowedLobe: i32,
+    pdf: ptr<function, f32>
+) -> vec3f {
+    return openpbr_eval_prepared_lobe_mode(prepared, lightDirection, allowedLobe, true, pdf);
+}
+
+// Photon density estimates integrate the BSDF against stored surface flux.
+// Return the BSDF without the projected light cosine already used by path tracing.
+fn openpbr_eval_prepared_area(
+    prepared: OpenPbrPreparedBsdf,
+    lightDirection: vec3f,
+    pdf: ptr<function, f32>
+) -> vec3f {
+    return openpbr_eval_prepared_lobe_mode(prepared, lightDirection, -1, false, pdf);
+}
 
 
 
 
-fn openpbr_eval(
+
+${radianceOutputs ? `fn openpbr_eval_prepared_specular(
+    prepared: OpenPbrPreparedBsdf,
+    lightDirection: vec3f,
+) -> vec3f {
+    var ignoredPdf = 0.0;
+    return openpbr_eval_prepared_lobe(prepared, lightDirection, -2, &ignoredPdf);
+}
+
+` : ''}fn openpbr_eval(
     tangent: vec3f,
     material: OpenPbrResolvedMaterial,
     viewDirection: vec3f,
@@ -1457,7 +1361,7 @@ fn openpbr_sample_direction(
     prepared: OpenPbrPreparedBsdf, randomSamples: vec3f,
     lightDirection: ptr<function, vec3f>, isTransmissionEvent: ptr<function, bool>,
     sampledLobeRoughness: ptr<function, f32>, sampledLobeSpecular: ptr<function, bool>,
-    sampledLobeDiffuse: ptr<function, bool>, sampledLobeIndex: ptr<function, u32>
+    sampledLobeDiffuse: ptr<function, bool>, sampledLobeIndex: ptr<function, u32>${pairGuides ? ', sampledMs: ptr<function, bool>' : ''}
 ) -> bool {
     let material = prepared.material;
     let viewLocal = prepared.viewLocal;
@@ -1576,7 +1480,7 @@ ${hasCoatNormals ? /* wgsl */ `
         // two dimensions; rand.x selects and remaps the reference hemisphere.
         let msDraw = (lobeSample - cdf[OPENPBR_LOBE_SPECULAR]) / max(prepared.probabilities[OPENPBR_LOBE_TRANSMISSION], 1e-12);
         if ((prepared.dielectricMsProbability > 0.0) & (msDraw < prepared.dielectricMsProbability)) {
-            let ratio = prepared.dielectricMsReflectionRatio;
+${pairGuides ? '            *sampledMs = true;\n' : ''}            let ratio = prepared.dielectricMsReflectionRatio;
             let reflectMs = randomX < ratio;
             var z: f32;
             if (reflectMs) { z = min(randomX / ratio, 0.99999994); }
@@ -1675,15 +1579,13 @@ fn openpbr_sample_prepared(
     // half vector normalizes light + eta * view, which is zero for straight
     // transmission. Resolve the physically null boundary as a discrete,
     // unit-throughput continuation instead of losing the path to NaNs.
-    if (!prepared.material.thinWalled &
-        (abs(prepared.material.relativeIor - 1.0) <= 1e-6) &
-        (prepared.probabilities[OPENPBR_LOBE_TRANSMISSION] >= 1.0 - 1e-6)) {
+    if (${nullBoundaryTest('prepared', '        ')}) {
         *lightDirection = openpbr_to_world(
             prepared.basis,
             -prepared.viewLocal
         );
         let nullBoundaryTint = openpbr_transmission_tint(prepared.material)
-            * openpbr_coat_base_scale(prepared, ${hasCoatNormals ? 'select(-prepared.viewLocal.z, dot(prepared.coatBasis.normal, *lightDirection), prepared.material.coatNormalEnabled)' : '-prepared.viewLocal.z'});
+            * openpbr_coat_base_scale(prepared, ${nullBoundaryCosine(hasCoatNormals, '*lightDirection')});
         *pdf = 1.0;
         *marginalPdf = 1.0;
         *fullResponse = nullBoundaryTint;
@@ -1694,9 +1596,9 @@ fn openpbr_sample_prepared(
         *sampledLobeIndex = u32(OPENPBR_LOBE_TRANSMISSION);
         return nullBoundaryTint;
     }
-    if (!openpbr_sample_direction(prepared, randomSamples, lightDirection,
+${pairGuides ? '    var sampledMs: bool;\n' : ''}    if (!openpbr_sample_direction(prepared, randomSamples, lightDirection,
         isTransmissionEvent, sampledLobeRoughness, sampledLobeSpecular,
-        sampledLobeDiffuse, sampledLobeIndex)) { return vec3f(0.0); }
+        sampledLobeDiffuse, sampledLobeIndex${pairGuides ? ', &sampledMs' : ''})) { return vec3f(0.0); }
     let response = openpbr_eval_prepared(prepared, *lightDirection, pdf);
     *marginalPdf = *pdf;
     *fullResponse = response;

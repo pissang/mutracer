@@ -21,7 +21,7 @@ const terminalInputTypes = {
     fuzzWeight: 'float', fuzzColor: 'color3', fuzzRoughness: 'float', coatWeight: 'float', coatColor: 'color3',
     coatRoughness: 'float', coatAnisotropy: 'float', coatIor: 'float', coatDarkening: 'float',
     thinFilmWeight: 'float', thinFilmThickness: 'float', thinFilmIor: 'float',
-    opacity: 'float', emissionColor: 'color3', emissionLuminance: 'float', normal: 'vector3'
+    opacity: 'float', emissionColor: 'color3', emissionLuminance: 'float', normal: 'vector3', coatNormal: 'vector3', shadowOpacity: 'float'
 } as const satisfies Record<string, Type>;
 /** Connectable OpenPBR inputs, including compatibility aliases. */
 export type MaterialGraphTerminalName = keyof typeof terminalInputTypes | keyof typeof terminalInputAliases;

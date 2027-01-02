@@ -10,16 +10,22 @@ export const borrowedAovRevision = new WeakMap<GPUTexture, number>();
 /** One target's optional AOV allocations and accepted frame history. */
 export class WGPUAov {
   readonly history = new AovHistory();
-  width = 0; height = 0; samples = 0; centerReady = false; compact = false; primary = false;
+  width = 0; height = 0; samples = 0; centerReady = false; compact = false; primary = false; reflections = false;
   private revision = 0;
+  private scenePrimitives?: Uint32Array;
+  private scenePrimitiveOffset = 0;
   private readonly borrowed = new Map<AovKind, {image: GPUTexture; pipeline: GPUComputePipeline | GPURenderPipeline; samples: number; revision: number}>();
   accumulation?: GPUBuffer; center?: GPUBuffer; previousCenter?: GPUBuffer; scene?: GPUBuffer;
   frame?: AovFrameSnapshot;
+  private viewport?: WGPUAov;
+  // Borrowed from the ray-trace target. Only the target owns its lifetime.
+  private viewportMaterial?: GPUBufferBinding;
+  get accumulationBinding(): GPUBufferBinding {
+    return this.viewportMaterial ?? {buffer: this.accumulation!};
+  }
   private displayPipeline?: GPUComputePipeline;
   private displayTexture?: GPUTexture;
   private readonly resolvePipelines = new Map<string, GPUComputePipeline>();
-  private scenePrimitives?: Uint32Array;
-  private scenePrimitiveOffset = 0;
   private snapshotGeneration = 0;
   private readonly snapshotPool = new Map<AovKind, GPUBuffer>();
   private readonly snapshotLeases = new WeakMap<GPUBuffer, {kind: AovKind; generation: number}>();
@@ -28,37 +34,58 @@ export class WGPUAov {
   private resolveCode(code: string) {
     return this.compact ? compactAovResolveCode(code) : code;
   }
+  /** The viewport pass can share this allocation until public AOVs are requested. */
+  get viewportCapture(): WGPUAov { return this.viewport ?? this; }
+  renderBoth(render: (target: WGPUAov, viewport: boolean) => boolean): boolean {
+    if (!render(this, false)) return false;
+    this.viewport ??= new WGPUAov(this.device);
+    return render(this.viewport, true);
+  }
+  releaseViewport() { this.viewport?.dispose(); this.viewport = undefined; }
+  captureRecords() {
+    if (!this.center || !this.viewportMaterial || !this.primary || this.compact || !this.samples) {
+      throw new Error('Direct temporal capture requires full-resolution primary and accumulated AOV records.');
+    }
+    return {center: this.center, material: this.viewportMaterial, samples: this.samples};
+  }
   reset() {
+    this.viewport?.reset();
     this.revision++;
     if (!this.compact && this.centerReady && this.center && this.previousCenter) {
       const encoder=this.device.createCommandEncoder();encoder.copyBufferToBuffer(this.center,0,this.previousCenter,0,this.previousCenter.size);this.device.queue.submit([encoder.finish()]);
     }
     this.samples = 0; this.centerReady = false; this.frame = undefined; }
-  resize(width: number, height: number, compact = false, primary = false) {
-    if (width === this.width && height === this.height && compact === this.compact) {
-      if (primary === this.primary) return;
+  resize(width: number, height: number, compact = false, primary = false, reflections = false, viewport?: GPUBufferBinding) {
+    const centerStride = AOV_LAYOUT.centerBytes + (primary ? AOV_LAYOUT.primaryBytes : 0) + (reflections ? 32 : 0);
+    const stride = compact ? 24 : AOV_LAYOUT.accumulatedBytes;
+    const bytes = width * height * Math.max(stride, compact ? 0 : centerStride);
+    if (bytes > Math.min(this.device.limits.maxStorageBufferBindingSize, this.device.limits.maxBufferSize)) {
+      throw new RangeError('AOV accumulation exceeds device buffer limits');
+    }
+    if (width === this.width && height === this.height && compact === this.compact && viewport?.buffer === this.viewportMaterial?.buffer) {
+      if (primary === this.primary && reflections === this.reflections) return;
       // A selection change keeps the same view and motion correspondence.
       this.reset();
       const oldCenter = this.center!;
-      this.center = this.device.createBuffer({label: 'AOV center', size: width * height * (AOV_LAYOUT.centerBytes + (primary ? AOV_LAYOUT.primaryBytes : 0)),
+      this.center = this.device.createBuffer({label: 'AOV center', size: width * height * centerStride,
         usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST | GPUBufferUsage.COPY_SRC});
       const encoder = this.device.createCommandEncoder();
       encoder.copyBufferToBuffer(oldCenter, 0, this.center, 0, width * height * AOV_LAYOUT.centerBytes);
       this.device.queue.submit([encoder.finish()]);
       void this.device.queue.onSubmittedWorkDone().catch(() => undefined).then(() => oldCenter.destroy());
-      this.primary = primary; this.displayPipeline = undefined;
+      this.primary = primary; this.reflections = reflections; this.displayPipeline = undefined;
       return;
     }
-    const stride = compact ? 24 : Math.max(AOV_LAYOUT.accumulatedBytes, AOV_LAYOUT.centerBytes + (primary ? AOV_LAYOUT.primaryBytes : 0));
-    if (width*height*stride>this.device.limits.maxStorageBufferBindingSize || width*height*stride>this.device.limits.maxBufferSize) throw new RangeError('AOV accumulation exceeds device buffer limits');
-    this.dispose(); this.history.clear(); this.reset(); this.width = width; this.height = height; this.compact = compact; this.primary = primary; this.displayPipeline = undefined;
+    this.dispose(); this.history.clear(); this.reset(); this.width = width; this.height = height; this.compact = compact; this.primary = primary; this.reflections = reflections; this.displayPipeline = undefined;
     const usage = GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST | GPUBufferUsage.COPY_SRC;
-    this.accumulation = this.device.createBuffer({label: 'AOV accumulation', size: width * height * stride, usage});
-    this.previousCenter = this.device.createBuffer({label: 'Previous AOV center', size: compact ? 32 : width*height*AOV_LAYOUT.centerBytes, usage});
-    this.center = this.device.createBuffer({label: 'AOV center', size: compact ? 32 : width * height * (AOV_LAYOUT.centerBytes + (primary ? AOV_LAYOUT.primaryBytes : 0)), usage});
+    this.viewportMaterial = viewport;
+    this.accumulation = viewport ? undefined : this.device.createBuffer({label: 'AOV accumulation', size: width * height * stride, usage});
+    this.previousCenter = viewport ? undefined : this.device.createBuffer({label: 'Previous AOV center', size: compact ? 32 : width*height*AOV_LAYOUT.centerBytes, usage});
+    this.center = this.device.createBuffer({label: 'AOV center', size: compact ? 32 : width * height * centerStride, usage});
   }
   setScene(words: Uint32Array, primitiveIds?: Uint32Array) {
-    const bytes = words.byteLength + (primitiveIds?.byteLength ?? 0);
+    const primitiveOffset = words[17] * Uint32Array.BYTES_PER_ELEMENT;
+    const bytes = Math.max(words.byteLength, primitiveOffset + (primitiveIds?.byteLength ?? 0));
     if (bytes > this.device.limits.maxStorageBufferBindingSize) throw new RangeError('AOV scene metadata exceeds device storage binding limit');
     let replaced = false;
     if (!this.scene || this.scene.size < bytes) {
@@ -66,16 +93,15 @@ export class WGPUAov {
       this.scene = this.device.createBuffer({label: 'AOV identities/history', size: Math.max(16, bytes), usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST});
       replaced = true;
     }
-    this.device.queue.writeBuffer(this.scene, 0, words);
-    // Primitive-cache arrays are immutable. Camera, material and rigid edits
-    // update only the prefix; topology/storage replacements change the tail's
-    // identity, and instance/material counts can move its byte offset.
-    if (primitiveIds && (replaced || this.scenePrimitives !== primitiveIds || this.scenePrimitiveOffset !== words.byteLength)) {
-      this.device.queue.writeBuffer(this.scene, words.byteLength, primitiveIds);
+    this.device.queue.writeBuffer(this.scene, 0, words.subarray(0, primitiveOffset / 4));
+    if (primitiveIds && (replaced || this.scenePrimitives !== primitiveIds || this.scenePrimitiveOffset !== primitiveOffset)) {
+      this.device.queue.writeBuffer(this.scene, primitiveOffset, primitiveIds);
     }
-    this.scenePrimitives = primitiveIds; this.scenePrimitiveOffset = words.byteLength;
+    const snapshotOffset = primitiveOffset + (primitiveIds?.byteLength ?? 0);
+    if (words.byteLength > snapshotOffset) this.device.queue.writeBuffer(this.scene, snapshotOffset, words.subarray(snapshotOffset / 4));
+    this.scenePrimitives = primitiveIds; this.scenePrimitiveOffset = primitiveOffset;
   }
-  get bytes() { return (this.accumulation?.size ?? 0) + (this.center?.size ?? 0) + (this.previousCenter?.size ?? 0) + (this.scene?.size ?? 0) + (this.displayTexture ? this.width*this.height*8 : 0) + [...this.borrowed.values()].reduce((bytes, entry) => bytes + textureBytes(entry.image), 0) + [...this.snapshotBuffers].reduce((bytes, buffer) => bytes + buffer.size, 0); }
+  get bytes(): number { return (this.viewport?.bytes ?? 0) + (this.accumulation?.size ?? 0) + (this.center?.size ?? 0) + (this.previousCenter?.size ?? 0) + (this.scene?.size ?? 0) + (this.displayTexture ? this.width*this.height*8 : 0) + [...this.borrowed.values()].reduce((bytes, entry) => bytes + textureBytes(entry.image), 0) + [...this.snapshotBuffers].reduce((bytes, buffer) => bytes + buffer.size, 0); }
   snapshot(kinds: readonly AovKind[]): Partial<Record<AovKind,GPUBuffer>> {
     if(!this.accumulation || !this.center || !this.samples) throw new Error('AOV output is not ready');
     const device = this.device;
@@ -224,9 +250,9 @@ export class WGPUAov {
         // Tracing uses OpenGL camera coordinates; API images are top row first.
         const pixel = ((this.height-1-y)*this.width+x), o = pixel * (center ? 8 : 16);
         if (kind === 'id') data.set(u.subarray(o, o+4), target);
-        else if (kind === 'motion') data.set([f[o+4],f[o+5],0,f[o+7]], target);
+        else if (kind === 'motion') data.set([f[o+4],f[o+5],f[o+7],f[o+7]!==0?3:0], target);
         else if (center) {
-          const tail = o + this.width*this.height*8, alpha = f[tail+7];
+          const tail = o + this.width*this.height*8, alpha = Number(f[tail+7] > 0);
           if (kind === 'centerDepth') data.set([f[tail+3],0,0,alpha], target);
           else { const lane = tail + (kind === 'centerPosition' ? 4 : 0);
             data.set([f[lane],f[lane+1],f[lane+2],alpha], target); }
@@ -245,14 +271,16 @@ export class WGPUAov {
     } finally { if (staging.mapState === 'mapped') staging.unmap(); staging.destroy(); }
   }
   dispose() {
+    this.releaseViewport();
     const borrowed = [...this.borrowed.values()];this.borrowed.clear();
     const texture=this.displayTexture;this.displayTexture=undefined;
-    this.scenePrimitives = undefined; this.scenePrimitiveOffset = 0;
     this.snapshotGeneration++;
     const pooled = [...this.snapshotPool.values()]; this.snapshotPool.clear();
     pooled.forEach(buffer => this.snapshotBuffers.delete(buffer));
     const buffers=[this.accumulation,this.center,this.scene,this.previousCenter,...pooled];
     this.accumulation=this.center=this.scene=this.previousCenter=undefined;
+    this.viewportMaterial = undefined;
+    this.scenePrimitives=undefined;this.scenePrimitiveOffset=0;
     void this.device.queue.onSubmittedWorkDone().catch(()=>undefined).then(()=>{borrowed.forEach(entry=>entry.image.destroy());texture?.destroy();buffers.forEach(buffer=>buffer?.destroy());});
   }
 }

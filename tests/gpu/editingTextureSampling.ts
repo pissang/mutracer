@@ -3,7 +3,6 @@ import UdimTexture from '../../src/scene/UdimTexture.js';
 import Material from '../../src/scene/OpenPBRMaterial.js';
 import MaterialTable from '../../src/renderer/MaterialTable.js';
 import {createMaterialBufferWgsl} from '../../src/renderer/wgsl/chunks/materialBuffer.wgsl.js';
-import {constants} from '../../src/renderer/webgl.js';
 
 /** Compare the universal filter with the unchanged scalar filter, including
  * coordinates outside the image, mixed wrap axes, narrow images and UDIMs. */
@@ -32,17 +31,17 @@ export async function runEditingTextureSampling(identifiers: readonly (readonly 
       const transformed = new UdimTexture([{udim: 1001, image: image(2, 2)}, {udim: 1003, image: image(3, 1)}]);
       transformed.uvScale = [2, 1]; transformed.uvOffset = [1, 0]; textures.push(transformed);
       const table = new MaterialTable(textures.map(map => new Material({map})), []), maps = table.texture!;
-      const half = maps.storageType === constants.HALF_FLOAT;
+      const half = maps.format === 'rgba16float';
       if (half !== floating) throw Error('Unexpected sampler fixture storage format');
       const texture = device.createTexture({format: half ? 'rgba16float' : 'rgba8unorm',
         size: [maps.width, maps.height, Math.max(2, maps.source!.length)],
         usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST | GPUTextureUsage.RENDER_ATTACHMENT});
       const buffers: GPUBuffer[] = [];
       try {
-        maps.source!.forEach((source: HTMLCanvasElement, layer: number) => {
+        maps.source!.forEach((source, layer: number) => {
           if (isTextureDataSource(source)) device.queue.writeTexture({texture, origin: [0, 0, layer]}, source.data,
             {bytesPerRow: source.width * (half ? 8 : 4)}, [source.width, source.height]);
-          else device.queue.copyExternalImageToTexture({source}, {texture, origin: [0, 0, layer]}, [maps.width, maps.height]);
+          else device.queue.copyExternalImageToTexture({source: source as HTMLCanvasElement | OffscreenCanvas}, {texture, origin: [0, 0, layer]}, [maps.width, maps.height]);
         });
         const data = table.bufferData, count = Math.max(20, Math.ceil(data.mapInfo.length / 40) * 10);
         if (data.diffuseMapIndex.some(index => index < 0)) throw Error('Missing sampler test texture');

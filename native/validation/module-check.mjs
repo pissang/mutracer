@@ -1,4 +1,4 @@
-import {spawnCompiler} from '../scripts/compiler.mjs';
+import {scriptcVersion,spawnCachedCompiler} from '../scripts/compiler.mjs';
 import { mkdirSync, writeFileSync, existsSync, rmSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -8,6 +8,7 @@ import { archiveName } from '../scripts/platform.mjs';
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
 const importRoot = root.replaceAll('\\', '/');
 const output = resolve(root, process.env.MUTRACER_NATIVE_OUTPUT ?? '.native-build', 'modules');
+rmSync(resolve(output, 'summary.json'), {force: true});
 const compiler = process.env.MUTRACER_SCRIPTC ?? 'scriptc';
 mkdirSync(output, { recursive: true });
 // Keep compiler entries inside the project so its Node typings are resolved;
@@ -32,18 +33,19 @@ export function run(bytes: Uint8Array): Uint8Array { return new Uint8Array(new M
   // needs their values in the graph to lower class-typed sampler parameters.
   ['lights', 'src/renderer/lightCore.ts', null, 'native/tests/modules/lights.ts', 'lightParameters'],
   ['shader-generation', 'src/renderer/wgsl/rayTrace.compute.ts', null, 'native/tests/modules/shader-generation.ts', 'shaderParameters'],
-  ['displacement', 'src/renderer/displacementPreparation.ts', null, 'native/tests/modules/displacement.ts', 'displacementParameters'],
+  // Cover the full module with the concrete MaterialState used by its byte adapter.
+  ['displacement', 'native/tests/modules/displacement.ts', null, 'native/tests/modules/displacement.ts', 'displacementParameters'],
   ['ies', 'src/scene/IESProfile.ts', null, 'native/tests/modules/ies.ts', 'iesParameters'],
   ['sampling', 'src/renderer/sampling.ts', null, 'native/src/sampling-core.ts', 'samplingParameters']
 ];
 function invoke(name, args) {
-  const result = spawnCompiler(compiler, args, { cwd: root, encoding: 'utf8', maxBuffer: 32 * 1024 * 1024, timeout: 90_000 });
+  const result = spawnCachedCompiler(compiler, args, { cwd: root, encoding: 'utf8', maxBuffer: 32 * 1024 * 1024, timeout: 90_000 });
   writeFileSync(resolve(output, `${name}.stdout`), result.stdout ?? '');
   writeFileSync(resolve(output, `${name}.stderr`), result.stderr ?? '');
   return result;
 }
 const version = invoke('version', ['--version']);
-if (version.status !== 0 || version.stdout.trim() !== '0.4.4') throw new Error('Module probes require scriptc 0.4.4');
+if (version.status !== 0 || version.stdout.trim() !== scriptcVersion) throw new Error(`Module probes require scriptc ${scriptcVersion}`);
 const results = [];
 for (const [name, source, wrapper, providedEntry, providedExport] of modules) {
   console.log(`Module ${name}: coverage...`);
@@ -70,11 +72,11 @@ for (const [name, source, wrapper, providedEntry, providedExport] of modules) {
     rmSync(artifact, { force: true });
     const build = invoke(`${name}-build`, ['build', '--lib', '--profile', profile, '-o', artifact]);
     record.archive = { attempted: true, passed: build.status === 0 && existsSync(artifact), exitCode: build.status,
-      error: build.error?.message, artifact };
+      error: build.error?.message, cache: build.cache, artifact };
   }
   record.status = coverage.passed && record.archive.passed ? 'archive-built' : 'blocked';
   results.push(record);
-  writeFileSync(resolve(output, 'summary.json'), JSON.stringify({ compiler: '0.4.4', results,
+  writeFileSync(resolve(output, 'summary.json'), JSON.stringify({ compiler: scriptcVersion, results,
     scope: 'Coverage counts all error scopes in every listed source graph, including the portable material/light model entries. The browser MaterialTable remains a separate diagnostic target. Archives expose representative byte adapters; they do not certify every public API or runtime behavior.',
     wholeLibraryNative: false }, null, 2) + '\n');
   console.log(`Module ${name}: ${record.status}${coverage.errorSites !== undefined ? ` (${coverage.errorSites} error sites)` : ''}`);

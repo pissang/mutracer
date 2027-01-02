@@ -3,8 +3,8 @@ import {
   createPlaneGeometry
 } from '../../src/main.js';
 
-type Backend = 'webgpu' | 'webgl';
-const backend: Backend = location.search.includes('webgl') ? 'webgl' : 'webgpu';
+type Backend = 'webgpu';
+const backend: Backend = 'webgpu';
 
 async function capture() {
   const canvas = document.createElement('canvas'); document.body.append(canvas);

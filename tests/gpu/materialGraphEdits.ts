@@ -9,7 +9,7 @@ function chain(count: number, value = 0.02) {
     nodes.push({ id: 'out', category: 'convert', type: 'color3', inputs: { in: { type: 'float', connection: { node: `n${count - 1}` } } } });
     return new MaterialGraph({ nodes, terminal: { emissionColor: { node: 'out' } } });
 }
-async function sharing(backend: 'webgpu' | 'webgl', count: () => number) {
+async function sharing(backend: 'webgpu', count: () => number) {
     const engine = new Engine({ backend, canvas: document.createElement('canvas') });
     engine.display.setSize(32, 32);
     const geometry = createPlaneGeometry(1, 1, 'vertical'), materials = Array.from({ length: 70 }, (_, i) => new OpenPBRMaterial({ graph: chain(i % 19 + 1, 0.01 + i * 0.001), unlit: true, emissionLuminance: 1 }));

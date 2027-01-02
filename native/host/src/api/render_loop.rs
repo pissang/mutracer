@@ -2,9 +2,12 @@
 //! `RenderLoop._tick` and `progressiveScheduler.ts`. The host drives it: call
 //! [`RenderLoop::tick`] once per frame while [`RenderLoop::needs_tick`] is true,
 //! and after editing engine inputs, render settings or the display.
+mod stationary;
 use super::display::DisplaySettings;
 use super::engine::Engine;
+use super::loop_sync::{SharedSync, same_sync};
 use super::render::{ConvergeOptions, ConvergeResult, ConvergeStage, RefineOptions, SampleEvent};
+use super::temporal_handoff::TemporalHandoff;
 use super::{Display, Render, RenderSettings, RenderSize, RenderStatus, Result, Status, error};
 use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant};
@@ -35,59 +38,6 @@ impl From<RenderStatus> for RenderLoopStatus {
         }
     }
 }
-
-/// Activity state embedded in a [`LoopSync`] implementation.
-#[derive(Clone, Copy, Debug, Default)]
-pub struct SyncActivity {
-    active: bool,
-    until: Option<Instant>,
-}
-impl SyncActivity {
-    /// Whether the sync is active: set active, or inside an
-    /// [`SyncActivity::activate_for`] window.
-    pub fn active(&self) -> bool {
-        self.active || self.until.is_some_and(|until| Instant::now() < until)
-    }
-    /// Marks the sync active until set inactive, for example during a drag.
-    pub fn set_active(&mut self, active: bool) {
-        self.active = active;
-    }
-    /// Keeps the sync active for `duration` from now, extending a longer window.
-    pub fn activate_for(&mut self, duration: Duration) {
-        let until = Instant::now() + duration;
-        self.until = Some(self.until.map_or(until, |current| current.max(until)));
-    }
-    /// Clears the active flag and any timed window.
-    pub fn clear(&mut self) {
-        *self = Self::default();
-    }
-}
-/// External scene, camera or interaction source. `update` writes the latest
-/// state to the engine before each tick's commit; activity marks motion.
-pub trait LoopSync: Send {
-    /// Writes the latest external state to the engine before its commit.
-    fn update(&mut self);
-    fn activity(&self) -> &SyncActivity;
-    fn activity_mut(&mut self) -> &mut SyncActivity;
-    /// Whether this source expects further changes. Default false.
-    fn active(&self) -> bool {
-        self.activity().active()
-    }
-    /// Marks an ongoing interaction. Default false.
-    fn set_active(&mut self, active: bool) {
-        self.activity_mut().set_active(active);
-    }
-    /// Extends activity for the given duration.
-    fn activate_for(&mut self, duration: Duration) {
-        self.activity_mut().activate_for(duration);
-    }
-    /// Releases external subscriptions. The default clears activity.
-    fn dispose(&mut self) {
-        self.activity_mut().clear();
-    }
-}
-/// A sync shared between the loop and the code that marks its activity.
-pub type SharedSync = Arc<Mutex<dyn LoopSync>>;
 
 /// Which render the loop refines this tick.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -130,7 +80,7 @@ pub struct RenderLoopOptions {
     pub syncs: Vec<SharedSync>,
     /// Idle delay for consecutive edits without explicit sync activity. Default 150 ms.
     pub idle_ms: f64,
-    /// Hold preview inference before committing the latest camera/scene. Default false.
+    /// Wait for preview filtering before committing edits. Default false. OIDN 3 always waits.
     pub coalesce_scene_updates: bool,
     /// Selection policy. Default [`select_default`].
     pub select: Option<Box<dyn FnMut(SelectInfo) -> Selection + Send>>,
@@ -333,14 +283,16 @@ pub struct RenderLoop {
     syncs: Vec<SharedSync>,
     /// Heuristic idle delay in milliseconds.
     pub idle_ms: f64,
-    /// Defer engine commits while preview inference is pending.
+    /// Defer commits during preview filtering. OIDN 3 always defers them.
     pub coalesce_scene_updates: bool,
     select: Box<dyn FnMut(SelectInfo) -> Selection + Send>,
     policy: ProgressiveState,
+    stationary: stationary::Stationary,
     shared: Arc<Mutex<Shared>>,
     /// Render whose next presentation waits for a complete preview frame.
     preview_frame_owner: Option<u64>,
     presented: Option<u64>,
+    temporal_handoff: TemporalHandoff,
     finished_image: Option<ImageState>,
     last_presented: Option<super::Presented>,
     presentations: u64,
@@ -449,10 +401,12 @@ impl RenderLoop {
             shared,
             preview_frame_owner: None,
             presented: None,
+            temporal_handoff: TemporalHandoff::Idle,
             finished_image: None,
             last_presented: None,
             presentations: 0,
             refill_until: None,
+            stationary: Default::default(),
             motion: None,
             _final_samples: final_samples,
         })
@@ -573,8 +527,12 @@ impl RenderLoop {
                 render.id()
             }
         });
-        if shown.is_some() {
+        if let Some(id) = shown {
+            self.preview_presented(id);
             self.presented = shown;
+            let channel = self.display.settings().channel;
+            self.temporal_handoff =
+                TemporalHandoff::presented(self.preview.as_deref(), id, channel);
         }
         Ok(shown)
     }
@@ -607,16 +565,7 @@ impl RenderLoop {
         if status == RenderLoopStatus::Error {
             return self.engine.inputs_pending() || self.syncs_active();
         }
-        let idle = status == RenderLoopStatus::Finished
-            && self.final_render.display_finished()
-            && !self.policy.changing
-            && self.preview_frame_owner.is_none()
-            && self.motion.is_none_or(|m| m.phase == MotionPhase::Settled)
-            && !self.engine.inputs_pending()
-            && !self.syncs_active()
-            && !self.display.passes_pending()
-            && image_state(&self.final_render, &self.display).ok() == self.finished_image;
-        !idle
+        !self.idle_image()
     }
     fn window_pending(&self) -> bool {
         self.engine
@@ -634,10 +583,15 @@ impl RenderLoop {
         self.engine.poll_device();
         let result = self.tick_inner();
         if result.is_err() {
+            self.temporal_handoff = TemporalHandoff::Idle;
             self.set_status(RenderLoopStatus::Error);
         }
         self.engine.flush();
         result
+    }
+    fn preview_denoising(&self) -> bool {
+        self.preview.as_ref().is_some_and(|p| p.denoising())
+            && self.display.settings().channel.aov_kind().is_none()
     }
     fn tick_inner(&mut self) -> Result<RenderLoopStatus> {
         self.engine.check_device()?;
@@ -651,22 +605,22 @@ impl RenderLoop {
             }
             self.preview_frame_owner = None;
             self.presented = None;
+            self.stationary.reset();
+            self.temporal_handoff = TemporalHandoff::Idle;
             self.finished_image = None;
             return Ok(self.set_status(RenderLoopStatus::Idle));
         }
-        let preview_state = self.preview.as_ref().map(|p| {
-            (
-                p.status(),
-                p.display_samples(),
-                p.denoising() && self.display.settings().channel.aov_kind().is_none(),
-            )
-        });
+        let preview = self.preview.as_deref();
+        let coalesce = self.coalesce_scene_updates || preview.is_some_and(Render::uses_oidn3);
+        // Device-wide compilation can overlap an already tracing raw preview.
+        let denoising = self.preview_denoising();
+        let preview_state = preview.map(|p| (p.target_status(), p.display_samples(), denoising));
         let owner = self.preview_frame_owner;
         let frame = preview_frame(
-            owner.is_some_and(|o| self.preview.as_ref().is_some_and(|p| p.id() == o)),
+            owner.is_some_and(|o| preview.is_some_and(|p| p.id() == o)),
             owner.map(|o| self.render(o).display_complete()),
             preview_state,
-            self.coalesce_scene_updates,
+            coalesce,
         );
         // Inference belongs to a presentation, not merely to a background render.
         // A fallback result must never replace an already available final image.
@@ -678,11 +632,7 @@ impl RenderLoop {
         if !frame.holding {
             self.preview_frame_owner = None;
         }
-        let changed = if frame.holding {
-            false
-        } else {
-            self.engine.update()?
-        };
+        let changed = !frame.holding && self.engine.update()?;
         let active = self.syncs_active();
         self.policy = self
             .policy
@@ -697,6 +647,7 @@ impl RenderLoop {
                 if frame.tracing {
                     let status = preview.refine_display(
                         false,
+                        Selection::Preview,
                         RefineOptions {
                             batch_samples: Some(false),
                             target_batch_time_ms: Some(4.),
@@ -714,21 +665,21 @@ impl RenderLoop {
                     // Collect without tracing another stale-camera sample.
                     preview.denoise_current()?;
                 }
-                if (!self.coalesce_scene_updates
-                    || !(preview.denoising()
-                        && self.display.settings().channel.aov_kind().is_none()))
-                    && self.present(&preview)?.is_some()
-                {
+                if (!coalesce || !self.preview_denoising()) && self.present(&preview)?.is_some() {
                     self.preview_frame_owner = None;
                 }
-                return Ok(self.set_status(RenderLoopStatus::Previewing));
+                return self.finish_tick(RenderLoopStatus::Previewing);
             }
         }
-        let current = match (&self.preview, selected) {
-            (Some(preview), Selection::Preview) => preview.clone(),
-            _ => self.final_render.clone(),
+        let selected = self.choose_render(selected, changed)?;
+        let (current, selected) = match (&self.preview, selected) {
+            (Some(preview), Selection::Preview) => (preview.clone(), Selection::Preview),
+            _ => (self.final_render.clone(), Selection::Final),
         };
-        let current_is_final = current.id() == self.final_render.id();
+        let current_is_final = selected == Selection::Final;
+        let (preview, channel) = (self.preview.as_deref(), self.display.settings().channel);
+        self.temporal_handoff
+            .select(preview, channel, current_is_final, Instant::now());
         let idle = !changed && !self.policy.changing;
         if self.display.settings().channel != super::Channel::Motion {
             self.motion = None;
@@ -752,22 +703,13 @@ impl RenderLoop {
                 }
             });
         }
-        let state = image_state(&self.final_render, &self.display)?;
-        let status = self.status();
-        if !changed
-            && !self.policy.changing
-            && current_is_final
-            && status == RenderLoopStatus::Finished
-            && self.final_render.display_finished()
-            && !self.display.passes_pending()
-            && Some(&state) == self.finished_image.as_ref()
-            && self.motion.is_none_or(|m| m.phase == MotionPhase::Settled)
-        {
-            return Ok(status);
+        if !changed && (current_is_final || self.stationary.finished()) && self.idle_image() {
+            return Ok(RenderLoopStatus::Finished);
         }
         // Show display-setting changes of a finished image before refining.
-        if status == RenderLoopStatus::Finished
-            && Some(&state) != self.finished_image.as_ref()
+        if current_is_final
+            && self.status() == RenderLoopStatus::Finished
+            && Some(image_state(&self.final_render, &self.display)?) != self.finished_image
             && self.final_render.display_samples() > 0
         {
             let final_render = self.final_render.clone();
@@ -792,12 +734,12 @@ impl RenderLoop {
         let stationary_motion = self
             .motion
             .is_some_and(|m| matches!(m.phase, MotionPhase::Settling | MotionPhase::Settled));
-        let mut refined = current.refine_display(stationary_motion, options)?;
+        let mut refined = current.refine_display(stationary_motion, selected, options)?;
         if self.motion.is_some_and(|m| m.phase == MotionPhase::Priming)
             && refined == RenderStatus::Finished
         {
             self.motion.as_mut().unwrap().phase = MotionPhase::Settling;
-            refined = current.refine_display(true, options)?;
+            refined = current.refine_display(true, selected, options)?;
         }
         if self
             .motion
@@ -807,7 +749,7 @@ impl RenderLoop {
             self.motion.as_mut().unwrap().phase = MotionPhase::Settled;
         }
         let preview_id = self.preview.as_ref().map(|p| p.id());
-        let current_is_preview = Some(current.id()) == preview_id;
+        let current_is_preview = selected == Selection::Preview;
         // Keep the display on the last completed image while the next preview
         // frame traces; presenting now would show the fallback over it.
         let waiting = waits_for_preview(
@@ -815,24 +757,29 @@ impl RenderLoop {
             current_is_preview,
             refined,
             current.display_samples(),
-            self.coalesce_scene_updates,
-            self.preview.as_ref().is_some_and(|p| {
-                p.denoising() && self.display.settings().channel.aov_kind().is_none()
-            }),
+            coalesce,
+            self.preview_denoising(),
             current.display_complete(),
             current.fallback_id().is_some() && current.fallback_id() == preview_id,
         );
-        if waiting {
+        let holding_temporal = self
+            .temporal_handoff
+            .hold(&current, refined, Instant::now());
+        if waiting && !holding_temporal {
             self.preview_frame_owner = Some(current.id());
-        } else {
-            self.present(&current)?;
+        } else if !waiting && !holding_temporal {
+            let shown = self.present(&current)?;
+            if current_is_final
+                && shown == Some(current.id())
+                && let Some(preview) = &self.preview
+            {
+                preview.warm_preview();
+            }
         }
         // Execution may already trace final samples while the display still shows
         // the preview; only a successful presentation transfers the image.
         let previewing = waiting
-            || (current_is_preview
-                && current.denoising()
-                && self.display.settings().channel.aov_kind().is_none())
+            || (current_is_preview && self.preview_denoising())
             || (preview_id.is_some() && self.presented == preview_id);
         let next = loop_status(refined, previewing);
         self.finished_image = (next == RenderLoopStatus::Finished)
@@ -842,12 +789,12 @@ impl RenderLoop {
             && !changed
             && !self.policy.changing
             && current_is_final
-            && !previewing
+            && (!previewing || holding_temporal && !waiting)
             && self.can_refill()
         {
             self.refill_until = Some(Instant::now() + Duration::from_millis(16));
         }
-        Ok(self.set_status(next))
+        self.finish_tick(next)
     }
     fn can_refill(&self) -> bool {
         let render = &self.final_render;
@@ -859,7 +806,7 @@ impl RenderLoop {
         }) && render.refill_ready()
             && !render.denoising()
             && render.samples() > 0
-            && render.status() == RenderStatus::Converging
+            && render.target_status() == RenderStatus::Converging
     }
     /// Cancels between-frame work without discarding samples. Hosts call this
     /// on pause, hiding/minimizing, export or when suspending their frame loop.
@@ -906,6 +853,7 @@ impl RenderLoop {
     pub fn converge(&mut self, mut options: ConvergeOptions) -> Result<ConvergeResult> {
         self.cancel_refill();
         self.preview_frame_owner = None;
+        self.temporal_handoff = TemporalHandoff::Idle;
         let result = (|| {
             for sync in &self.syncs {
                 sync.lock().unwrap_or_else(|e| e.into_inner()).update();
@@ -939,7 +887,4 @@ impl RenderLoop {
         }
         result
     }
-}
-fn same_sync(a: &SharedSync, b: &SharedSync) -> bool {
-    std::ptr::addr_eq(Arc::as_ptr(a), Arc::as_ptr(b))
 }

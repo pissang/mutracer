@@ -1,11 +1,15 @@
+import type { Motion, VideoFormat, VideoResult } from './animationExport';
 import type { Vector3 } from 'three';
+import type { NavigationMode } from './firstPersonNavigation';
 import type { AovKind, EngineDiagnostics, MaterialGraph, MaterialGraphWaitResult, SampleEvent, WaitForMaterialGraphsOptions } from '@meimu/mutracer';
 import type { LoadingState, Stats } from '../store';
 import type { LoadedModel, PathedFile } from './loadModel';
 import type { MaterialValues, TextureKey } from './materialParams';
+import type { LightValues } from './lightEditor';
 import type { MaterialDropTarget } from './materialDrop';
 import type { TextureSampling } from './modelCache';
 import type { TextureResolution } from './polyHaven';
+import type { ViewerFrame, ViewerFrameTiming } from './frameTiming';
 
 export const MATERIALX_IMPORT = true;
 export const DEFAULT_F_STOP = 2.8;
@@ -14,6 +18,7 @@ export interface ExportOptions { width: number; height: number; samples: number;
 export type PixelKind = 'hdr' | 'denoised' | 'albedo' | 'normal' | AovKind;
 export interface ViewerEngineEvents {
   sample: SampleEvent;
+  frame: ViewerFrame;
   stats: Stats;
   progress: LoadingState | null;
   error: Error;
@@ -21,6 +26,7 @@ export interface ViewerEngineEvents {
 
 /** UI boundary. Settings and selection snapshots are published through useViewer. */
 export interface ViewerEngine {
+  readonly previewResolution: {width: number; height: number; scale: number; output?: {width: number; height: number}} | undefined;
   readonly viewportSize: {width: number; height: number};
   readonly maxImageDimension: number;
   dispose(): void;
@@ -32,6 +38,11 @@ export interface ViewerEngine {
   loadUrl(url: string): Promise<boolean | void>;
   loadFiles(files: PathedFile[], drop?: {clientX: number; clientY: number}): Promise<boolean | void>;
   resetAll(): void;
+  beginOrbit(): void;
+  setNavigationMode(mode: NavigationMode): void;
+  setSketchLens(lens: 'sketch' | 'custom'): void;
+  setLightValues(lightId: string, values: Partial<LightValues>, label?: string, mergeKey?: string): void;
+  resetLight(lightId: string): void;
   applyModelCamera(objectId: string): void;
   fit(aspect?: number, margin?: number): void;
   lookAt(position: Vector3, target: Vector3): void;
@@ -57,12 +68,14 @@ export interface ViewerEngine {
   selectClip(index: number): void;
   setAnimation(patch: Partial<{playing: boolean; time: number; speed: number; loop: boolean}>): void;
   downloadViewportImage(format?: ExportFormat): Promise<void>;
-  exportImage(options: ExportOptions): Promise<void>;
+  exportImage(options: ExportOptions, motion?: Motion): Promise<void>;
+  renderVideo(options: ExportOptions, motion: Motion, format: VideoFormat): Promise<VideoResult>;
   captureImage(type?: string, quality?: number): Promise<Blob>;
   renderImage(options: ExportOptions, type?: string, quality?: number): Promise<Blob>;
   cancelExport(): void;
   readPixels(kind?: PixelKind): Promise<{width: number; height: number; data: Float32Array | Uint32Array}>;
   getDiagnostics(): EngineDiagnostics | undefined;
+  getFrameTiming(): ViewerFrameTiming | undefined;
   waitForMaterialGraphs(options?: WaitForMaterialGraphsOptions): Promise<MaterialGraphWaitResult>;
   on<K extends keyof ViewerEngineEvents>(event: K, listener: (value: ViewerEngineEvents[K]) => void): () => void;
   code(): string;

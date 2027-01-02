@@ -1,8 +1,10 @@
 //! Display settings, presentation and export over the shared display composition.
-use super::engine::{Engine, State};
-use super::render::{Readiness, Render, readiness};
+use super::engine::Engine;
+use super::render::Render;
 use super::{Result, Status, error};
 use crate::GpuDevice;
+pub(crate) mod png_encode;
+pub use png_encode::{PngCompression, PngEncoding, PngResult};
 
 /// Tone mapping transform.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
@@ -108,8 +110,12 @@ impl AovDisplayOptions {
 pub struct DisplaySettings {
     /// Default [`ToneMapping::Agx`].
     pub tone_mapping: ToneMapping,
+    /// SDR AgX contrast around 18% gray. Clamped to 0.5–2. Default and non-finite fallback 1.
+    pub agx_contrast: f32,
     /// Linear exposure multiplier. Default 1.
     pub tone_mapping_exposure: f32,
+    /// Automatic exposure relative to tone_mapping_exposure. Default None.
+    pub auto_exposure: Option<super::AutoExposure>,
     /// Contrast multiplier. Default 1.
     pub contrast: f32,
     /// Saturation multiplier. Default 1.
@@ -143,7 +149,9 @@ impl Default for DisplaySettings {
     fn default() -> Self {
         Self {
             tone_mapping: ToneMapping::Agx,
+            agx_contrast: 1.,
             tone_mapping_exposure: 1.,
+            auto_exposure: None,
             contrast: 1.,
             saturation: 1.,
             temperature: 0.,
@@ -163,6 +171,12 @@ impl Default for DisplaySettings {
 impl DisplaySettings {
     fn validate(&self) -> Result<()> {
         self.aov.validate()?;
+        if self.auto_exposure.is_some_and(|o| !o.is_valid()) {
+            return Err(error(
+                Status::InvalidArgument,
+                "Invalid automatic exposure settings",
+            ));
+        }
         let values = [
             self.tone_mapping_exposure,
             self.contrast,
@@ -198,9 +212,14 @@ impl DisplaySettings {
         }
         Ok(())
     }
-    pub(super) fn composition(&self) -> crate::display::Settings {
+    pub(crate) fn composition(&self) -> crate::display::Settings {
         crate::display::Settings {
             tone_mapping: self.tone_mapping as u32,
+            agx_contrast: if self.tone_mapping == ToneMapping::Agx {
+                self.agx_contrast
+            } else {
+                1.
+            },
             exposure: self.tone_mapping_exposure,
             contrast: self.contrast,
             saturation: self.saturation,
@@ -228,46 +247,14 @@ pub struct Presented {
     pub samples: u32,
 }
 
-/// Which render to present: the browser `Display.present` rule. With the final
-/// channel and a fallback, the render must be presentable (denoising does not hide
-/// its first image); otherwise complete.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum Selection {
-    Render,
-    Fallback,
-}
-pub(super) fn select(
-    final_channel: bool,
-    render: Readiness,
-    fallback: Option<Readiness>,
-) -> Option<Selection> {
-    let ready = |r: Readiness| {
-        if final_channel {
-            r.presentable
-        } else {
-            r.complete
-        }
-    };
-    let render_ready = if final_channel && fallback.is_some() {
-        render.presentable
-    } else {
-        render.complete
-    };
-    if render_ready {
-        Some(Selection::Render)
-    } else if fallback.is_some_and(ready) {
-        Some(Selection::Fallback)
-    } else {
-        None
-    }
-}
-
+pub(super) use super::selection::{Selection, select};
 struct Blit {
     pipeline: wgpu::ComputePipeline,
     straight: wgpu::ComputePipeline,
     sampler: wgpu::Sampler,
 }
 pub(super) struct DisplayState {
+    pub(super) meter: super::exposure::Meter,
     pub(super) size: [u32; 2],
     pub(super) settings: DisplaySettings,
     texture: Option<wgpu::Texture>,
@@ -287,6 +274,7 @@ impl Default for DisplayState {
     /// The browser's default canvas size.
     fn default() -> Self {
         Self {
+            meter: Default::default(),
             size: [300, 150],
             settings: DisplaySettings::default(),
             texture: None,
@@ -390,13 +378,8 @@ impl Display {
             ));
         }
         let mut state = self.engine.live()?;
-        let max = self
-            .engine
-            .inner
-            .gpu
-            .device
-            .limits()
-            .max_texture_dimension_2d;
+        let limits = self.engine.inner.gpu.device.limits();
+        let max = limits.max_texture_dimension_2d;
         if width > max || height > max {
             return Err(error(
                 Status::InvalidArgument,
@@ -417,8 +400,15 @@ impl Display {
     /// without restarting accumulation. Changing HDR output inside a display pass
     /// is rejected.
     pub fn set_settings(&self, settings: DisplaySettings) -> Result<()> {
-        settings.validate()?;
+        self.update_settings(|current| *current = settings)
+    }
+    // Merge partial C updates under the same lock as validation and publication.
+    pub(super) fn update_settings(&self, update: impl FnOnce(&mut DisplaySettings)) -> Result<()> {
         let mut state = self.engine.live()?;
+        let mut settings = state.display.settings;
+        update(&mut settings);
+        settings.agx_contrast = crate::display::normalize_agx_contrast(settings.agx_contrast);
+        settings.validate()?;
         if state.display.processing
             && settings.hdr_output_enabled != state.display.settings.hdr_output_enabled
         {
@@ -435,6 +425,9 @@ impl Display {
         }
         if state.display.settings.composition() != settings.composition() {
             super::render::invalidate_display_denoisers(&mut state);
+        }
+        if settings.auto_exposure.is_none() {
+            state.display.meter.reset();
         }
         state.display.settings = settings;
         Ok(())
@@ -606,7 +599,7 @@ impl Display {
                     },
                 ],
             });
-            let mut pass = encoder.begin_compute_pass(&Default::default());
+            let mut pass = crate::profiling::viewer::present(&mut encoder);
             pass.set_pipeline(pipeline);
             pass.set_bind_group(0, &group, &[]);
             pass.dispatch_workgroups(size[0].div_ceil(8), size[1].div_ceil(8), 1);
@@ -682,7 +675,7 @@ impl Display {
             });
             let mut encoder = gpu.device.create_command_encoder(&Default::default());
             {
-                let mut pass = encoder.begin_compute_pass(&Default::default());
+                let mut pass = crate::profiling::viewer::present(&mut encoder);
                 pass.set_pipeline(&blit.pipeline);
                 pass.set_bind_group(0, &group, &[]);
                 pass.dispatch_workgroups(size[0].div_ceil(8), size[1].div_ceil(8), 1);
@@ -704,32 +697,21 @@ impl Display {
     /// or at the final size of sized display passes: straight-alpha RGBA8, top row
     /// first. Leaves the presentation texture unchanged.
     pub fn read_rgba8(&self, render: &Render) -> Result<(u32, u32, Vec<u8>)> {
-        let result = (|| {
-            let composed = self.compose(render, false)?.unwrap();
-            let state = self.engine.live()?;
-            if composed.settings.channel.aov_kind().is_some() {
-                let rgba = crate::display::read_image(&self.engine.inner.gpu, &composed.texture)
-                    .map_err(|e| error(Status::Error, e.to_string()))?;
-                return Ok((composed.presented.width, composed.presented.height, rgba));
-            }
-            let capture = Self::complete(&state, composed.id)?;
-            let rgba = if composed.premultiplied {
-                capture.read_rgba(&composed.settings.composition())
-            } else {
-                capture.read_image(&composed.texture)
-            }
-            .map_err(|e| error(Status::Error, e.to_string()))?;
-            // Display passes can change the image size.
-            let size = if composed.premultiplied {
-                capture.size
-            } else {
-                [composed.texture.width(), composed.texture.height()]
-            };
-            Ok((size[0], size[1], rgba))
-        })();
+        let result = super::checked_gpu(&self.engine.inner.gpu, "display readback", || {
+            let readback = self.queue_rgba8(render)?;
+            let [width, height] = readback.size;
+            let rgba = readback.wait().map_err(|e| error(Status::Error, e.to_string()))?;
+            Ok((width, height, rgba))
+        });
         self.engine.flush();
         result
     }
+    fn queue_rgba8(&self, render: &Render) -> Result<crate::display::PendingReadback> {
+        let composed = self.compose_mode_with_alpha(render, false, false, true)?.unwrap();
+        crate::display::queue_image(&self.engine.inner.gpu, &composed.texture)
+            .map_err(|e| error(Status::Error, e.to_string()))
+    }
+
     /// Composes this render as straight-alpha linear scRGB RGBA16Float, including
     /// HDR display passes, without attaching or presenting a window. Default
     /// composition uses the render size. Returns None before a complete image.
@@ -746,25 +728,52 @@ impl Display {
     /// binary16, top row first. Errors before a complete image. Uses GPU readback;
     /// consumes eight bytes per pixel plus a padded staging buffer.
     pub fn read_rgba16f(&self, render: &Render) -> Result<(u32, u32, Vec<u8>)> {
-        let image = self
-            .compose_hdr(render)?
-            .ok_or_else(|| error(Status::InvalidState, "Render has no complete image"))?;
-        let bytes = crate::display::read_image(&self.engine.inner.gpu, &image)
-            .map_err(|e| error(Status::Error, e.to_string()))?;
-        Ok((image.width(), image.height(), bytes))
+        super::checked_gpu(&self.engine.inner.gpu, "HDR display readback", || {
+            let image = self
+                .compose_hdr(render)?
+                .ok_or_else(|| error(Status::InvalidState, "Render has no complete image"))?;
+            let bytes = crate::display::read_image(&self.engine.inner.gpu, &image)
+                .map_err(|e| error(Status::Error, e.to_string()))?;
+            Ok((image.width(), image.height(), bytes))
+        })
     }
     /// [`Display::read_rgba8`] encoded as PNG.
     pub fn encode_png(&self, render: &Render) -> Result<Vec<u8>> {
         let (width, height, rgba) = self.read_rgba8(render)?;
-        let mut bytes = Vec::new();
-        let mut encoder = png::Encoder::new(&mut bytes, width, height);
-        encoder.set_color(png::ColorType::Rgba);
-        encoder.set_depth(png::BitDepth::Eight);
-        encoder
-            .write_header()
-            .and_then(|mut writer| writer.write_image_data(&rgba))
-            .map_err(|e| error(Status::Error, format!("PNG encoding failed: {e}")))?;
-        Ok(bytes)
+        png_encode::encode(width, height, &rgba, PngCompression::default())
+    }
+    /// Queue display readback and lossless PNG encoding. Returns after GPU
+    /// submission; the readback and CPU encoding finish independently.
+    pub fn encode_png_async(
+        &self,
+        render: &Render,
+        compression: PngCompression,
+    ) -> Result<PngEncoding> {
+        self.encode_png_with_completion(render, compression, Default::default())
+    }
+
+    pub(super) fn encode_png_with_completion(
+        &self,
+        render: &Render,
+        compression: PngCompression,
+        mut completion: crate::native_completion::Stages,
+    ) -> Result<PngEncoding> {
+        let recording = crate::native_completion::Recording::new();
+        let readback = self.queue_rgba8(render)?;
+        completion.finish(recording);
+        self.engine.flush();
+        let gpu = self.engine.inner.gpu.clone();
+        PngEncoding::spawn(move || {
+            let started = std::time::Instant::now();
+            let [width, height] = readback.size;
+            let rgba = readback
+                .wait_async()
+                .map_err(|e| error(Status::Error, e.to_string()))?;
+            super::context_result(completion.verify(&gpu, "asynchronous PNG"))?;
+            png_encode::timed_encode(started.elapsed().as_secs_f64() * 1000., || {
+                png_encode::encode(width, height, &rgba, compression)
+            })
+        })
     }
     pub(super) fn check(&self, render: &Render) -> Result<()> {
         if !std::sync::Arc::ptr_eq(&render.engine().inner, &self.engine.inner) {
@@ -775,13 +784,5 @@ impl Display {
         }
         Ok(())
     }
-    fn complete(state: &State, id: u64) -> Result<&crate::display::Display> {
-        if !state.renders.contains_key(&id) {
-            return Err(error(Status::InvalidHandle, "Render is disposed"));
-        }
-        if !readiness(state, id).complete {
-            return Err(error(Status::InvalidState, "Render has no complete image"));
-        }
-        Ok(state.renders[&id].capture.as_ref().unwrap())
-    }
+
 }

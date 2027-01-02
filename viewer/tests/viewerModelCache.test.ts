@@ -52,6 +52,17 @@ describe('current model OPFS cache', () => {
   beforeEach(() => { vi.stubGlobal('File', File); });
   afterEach(() => { vi.unstubAllGlobals(); });
 
+  it('reads the previous preset without reopening its host files for a sketch link', async () => {
+    filesystem();
+    const cached = model();
+    cached.source!.hostPath = '/scene.gltf';
+    cached.meta.presetId = 'example';
+    await saveModelCache(cached);
+    const resolve = vi.fn();
+    expect(await readModelCache(resolve, true)).toEqual({ id: cached.id, meta: cached.meta });
+    expect(resolve).not.toHaveBeenCalled();
+  });
+
   it('restores original model files, paths and metadata from one archive', async () => {
     const fs = filesystem();
     const original = model();

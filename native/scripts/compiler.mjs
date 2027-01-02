@@ -1,3 +1,4 @@
+import {cachedCompiler} from './aot-cache.mjs';
 import {normalizeWindowsArchive} from './windows-msvc-archive.mjs';
 import {auditNumericAccess} from './numeric-access-audit.mjs';
 import {specializeStorageLoops} from './storage-lowering.mjs';
@@ -12,9 +13,17 @@ import ts from 'typescript';
 import {nativeToolchainEnv} from './platform.mjs';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
+export {scriptcVersion} from '../toolchain/compiler.mjs';
+
 let staged, nativeMatrices = false;
 const snapshots = new Map();
-const loweredGraphs = new Set();
+// Specialization edits imported files in place. A later cache miss must see the
+// same inputs whether previous entries were compiled or restored from cache.
+const edits = new Map();
+function writeSource(path, text) {
+  if (!edits.has(path)) edits.set(path, readFileSync(path));
+  writeFileSync(path, text);
+}
 const originals = new Map();
 // Make storage branches explicit only in generated native compiler inputs,
 // keeping Web hot loops branch-free.
@@ -46,7 +55,7 @@ function narrowAccess(source, constructors, parameter = 'array', names) {
 }
 // Math source keeps the original direct indexing. Generate the compiler's
 // equivalent accesses without copying or maintaining another math implementation.
-function lowerMath(source, module) {
+function lowerMath(source) {
   const file = ts.createSourceFile('math.ts', source, ts.ScriptTarget.Latest, true);
   const f = ts.factory, used = new Set();
   let direct = new Set();
@@ -68,14 +77,18 @@ function lowerMath(source, module) {
   const result = ts.createPrinter().printFile(transformed.transformed[0]); transformed.dispose();
   return (used.size ? `import {${[...used].join(', ')}} from './access.js';\n` : '') + result;
 }
+export function shouldStageNativeSource(path) {
+  const normalizedPath = path.replaceAll('\\', '/');
+  return !normalizedPath.includes('/node_modules') &&
+    (!/\.[^/]+$/.test(normalizedPath) || /\.(ts|json)$/.test(normalizedPath));
+}
 function compilerSource() {
   if (staged) return staged;
   mkdirSync(resolve(root, '.native-build'), {recursive:true});
   staged = mkdtempSync(resolve(root, '.native-build/compiler-'));
   cpSync(resolve(root, 'src'), resolve(staged, 'src'), {recursive:true});
   cpSync(resolve(root, 'native'), resolve(staged, 'native'), {recursive:true,
-    filter: path => !path.replaceAll('\\', '/').includes('/node_modules') &&
-      (!/\.[^/]+$/.test(path) || /\.(ts|json)$/.test(path))});
+    filter: shouldStageNativeSource});
   // TypeScript only recognizes triple-slash directives before imports. Keep
   // this reference in AOT inputs: putting it on the browser-imported source
   // changes DOM/Worker global declaration order in the examples typecheck.
@@ -102,6 +115,16 @@ function compilerSource() {
     .replace('const terminalInputAliases = {', 'const terminalInputAliases: Readonly<Record<string, string>> = {')
     .replace(/(const terminalInputAliases:[^\n]+}) as const;/, '$1;')
     .replace('keyof typeof terminalInputTypes | keyof typeof terminalInputAliases', terminalNames.map(name => JSON.stringify(name)).join(' | ')));
+  // Graph category IDs are runtime indexes. Preserve the public literal
+  // union in the source while giving scriptc an indexable array.
+  const graphIr = resolve(staged, 'src/renderer/materialGraph/ir.ts');
+  writeFileSync(graphIr, readFileSync(graphIr, 'utf8')
+    .replace(/export const graphCategories = (\[[^\n]+\]) as const;/, 'export const graphCategories: readonly string[] = $1;'));
+  // Native MaterialState has no authored graph accessor. Its graph data is
+  // carried in the scene descriptor, outside the browser caster filter.
+  const caustics = resolve(staged, 'src/renderer/caustics.ts');
+  writeFileSync(caustics, readFileSync(caustics, 'utf8')
+    .replace('m => !graphAffectsCausticCaster(m as GraphMaterial) && isCausticSpecular(m)', 'isCausticSpecular'));
   for (const name of ['tsconfig.json', 'package.json']) cpSync(resolve(root, name), resolve(staged, name));
   symlinkSync(resolve(root, 'node_modules'), resolve(staged, 'node_modules'), process.platform==='win32'?'junction':'dir');
   const mesh = resolve(staged, 'src/scene/MeshState.ts');
@@ -118,9 +141,9 @@ function compilerSource() {
     writeFileSync(path, narrowAccess(readFileSync(path, 'utf8'), types, 'data', names));
   }
 
-  for (const name of ['mat3', 'mat4', 'vec2', 'vec3']) {
+  for (const name of ['mat3', 'mat4', 'sceneMat4', 'sceneVec3', 'vec2', 'vec3']) {
     const file = `src/math/${name}.ts`;
-    writeFileSync(resolve(staged, file), lowerMath(readFileSync(resolve(staged, file), 'utf8'), name));
+    writeFileSync(resolve(staged, file), lowerMath(readFileSync(resolve(staged, file), 'utf8')));
   }
   snapshots.set(nativeMatrices, staged);
   return staged;
@@ -147,6 +170,8 @@ export function spawnCompiler(compiler, args, options = {}, matrixPrecision) {
     entry = resolve(dirname(profile), JSON.parse(readFileSync(profile, 'utf8')).entry);
   }
   nativeMatrices = matrixPrecision ?? (resolve(root, entry ?? '') === resolve(root, 'native/src/render-core.ts'));
+  for (const [path, original] of edits) writeFileSync(path, original);
+  edits.clear();
   staged = snapshots.get(nativeMatrices);
   const mapped = [...args];
   let compiledEntry;
@@ -160,12 +185,11 @@ export function spawnCompiler(compiler, args, options = {}, matrixPrecision) {
       originals.set(target, profile); mapped[i] = target; compiledEntry = entry;
     } else if (/\.tsx?$/.test(args[i]) && existsSync(resolve(root, args[i]))) compiledEntry = mapped[i] = sourcePath(args[i]);
   }
-  if (compiledEntry && !loweredGraphs.has(compiledEntry)) {
-    specializeVectorCalls(staged, compiledEntry);
-    specializeStorageLoops(staged, compiledEntry);
-    lowerConcreteAccess(staged, compiledEntry);
+  if (compiledEntry) {
+    specializeVectorCalls(staged, compiledEntry, writeSource);
+    specializeStorageLoops(staged, compiledEntry, writeSource);
+    lowerConcreteAccess(staged, compiledEntry, writeSource);
     auditNumericAccess(staged, compiledEntry, nativeMatrices);
-    loweredGraphs.add(compiledEntry);
   }
   // Always start Windows library emission from the compiler's original archive;
   // the post-link MSVC bridge must not accumulate across unchanged rebuilds.
@@ -187,3 +211,5 @@ export function spawnCompiler(compiler, args, options = {}, matrixPrecision) {
   }
   return result;
 }
+
+export const spawnCachedCompiler = cachedCompiler(spawnCompiler);

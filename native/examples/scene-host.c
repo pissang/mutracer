@@ -95,7 +95,7 @@ static size_t make_scene(const char *variant) {
   value(lights+MT_LIGHT_SIZE,2.5);value(lights+MT_LIGHT_HEIGHT_OR_INNER,2.5);value(lights+MT_LIGHT_SPREAD_OR_OUTER,1);
   uint32_t lm=lights+MT_LIGHT_TRANSFORM;matrix(lm,1,-1.5,3,1.5);value(lm+5,cos(-pi/2));value(lm+6,sin(-pi/2));value(lm+9,-sin(-pi/2));value(lm+10,cos(-pi/2));
   if(!strcmp(variant,"sphere-light")){words[lights+MT_LIGHT_TYPE]=MT_LIGHT_TYPE_SPHERE;value(lights+MT_LIGHT_SIZE,.35);value(lights+MT_LIGHT_INTENSITY,30);}
-  if(!strcmp(variant,"directional-light")){words[lights+MT_LIGHT_TYPE]=MT_LIGHT_TYPE_DIRECTIONAL;value(lights+MT_LIGHT_INTENSITY,3);}
+  if(!strcmp(variant,"directional-light")){words[lights+MT_LIGHT_TYPE]=MT_LIGHT_TYPE_DIRECTIONAL;value(lights+MT_LIGHT_SIZE,.16);value(lights+MT_LIGHT_INTENSITY,3);}
   if(!strcmp(variant,"spot-light")){
     words[lights+MT_LIGHT_TYPE]=MT_LIGHT_TYPE_SPOT;value(lights+MT_LIGHT_SIZE,.2);value(lights+MT_LIGHT_HEIGHT_OR_INNER,20);
     value(lights+MT_LIGHT_SPREAD_OR_OUTER,35);value(lights+MT_LIGHT_INTENSITY,200);

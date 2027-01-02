@@ -28,6 +28,18 @@ Engines keep submitted snapshots, so a scene can be edited or destroyed after
 `set_scene_object` returns. Rust geometry, image and instance arrays are `Arc`s
 that scenes can share (`Arc::make_mut` edits one); C copies every input.
 
+## Light sampling
+
+Both traversal backends use spatial light sampling at 32 or more positive-power
+analytic lights and power sampling below that threshold. Environment lighting
+and emissive meshes do not count. Spatial sampling can reduce noise when many
+local lights compete with a directional light. Power sampling can converge
+faster for tightly grouped lights.
+
+To override the default, set `MUTRACER_NATIVE_LIGHT_SAMPLING` before starting
+the process. Use `alias` for power sampling, `tree` for spatial sampling with
+at least two analytic lights, or `auto` for the default.
+
 ## Environment lighting and background
 
 Set RGBA32F maps with `set_environment` / `mt_scene_set_environment`. Adjust
@@ -40,6 +52,17 @@ unaffected by the background-map controls.
 Updating these controls can process the full environment image, so larger HDRIs
 cost more to update. The background rotation is independent: change both
 rotations together when the visible background should follow the lighting.
+
+## Fog and smoke
+
+In Rust, start with `SceneVolume::new(bounds, density)`, set the shape and
+optional `SceneVolumeNoise`, then pass the complete list to `Scene::set_volumes`.
+In C, use the [binary volume table](scene-format.md#header).
+
+Scaling a volume changes its boundary while noise stays in world space.
+Move the noise offset to make the pattern drift. Noise and edge fading can
+require more samples for clean shadows. Fog stops inside transmissive and
+subsurface solids.
 
 ## Edit a scene
 
@@ -73,13 +96,16 @@ These edits commit incrementally:
   map pixels and sizes, while the texture atlas still fits.
 - Changing a material texture reference when the destination is already in the
   retained atlas and the committed shader supports it.
-- Adding, removing and changing lights while the scene has at most 64 analytic
-  lights; background color; environment/background strength and rotation.
+- Adding, removing or changing lights with up to 64 analytic lights if the
+  [sampling strategy](#light-sampling) stays the same.
+- Background color and the strength and rotation of environment and background maps.
 
 These edits need full preparation, which runs on a library thread while the
 previous image stays visible ([engine updates](engine.md#updates)):
 
-- Growing past 64 analytic lights, which reallocates the light array.
+- Adding, changing or removing [fog volumes](#fog-and-smoke).
+- Growing past 64 analytic lights or switching sampling strategies, including
+  when turning a light on or off crosses the automatic threshold.
 - Texture-reference changes that need an atlas resize or new shader support,
   including the first use of a previously unused scene texture; UV projection
   or displacement-reference changes.
@@ -130,16 +156,18 @@ Assign a normalized `MaterialGraph` with `OpenPbrMaterial::set_graph` (Rust) or
 `mt_scene_material_set_graph` (C), then submit and update the scene. `None` / a
 null graph restores the material's constants and maps. Graphs use the browser's
 [MaterialX node and terminal subset](../../docs/material-graphs.md)
-on both Software and HWRT, including surface and shadow opacity. HSV conversions
-and `hsvadjust` accept color3/color4 and preserve alpha. The
+on both Software and HWRT. Surface and shadow opacity may differ. A graph can
+supply both base and coat normals. Lit emission and coat absorption support
+UVs, position and interpolated vertex normals. HSV conversions and `hsvadjust`
+accept color3/color4 and preserve alpha. See the
 [C graph declarations](../include/mutracer-material-graph.h) and
-[scene format](scene-format.md#material-graphs-v8) describe the normalized input; this API
-does not read XML. `fold_constants` / `mt_material_graph_fold` can resolve
-uniform terminal values without a GPU.
+[scene format](scene-format.md#material-graphs-v8) for the normalized input.
+This API does not read XML. Use `fold_constants` or `mt_material_graph_fold`
+to resolve uniform terminal values without a GPU.
 
 Numeric and retained-texture edits can commit incrementally. Node, connection,
 type or terminal changes require full preparation. A new shader can take much
-longer than a parameter edit; unchanged camera, size and render settings let the
+longer than a parameter edit. Unchanged camera, size and render settings let the
 installed graph keep sampling while it prepares. Only the latest request
 installs, and installation restarts accumulation for every affected render.
 Invalid graphs retain the installed graph, or use constants and maps when no
@@ -149,16 +177,19 @@ the graph or using an unsupported lit-emission or opacity-projection combination
 selects the constant fallback directly.
 
 Read located errors from `Engine::diagnostics().material_graphs` or
-`mt_engine_material_graph_diagnostics`. Per-render diagnostics also report
-transport restrictions: light tracing and photon mapping use constant material
-fallbacks for graphs. These restrictions match the browser's documented graph
-limits. Author IDs provide diagnostic locations; graph-wide compilation errors
+`mt_engine_material_graph_diagnostics`. With light tracing or photon mapping,
+graph-driven specular or coverage inputs keep their graph shading on receivers
+but exclude that material from the caustic caster set, matching the browser.
+In these modes lit emission and its coat absorption use constant values.
+Author IDs identify diagnostic locations. Graph-wide compilation errors
 have an empty node and port.
 
-Graph parameters and generated shaders add memory and compilation cost. Graph
-textures share the ordinary texture limits and budget, including the full UDIM
-grid. Reusing one structure with different parameter values avoids shader
-compilation. Restarting the application can require compilation again.
+Native automatically chooses between GPU interpretation and specialized
+shaders for each graph structure. Large graphs can still delay the first
+frame or slow sampling. Sharing a structure across materials with different
+parameters saves compilation work. Restarting the application can require
+compilation again. Graph textures share the ordinary texture limits and
+budget, including the full UDIM grid.
 
 ## Visibility
 

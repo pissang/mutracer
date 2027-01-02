@@ -1,3 +1,7 @@
+import {MAX_PATH_EVENTS_WGPU} from '../../src/renderer/pathLimits';
+import {DEFAULT_HANDOFF_SAMPLES, MAX_HANDOFF_SAMPLES} from './engine/temporalHandoff';
+import {DEFAULT_PREVIEW_FRAME_BUDGET_MS, PREVIEW_FRAME_BUDGET_RANGE} from './engine/temporalPreviewPolicy';
+import { AGX_CONTRAST_RANGE, toneMappingValues } from './toneMapping';
 import type {NativeCapabilities} from './engine/nativeCapabilities';
 import { create } from 'zustand';
 import { DEFAULT_JNLM_OPTIONS } from '@meimu/mutracer';
@@ -57,7 +61,6 @@ export interface Settings {
   causticLightTracing:boolean;
   causticPhotonMapping:boolean;
   resolutionScale: number;
-  displayUpscale: boolean;
   /** Fixed render height that keeps the viewport's shape; overrides resolutionScale. */
   resolutionHeight: number | null;
   outputAspect: number | null;
@@ -79,6 +82,7 @@ export interface Settings {
   /** Zero lets OIDN choose the tile size. */
   oidnMaxTileSize: number;
   toneMapping: ToneMapping;
+  agxContrast: number;
   /** Extended-range display on compatible WebGPU browsers. Default false. */
   hdrOutputEnabled: boolean;
   exposure: number;
@@ -95,8 +99,17 @@ export interface Settings {
   aovPositionScale: number;
   aovMotionScale: number;
   aovIdComponent: AovIdComponent;
+  /** Native interactive preview controls. */
   previewEnabled: boolean;
   previewMaxResolutionScale: number;
+  /** Temporally denoise interactive frames. */
+  temporalPreview: boolean;
+  /** Continue temporal preview while stationary up to maxSamples. Defaults to false. */
+  keepTemporalPreview: boolean;
+  previewHandoffSamples: number;
+  /** Target interactive preview frame time in milliseconds. Default 100. */
+  previewFrameBudgetMs: number;
+  previewBounces: number;
 
   /** `-1` is the orbit camera; otherwise an index into the model's cameras. */
   cameraIndex: number;
@@ -139,7 +152,6 @@ export const DEFAULT_SETTINGS: Settings = {
   caustics: false,
   causticLightTracing:true,causticPhotonMapping:false,
   resolutionScale: 0.5,
-  displayUpscale: true,
   resolutionHeight: null,
   outputAspect: null,
   samplingPattern: 'sobol',
@@ -158,6 +170,7 @@ export const DEFAULT_SETTINGS: Settings = {
   oidnModel: 'standard',
   oidnMaxTileSize: 0,
   toneMapping: 'agx',
+  agxContrast: 1,
   hdrOutputEnabled: false,
   exposure: 1,
   contrast: 1,
@@ -175,6 +188,11 @@ export const DEFAULT_SETTINGS: Settings = {
   aovIdComponent: 'object',
   previewEnabled: true,
   previewMaxResolutionScale: 0.5,
+  temporalPreview: false,
+  keepTemporalPreview: false,
+  previewHandoffSamples: DEFAULT_HANDOFF_SAMPLES,
+  previewFrameBudgetMs: DEFAULT_PREVIEW_FRAME_BUDGET_MS,
+  previewBounces: 4,
   cameraIndex: -1,
   projection: 'perspective',
   fov: 35,
@@ -226,14 +244,22 @@ export interface EnvLoadingState {
   total: number;
 }
 
+export type SketchStage = 'module' | 'libraries' | 'setup' | 'behavior' | 'firstFrame';
+export type SketchAssets = { completed: number; total: number };
+
 export interface LoadingState {
   name: string;
-  stage: 'download' | 'parse' | 'bvh' | 'shaders';
+  stage: 'download' | 'parse' | 'bvh' | 'shaders' | SketchStage;
+  sketch?: boolean;
+  label?: string;
   loaded: number;
   total: number;
 }
 
 export interface AnimationState {
+  kind: 'clip' | 'sketch';
+  controls?: import('./engine/sketchControls').SketchControls;
+  ui?: import('./engine/sketchModule').SketchUi;
   clips: string[];
   clip: number;
   playing: boolean;
@@ -259,8 +285,6 @@ export interface SelectedMaterial {
     inputs: GraphInputSummary[];
     /** `thumb` is a thumbnail URL; `''` when it cannot be drawn. */
     images: (Omit<GraphImageSummary, 'texture'> & { thumb: string })[];
-    /** Whether WebGL 2 renders the graph; otherwise it renders the material values. */
-    webgl: boolean;
   } | null;
   /** Suggested local-unit slider range for the selected mesh, without limiting typed values. */
   displacementRange: { min: number; max: number; step: number };
@@ -282,8 +306,12 @@ export interface FocusAreaState {
 export interface LensInfo {
   /** Focal length in millimetres; `0` for orthographic views. */
   focalLength: number;
+  /** Vertical field of view of the active camera in degrees; `0` for orthographic views. */
+  fov: number;
   /** Scene unit guessed from the model size, in metres. */
   guessedMetersPerUnit: number;
+  /** A sketch renders its own lens, or the depth of field set in the viewer. */
+  sketchLens: 'sketch' | 'custom';
 }
 
 export type InspectorTab = 'environment' | 'material' | 'camera' | 'render';
@@ -295,13 +323,16 @@ export interface ViewerState {
   nativeRayReconstruction?:boolean;
   settings: Settings;
   stats: Stats;
-  backend: { name: 'WebGPU' | 'WebGL 2' | 'Native' | null; adapter: string };
+  backend: { name: 'WebGPU' | 'Native' | null; adapter: string };
   model: { name: string; presetId: string | null; credit: string | null; sourceUrl: string | null } | null;
   tree: TreeNode[];
   sceneInfo: { meshes: number; triangles: number; materials: number };
   cameras: string[];
+  navigationMode: import('./engine/firstPersonNavigation').NavigationMode;
+  navigationCaptured: boolean;
   modelLighting: { available: boolean; warnings: string[] } | null;
   loading: LoadingState | null;
+  sketchAssets: SketchAssets | null;
   envLoading: EnvLoadingState | null;
   oidnLoading: boolean;
   /** Bounding radius of the loaded model in scene units. */
@@ -311,6 +342,7 @@ export interface ViewerState {
   animation: AnimationState | null;
   selection: { objectId: string | null; materialId: string | null };
   material: SelectedMaterial | null;
+  light: import('./engine/lightEditor').SelectedLight | null;
   /** Labels of the material edits that undo and redo would apply. */
   history: { undo: string | null; redo: string | null };
   selectionRect: { x: number; y: number; w: number; h: number; label: string } | null;
@@ -321,7 +353,7 @@ export interface ViewerState {
   lens: LensInfo;
   paused: boolean;
   ui: {
-    tab: InspectorTab; left: boolean; right: boolean; hidden: boolean; focusFrame: boolean;
+    tab: InspectorTab; left: boolean; right: boolean; hidden: boolean; sketchCollapsed: boolean; focusFrame: boolean;
     /** Viewport debug overlay expanded. */
     debug: boolean;
     exportOpen: boolean; codeOpen: boolean; helpOpen: boolean; textureBrowser: boolean; materialBrowser: boolean;
@@ -330,16 +362,18 @@ export interface ViewerState {
     examplesPinned: boolean; examplesOpen: boolean; examplesCollection: 'models' | 'research' | null;
     mobileTab: InspectorTab | 'scene';
   };
-  export: { stage: 'pilot' | 'final' | 'denoising'; samples: number; target: number } | null;
+  export: { stage: 'pilot' | 'final' | 'denoising' | 'filtering' | 'encoder' | 'finishing'; samples: number; target: number; frame?: number; frames?: number; filtered?: number; firstOutput?: number;
+    temporalPlan?: import('@meimu/mutracer/temporal').TemporalPlan } | null;
 }
 
 const UI_KEY = 'mutracer-viewer:ui';
 const RENDER_KEY = 'mutracer-viewer:render:v6';
 const RENDER_FIELDS: (keyof Settings)[] = [
-  'envResolution', 'maxSamples', 'bounces', 'caustics', 'causticLightTracing','causticPhotonMapping', 'resolutionScale', 'displayUpscale', 'resolutionHeight', 'outputAspect', 'samplingPattern', 'bvhBuilder', 'denoise', 'denoiseModel', 'denoiseWhileConverging',
+  'envResolution', 'maxSamples', 'bounces', 'caustics', 'causticLightTracing','causticPhotonMapping', 'resolutionScale', 'resolutionHeight', 'outputAspect', 'samplingPattern', 'bvhBuilder', 'denoise', 'denoiseModel', 'denoiseWhileConverging',
   'jnlmStrength', 'jnlmSearchRadius', 'jnlmPatchRadius', 'jnlmAlbedoBandwidth', 'jnlmNormalBandwidth', 'jnlmIterations',
   'oidnModel', 'oidnMaxTileSize',
-  'toneMapping', 'hdrOutputEnabled', 'previewEnabled', 'previewMaxResolutionScale'
+  'toneMapping', 'agxContrast',
+  'hdrOutputEnabled', 'previewEnabled', 'previewMaxResolutionScale', 'temporalPreview', 'keepTemporalPreview', 'previewHandoffSamples', 'previewFrameBudgetMs', 'previewBounces'
 ];
 
 function readStorage<T>(key: string): Partial<T> {
@@ -363,12 +397,18 @@ export function writeHash(settings: Settings, modelPreset: string | null) {
   const previous = new URLSearchParams(location.hash.slice(1));
   const params = new URLSearchParams();
   if (modelPreset) params.set('model', modelPreset);
+  // Drop retired controls from incoming preview links.
+  for (const key of ['agxLook', 'agxSaturation', 'agxSlope', 'agxPower']) search.delete(key);
   for (const key of URL_SETTINGS_FIELDS) {
-    // Keep explicit defaults (especially false), so they still override the recipient's preferences.
-    if (settings[key] !== DEFAULT_SETTINGS[key] || search.has(key) || previous.has(key)) params.set(key, String(settings[key]));
+    // Keep explicit defaults so they still override the recipient's preferences.
+    const active = key !== 'agxContrast' || settings.toneMapping === 'agx';
+    if (active && (settings[key] !== DEFAULT_SETTINGS[key] || search.has(key) || previous.has(key))) {
+      params.set(key, String(settings[key]));
+    }
     // Move overrides to the hash so later UI edits cannot leave a stale query override behind.
     search.delete(key);
   }
+  if (params.has('agxContrast')) params.set('toneMapping', settings.toneMapping);
   const hash = params.toString();
   const query = search.toString();
   history.replaceState(null, '', location.pathname + (query ? `?${query}` : '') + (hash ? `#${hash}` : ''));
@@ -376,8 +416,9 @@ export function writeHash(settings: Settings, modelPreset: string | null) {
 
 export const hashModelPreset = () => new URLSearchParams(location.hash.slice(1)).get('model');
 
+export const OIDN3_PREVIEW_AVAILABLE = !!import.meta.env.MUTRACER_OIDN3_AVAILABLE;
+
 function validateSettings(settings: Settings): Settings {
-  const allowed: ToneMapping[] = ['agx', 'aces', 'cineon', 'reinhard', 'linear'];
   const oidnModels: OIDNModel[] = ['standard', 'small', 'cleanAuxLarge'];
   const denoiseModel = settings.denoiseModel === 'jnlm' || oidnModels.includes(settings.denoiseModel) ? settings.denoiseModel : DEFAULT_SETTINGS.denoiseModel;
   const number = (key: keyof Settings, min: number, max: number, integer = false) => {
@@ -403,8 +444,12 @@ function validateSettings(settings: Settings): Settings {
     studioSize: number('studioSize', 0.1, 4),
     skyTime: number('skyTime', SKY_TIME_RANGE[0], SKY_TIME_RANGE[1]),
     studioAmbientColor: /^#[0-9a-f]{6}$/i.test(settings.studioAmbientColor) ? settings.studioAmbientColor : DEFAULT_SETTINGS.studioAmbientColor,
-    toneMapping: allowed.includes(settings.toneMapping) ? settings.toneMapping : 'agx',
+    toneMapping: toneMappingValues.includes(settings.toneMapping) ? settings.toneMapping : 'agx',
+    agxContrast: number('agxContrast', ...AGX_CONTRAST_RANGE),
     hdrOutputEnabled: settings.hdrOutputEnabled === true,
+    previewHandoffSamples: number('previewHandoffSamples', 1, MAX_HANDOFF_SAMPLES, true),
+    previewFrameBudgetMs: number('previewFrameBudgetMs', ...PREVIEW_FRAME_BUDGET_RANGE, true),
+    previewBounces: number('previewBounces', 1, MAX_PATH_EVENTS_WGPU, true),
     fStop: settings.fStop > 0 ? number('fStop', 0.5, 64) : 0,
     metersPerUnit: typeof settings.metersPerUnit === 'number' && settings.metersPerUnit > 0 && Number.isFinite(settings.metersPerUnit)
       ? settings.metersPerUnit : null,
@@ -432,8 +477,11 @@ export const useViewer = create<ViewerState>(() => ({
   tree: [],
   sceneInfo: { meshes: 0, triangles: 0, materials: 0 },
   cameras: [],
+  navigationMode: 'orbit',
+  navigationCaptured: false,
   modelLighting: null,
   loading: null,
+  sketchAssets: null,
   envLoading: null,
   oidnLoading: false,
   modelRadius: 1,
@@ -442,18 +490,20 @@ export const useViewer = create<ViewerState>(() => ({
   animation: null,
   selection: { objectId: null, materialId: null },
   material: null,
+  light: null,
   history: { undo: null, redo: null },
   selectionRect: null,
   dropTarget: null,
   pickingFocus: false,
   focusArea: { x: 0.5, y: 0.5, status: 'idle', attempt: 0 },
-  lens: { focalLength: 0, guessedMetersPerUnit: 1 },
+  lens: { focalLength: 0, fov: 0, guessedMetersPerUnit: 1, sketchLens: 'sketch' },
   paused: false,
   ui: {
     tab: storedUi.tab ?? 'material',
     left: storedUi.left ?? true,
     right: storedUi.right ?? true,
     hidden: false,
+    sketchCollapsed: storedUi.sketchCollapsed ?? true,
     focusFrame: storedUi.focusFrame !== false,
     debug: storedUi.debug === true,
     exportOpen: false,
@@ -479,10 +529,11 @@ const SETTING_LABELS: Partial<Record<keyof Settings, string>> = {
   envIntensity: 'Environment intensity', envRotation: 'Environment rotation', skyTime: 'Time of day', envResolution: 'Environment resolution',
   background: 'Background', backgroundColor: 'Background color', groundedHeight: 'Grounded height', groundedRadius: 'Grounded radius',
   groundShadow: 'Ground shadow', groundOpacity: 'Ground opacity',
-  maxSamples: 'Samples', displayUpscale: 'Display upscale', resolutionScale: 'Resolution', resolutionHeight: 'Resolution',
+  maxSamples: 'Samples', resolutionScale: 'Resolution', resolutionHeight: 'Resolution',
   bvhBuilder: 'BVH builder', denoise: 'Denoise', denoiseModel: 'Denoiser', denoiseWhileConverging: 'Denoise while converging',
+  agxContrast: 'AgX contrast',
   toneMapping: 'Tone mapping', hdrOutputEnabled: 'HDR output', bloomIntensity: 'Bloom intensity', bloomThreshold: 'Bloom threshold',
-  bloomRadius: 'Bloom radius', previewEnabled: 'Interactive preview', previewMaxResolutionScale: 'Preview resolution',
+  bloomRadius: 'Bloom radius', previewEnabled: 'Interactive preview', previewMaxResolutionScale: 'Preview resolution', temporalPreview: 'Temporal preview', keepTemporalPreview: 'Keep temporal preview', previewHandoffSamples: 'Final handoff samples', previewFrameBudgetMs: 'Preview frame budget', previewBounces: 'Preview bounces',
   samplingPattern: 'Sampling pattern', oidnModel: 'OIDN model', oidnMaxTileSize: 'OIDN tile size', temperature: 'Temperature',
   jnlmStrength: 'JNLM strength', jnlmSearchRadius: 'JNLM search radius', jnlmPatchRadius: 'JNLM patch radius',
   jnlmAlbedoBandwidth: 'JNLM albedo tolerance', jnlmNormalBandwidth: 'JNLM normal tolerance', jnlmIterations: 'JNLM passes'
@@ -512,7 +563,8 @@ export function setSettings(patch: Partial<Settings>, { record = true } = {}) {
   if (!record) return;
   const next = useViewer.getState().settings;
   // An uploaded environment ('custom') cannot be restored from settings alone.
-  const keys = (Object.keys(patch) as (keyof Settings)[]).filter((key) => !UNDOABLE_EXCLUDED.has(key) &&
+  const fields = Object.keys(patch) as (keyof Settings)[];
+  const keys = fields.filter((key) => !UNDOABLE_EXCLUDED.has(key) &&
     previous[key] !== next[key] && !(key === 'envId' && (previous.envId === 'custom' || next.envId === 'custom')));
   if (!keys.length) return;
   const pick = (settings: Settings) => Object.fromEntries(keys.map((key) => [key, settings[key]])) as Partial<Settings>;
@@ -561,8 +613,8 @@ export function showToast(message: string, tone: ToastTone = 'info', actions?: N
 
 useViewer.subscribe((state, prev) => {
   if (state.ui !== prev.ui) {
-    const { tab, left, right, focusFrame, debug, examplesPinned } = state.ui;
-    writeStorage(UI_KEY, { tab, left, right, focusFrame, debug, examplesPinned });
+    const { tab, left, right, sketchCollapsed, focusFrame, debug, examplesPinned } = state.ui;
+    writeStorage(UI_KEY, { tab, left, right, sketchCollapsed, focusFrame, debug, examplesPinned });
   }
   if (state.settings !== prev.settings) {
     writeStorage(RENDER_KEY, Object.fromEntries(RENDER_FIELDS.map((key) => [key, state.settings[key]])));

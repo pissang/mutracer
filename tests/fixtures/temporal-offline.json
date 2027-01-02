@@ -1,0 +1,611 @@
+{
+  "options": [
+    {
+      "input": {},
+      "expected": {
+        "mode": "offline",
+        "historyRadius": {
+          "min": 8,
+          "max": 16
+        },
+        "postRadius": 3,
+        "stabilizeSparkle": true,
+        "accumulateGuides": false,
+        "reflectionMotion": false,
+        "denoiser": {
+          "type": "oidn",
+          "model": "cleanAuxLarge"
+        },
+        "historyInvalidation": "auto",
+        "reflectionMotionAuto": true,
+        "strength": 0.5
+      }
+    },
+    {
+      "input": {
+        "historyRadius": 2,
+        "postRadius": 0,
+        "stabilizeSparkle": false,
+        "denoiser": null,
+        "accumulateGuides": false,
+        "historyInvalidation": "manual"
+      },
+      "expected": {
+        "mode": "offline",
+        "historyRadius": {
+          "min": 2,
+          "max": 2
+        },
+        "postRadius": 0,
+        "stabilizeSparkle": false,
+        "accumulateGuides": false,
+        "reflectionMotion": false,
+        "denoiser": null,
+        "historyInvalidation": "manual",
+        "reflectionMotionAuto": true,
+        "strength": 0.5
+      }
+    },
+    {
+      "input": {
+        "historyRadius": {
+          "min": 1,
+          "max": 7
+        },
+        "accumulateGuides": true,
+        "reflectionMotion": true,
+        "memoryBudget": 4000000
+      },
+      "expected": {
+        "mode": "offline",
+        "historyRadius": {
+          "min": 1,
+          "max": 7
+        },
+        "postRadius": 3,
+        "stabilizeSparkle": true,
+        "accumulateGuides": true,
+        "reflectionMotion": true,
+        "denoiser": {
+          "type": "oidn",
+          "model": "cleanAuxLarge"
+        },
+        "historyInvalidation": "auto",
+        "memoryBudget": 4000000,
+        "strength": 0.5,
+        "stabilizationRadius": 4
+      }
+    },
+    {
+      "input": {
+        "historyRadius": 4,
+        "postRadius": 3,
+        "stabilizationRadius": 32
+      },
+      "expected": {
+        "mode": "offline",
+        "stabilizationRadius": 32,
+        "historyRadius": {
+          "min": 4,
+          "max": 4
+        },
+        "postRadius": 3,
+        "stabilizeSparkle": true,
+        "denoiser": {
+          "type": "oidn",
+          "model": "cleanAuxLarge"
+        },
+        "accumulateGuides": false,
+        "reflectionMotion": false,
+        "historyInvalidation": "auto",
+        "reflectionMotionAuto": true,
+        "strength": 0.5
+      }
+    }
+  ],
+  "invalid": [
+    {
+      "postRadius": 0
+    },
+    {
+      "historyRadius": 33
+    },
+    {
+      "historyRadius": {
+        "min": 5,
+        "max": 4
+      }
+    },
+    {
+      "memoryBudget": -1
+    },
+    {
+      "accumulateGuides": null
+    },
+    {
+      "reflectionMotion": null
+    },
+    {
+      "stabilizationRadius": 33
+    },
+    {
+      "stabilizationRadius": 1,
+      "postRadius": 0,
+      "stabilizeSparkle": false
+    },
+    {
+      "stabilizationRadius": 1,
+      "historyInvalidation": "manual"
+    }
+  ],
+  "schedule": [
+    {
+      "input": {},
+      "pushed": 19,
+      "flush": false,
+      "ready": -1,
+      "latency": 19
+    },
+    {
+      "input": {},
+      "pushed": 20,
+      "flush": false,
+      "ready": 0,
+      "latency": 19
+    },
+    {
+      "input": {},
+      "pushed": 5,
+      "flush": true,
+      "ready": 4,
+      "latency": 19
+    },
+    {
+      "input": {
+        "historyRadius": 0,
+        "postRadius": 0,
+        "stabilizeSparkle": false
+      },
+      "pushed": 1,
+      "flush": false,
+      "ready": 0,
+      "latency": 0
+    },
+    {
+      "input": {
+        "historyRadius": 4,
+        "postRadius": 3,
+        "stabilizationRadius": 32
+      },
+      "pushed": 39,
+      "flush": false,
+      "ready": -1,
+      "latency": 39
+    },
+    {
+      "input": {
+        "historyRadius": 4,
+        "postRadius": 3,
+        "stabilizationRadius": 32
+      },
+      "pushed": 40,
+      "flush": false,
+      "ready": 0,
+      "latency": 39
+    },
+    {
+      "input": {
+        "historyRadius": 4,
+        "postRadius": 3,
+        "stabilizationRadius": 32
+      },
+      "pushed": 3,
+      "flush": true,
+      "ready": 2,
+      "latency": 39
+    }
+  ],
+  "limits": {
+    "maxTextureDimension2D": 16384,
+    "maxTextureArrayLayers": 256,
+    "maxStorageBufferBindingSize": 134217728,
+    "maxBufferSize": 268435456
+  },
+  "memory": [
+    {
+      "width": 1280,
+      "height": 720,
+      "materials": 0,
+      "input": {},
+      "overrides": {},
+      "expected": {
+        "historyRadius": {
+          "min": 8,
+          "max": 16
+        },
+        "postRadius": 3,
+        "bytes": 1976062792,
+        "reflectionMotion": false,
+        "strength": 0.15
+      }
+    },
+    {
+      "width": 1920,
+      "height": 1080,
+      "materials": 5,
+      "input": {},
+      "overrides": {},
+      "expected": {
+        "historyRadius": {
+          "min": 8,
+          "max": 16
+        },
+        "postRadius": 3,
+        "bytes": 4440723736,
+        "reflectionMotion": false,
+        "strength": 0.15
+      }
+    },
+    {
+      "width": 31,
+      "height": 17,
+      "materials": 3,
+      "input": {
+        "memoryBudget": 1500000
+      },
+      "overrides": {},
+      "expected": {
+        "historyRadius": {
+          "min": 2,
+          "max": 2
+        },
+        "postRadius": 2,
+        "bytes": 1352876,
+        "reflectionMotion": false,
+        "strength": 0
+      }
+    },
+    {
+      "width": 31,
+      "height": 17,
+      "materials": 3,
+      "input": {
+        "accumulateGuides": true
+      },
+      "overrides": {
+        "maxTextureArrayLayers": 10
+      },
+      "expected": {
+        "historyRadius": {
+          "min": 2,
+          "max": 2
+        },
+        "postRadius": 3,
+        "bytes": 1858660,
+        "reflectionMotion": false,
+        "strength": 0
+      }
+    },
+    {
+      "width": 1,
+      "height": 1,
+      "materials": 0,
+      "input": {
+        "historyRadius": 0,
+        "postRadius": 0,
+        "stabilizeSparkle": false,
+        "denoiser": null
+      },
+      "overrides": {},
+      "expected": {
+        "historyRadius": {
+          "min": 0,
+          "max": 0
+        },
+        "postRadius": 0,
+        "bytes": 131648,
+        "reflectionMotion": false,
+        "strength": 0
+      }
+    },
+    {
+      "width": 1920,
+      "height": 1080,
+      "materials": 5,
+      "input": {
+        "historyRadius": 4,
+        "postRadius": 3,
+        "stabilizationRadius": 32
+      },
+      "overrides": {},
+      "expected": {
+        "historyRadius": {
+          "min": 4,
+          "max": 4
+        },
+        "postRadius": 3,
+        "stabilizationRadius": 32,
+        "bytes": 8170323616,
+        "reflectionMotion": false,
+        "strength": 0
+      }
+    },
+    {
+      "width": 1920,
+      "height": 1080,
+      "materials": 5,
+      "input": {
+        "historyRadius": 4,
+        "postRadius": 3,
+        "stabilizationRadius": 32
+      },
+      "overrides": {
+        "maxTextureArrayLayers": 32
+      },
+      "expected": {
+        "historyRadius": {
+          "min": 4,
+          "max": 4
+        },
+        "postRadius": 3,
+        "stabilizationRadius": 8,
+        "bytes": 3790876576,
+        "reflectionMotion": false,
+        "strength": 0
+      }
+    },
+    {
+      "width": 1920,
+      "height": 1080,
+      "materials": 5,
+      "input": {
+        "historyRadius": 4,
+        "postRadius": 3,
+        "stabilizationRadius": 32,
+        "memoryBudget": 3300000000
+      },
+      "overrides": {},
+      "expected": {
+        "historyRadius": {
+          "min": 4,
+          "max": 4
+        },
+        "postRadius": 3,
+        "bytes": 3060968736,
+        "reflectionMotion": false,
+        "strength": 0,
+        "stabilizationRadius": 4
+      }
+    },
+    {
+      "width": 1920,
+      "height": 1080,
+      "materials": 5,
+      "input": {
+        "historyRadius": 4,
+        "postRadius": 3,
+        "stabilizationRadius": 32,
+        "memoryBudget": 5500000000
+      },
+      "overrides": {},
+      "expected": {
+        "historyRadius": {
+          "min": 4,
+          "max": 4
+        },
+        "postRadius": 3,
+        "stabilizationRadius": 16,
+        "bytes": 5250692256,
+        "reflectionMotion": false,
+        "strength": 0
+      }
+    }
+  ],
+  "strength": [
+    {
+      "strength": 0,
+      "historyRadius": {
+        "min": 2,
+        "max": 5
+      },
+      "postRadius": 2,
+      "stabilizationRadius": 0,
+      "latency": 7,
+      "effective": 0
+    },
+    {
+      "strength": 0.1,
+      "historyRadius": {
+        "min": 3,
+        "max": 7
+      },
+      "postRadius": 2,
+      "stabilizationRadius": 0,
+      "latency": 9,
+      "effective": 0.1
+    },
+    {
+      "strength": 0.15,
+      "historyRadius": {
+        "min": 4,
+        "max": 8
+      },
+      "postRadius": 2,
+      "stabilizationRadius": 0,
+      "latency": 10,
+      "effective": 0.15
+    },
+    {
+      "strength": 0.175,
+      "historyRadius": {
+        "min": 4,
+        "max": 9
+      },
+      "postRadius": 2,
+      "stabilizationRadius": 1,
+      "latency": 12,
+      "effective": 0.175
+    },
+    {
+      "strength": 0.2,
+      "historyRadius": {
+        "min": 4,
+        "max": 9
+      },
+      "postRadius": 2,
+      "stabilizationRadius": 1,
+      "latency": 12,
+      "effective": 0.2
+    },
+    {
+      "strength": 0.25,
+      "historyRadius": {
+        "min": 5,
+        "max": 11
+      },
+      "postRadius": 3,
+      "stabilizationRadius": 1,
+      "latency": 15,
+      "effective": 0.25
+    },
+    {
+      "strength": 0.35,
+      "historyRadius": {
+        "min": 6,
+        "max": 13
+      },
+      "postRadius": 3,
+      "stabilizationRadius": 2,
+      "latency": 18,
+      "effective": 0.35
+    },
+    {
+      "strength": 0.4,
+      "historyRadius": {
+        "min": 7,
+        "max": 14
+      },
+      "postRadius": 3,
+      "stabilizationRadius": 3,
+      "latency": 20,
+      "effective": 0.4
+    },
+    {
+      "strength": 0.5,
+      "historyRadius": {
+        "min": 8,
+        "max": 16
+      },
+      "postRadius": 3,
+      "stabilizationRadius": 4,
+      "latency": 23,
+      "effective": 0.5
+    },
+    {
+      "strength": 0.6,
+      "historyRadius": {
+        "min": 8,
+        "max": 16
+      },
+      "postRadius": 3,
+      "stabilizationRadius": 6,
+      "latency": 25,
+      "effective": 0.6
+    },
+    {
+      "strength": 0.625,
+      "historyRadius": {
+        "min": 8,
+        "max": 16
+      },
+      "postRadius": 3,
+      "stabilizationRadius": 6,
+      "latency": 25,
+      "effective": 0.625
+    },
+    {
+      "strength": 0.75,
+      "historyRadius": {
+        "min": 8,
+        "max": 16
+      },
+      "postRadius": 3,
+      "stabilizationRadius": 8,
+      "latency": 27,
+      "effective": 0.75
+    },
+    {
+      "strength": 0.9,
+      "historyRadius": {
+        "min": 8,
+        "max": 16
+      },
+      "postRadius": 3,
+      "stabilizationRadius": 13,
+      "latency": 32,
+      "effective": 0.9
+    },
+    {
+      "strength": 1,
+      "historyRadius": {
+        "min": 8,
+        "max": 16
+      },
+      "postRadius": 3,
+      "stabilizationRadius": 16,
+      "latency": 35,
+      "effective": 1
+    }
+  ],
+  "reflectors": [
+    {
+      "specularWeight": 1,
+      "specularRoughness": 0.5,
+      "coatWeight": 0,
+      "coatRoughness": 0,
+      "smooth": false
+    },
+    {
+      "specularWeight": 1,
+      "specularRoughness": 0.2,
+      "coatWeight": 0,
+      "coatRoughness": 0,
+      "smooth": true
+    },
+    {
+      "specularWeight": 1,
+      "specularRoughness": 0.21,
+      "coatWeight": 0,
+      "coatRoughness": 0,
+      "smooth": false
+    },
+    {
+      "specularWeight": 0,
+      "specularRoughness": 0,
+      "coatWeight": 0,
+      "coatRoughness": 0,
+      "smooth": false
+    },
+    {
+      "specularWeight": 1,
+      "specularRoughness": 0.5,
+      "coatWeight": 0.5,
+      "coatRoughness": 0.1,
+      "smooth": true
+    },
+    {
+      "specularWeight": 1,
+      "specularRoughness": 0.5,
+      "coatWeight": 0.5,
+      "coatRoughness": 0.3,
+      "smooth": false
+    },
+    {
+      "specularWeight": 1,
+      "specularRoughness": 0.5,
+      "coatWeight": 0,
+      "coatRoughness": 0.1,
+      "smooth": false
+    }
+  ]
+}

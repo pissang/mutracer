@@ -1,4 +1,4 @@
-import {spawnCompiler} from '../../scripts/compiler.mjs';
+import {scriptcVersion,spawnCompiler} from '../../scripts/compiler.mjs';
 import { mkdirSync, readFileSync, rmSync, writeFileSync, existsSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -16,8 +16,8 @@ const run = args => {
   return result;
 };
 const version = run(['--version']);
-if (version.status !== 0 || !/\b0\.3\.2\b/.test(version.stdout)) {
-  throw new Error(`This experiment requires scriptc 0.4.4: ${version.stdout} ${version.stderr}`);
+if (version.status !== 0 || version.stdout.trim() !== scriptcVersion) {
+  throw new Error(`This experiment requires scriptc ${scriptcVersion}: ${version.stdout} ${version.stderr}`);
 }
 
 // Inventory both published entries, including type-only exports for context.

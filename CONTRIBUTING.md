@@ -25,8 +25,7 @@ also run `npm run build`, `npm run build:lib` and `npm pack --dry-run`.
 
 Tests cannot verify GPU output. For shader, sampling or post-processing changes,
 render a fixed-seed scene with a fixed sample count before and after on a real
-GPU. Compare `render.readPixels('hdr')` pixels on both WebGPU and WebGL 2
-(`?webgl` where supported), and report validation errors or visual regressions.
+GPU. Compare `render.readPixels('hdr')` pixels on WebGPU, and report validation errors or visual regressions.
 
 See [AGENTS.md](./AGENTS.md) for contributor rules, public API contracts,
 backend parity, attribution and commit guidance.

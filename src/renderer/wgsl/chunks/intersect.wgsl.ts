@@ -1,37 +1,36 @@
 // Portions adapted from ray-tracing-renderer@0.10.15
 // (https://github.com/hoverinc/ray-tracing-renderer).
 // Copyright (c) 2019 HOVER, MIT license; see LICENSES/RayTracingRenderer-MIT.txt.
-
+import {directBlasLoop, directBlasChildren, nextInstance} from './binaryTraversal.wgsl.js';
+import {compactIntersectDeferWgsl, compactIntersectRestoreWgsl} from '../../materialGraph/compactHit.js';
+import {POINT_LIGHT_HIT_RADIUS} from '../../lightConstants.js';
+import {transparentShadowHit} from './transparentShadow.wgsl.js';
+import {hitOrderWGSL} from './hitOrder.wgsl.js';
 import type {MaterialShaderHooks} from '../materialShaderHooks.js';
+import {anisotropyAxes, geometryAxes, smoothNormal, surfaceTangent, surfaceUvs} from './surfaceAttributes.wgsl.js';
 import { uvProjectionConstants } from '../../materialConstants.js';
 import { INSTANCE_VEC4_STRIDE } from '../../bvhAccel.js';
-import pdm_displacementWgsl from './pdm_displacement.wgsl.js';
+import displacementWgsl from './pdm_displacement.wgsl.js';
 import { createIntersectionAlphaWgsl } from './intersectionAlpha.wgsl.js';
-
-const displacementWgsl = pdm_displacementWgsl;
 
 const flatIntersectCode = function () {
   return /* wgsl */ `
 let hit = intersectTriangle(o, d, tri, maxDim, shear, tMax);
-if (hit.t > 0.0) {
-  let e1 = tri.p1 - tri.p0;
-  let e2 = tri.p2 - tri.p0;
-  // Keep the candidate normal local: a culled backface must not overwrite the
-  // normal of the closest hit accepted so far.
-  let candidateNormal = normalize(cross(e1, e2));
-  let sideMaterialIndex = i32(unpackMaterialIndex(bitcast<i32>(insData.z)).x);
-  let materialDoubleSided = materialsBuffer[sideMaterialIndex].doubleSided > 0.5;
-  if (!doubleSided && !materialDoubleSided && dot(candidateNormal, d) > 0.0) {
-    continue;
-  }
-
-  hitNormal = candidateNormal;
-  tMax = hit.t;
-  isHit = true;
-  isHitCurrent = true;
-  hitPosition = o + tMax * d;
-  hitBarycentric = hit.barycentric;
+if (!((hit.t > 0.0) & (hit.t <= tMax))) { continue; }
+let e1 = tri.p1 - tri.p0;
+let e2 = tri.p2 - tri.p0;
+// Keep the candidate normal local: a culled backface must not overwrite the
+// normal of the closest hit accepted so far.
+let candidateNormal = normalize(cross(e1, e2));
+let sideMaterialIndex = i32(unpackMaterialIndex(bitcast<i32>(insData.z)).x);
+let materialDoubleSided = materialsBuffer[sideMaterialIndex].doubleSided > 0.5;
+if (!doubleSided & !materialDoubleSided & (dot(candidateNormal, d) > 0.0)) {
+  continue;
 }
+
+candidateT = hit.t;
+candidateFaceNormal = candidateNormal;
+candidateBarycentric = hit.barycentric;
 `;
 };
 
@@ -86,17 +85,10 @@ if (abs(hScale) > 0.0 && minMaxH > 0) {
   ${getPDMDisplacmentCode(anyHit)}
 
   if (microTriangle.t < tMax) {
-    hitNormal = microTriangle.normal;
-    // TODO support double sided to improve non watertight triangles.
-
-    tMax = microTriangle.t;
-    // TODO barycentric is for micro triangle
-    hitBarycentric = microTriangle.barycentric;
-    hitPosition = o + tMax * d;
-
-    isHitMicroTriangle = true;
-    isHit = true;
-    isHitCurrent = true;
+    candidateT = microTriangle.t;
+    candidateFaceNormal = microTriangle.normal;
+    candidateBarycentric = microTriangle.barycentric;
+    candidateMicro = true;
   }
 }
 else {
@@ -217,15 +209,55 @@ function getBVHTraverseCode(
   blasLayoutMask: number,
   hasAnisotropyDirections: boolean,
   skipTriangleCode = '',
-  perInstanceBounds = false
+  perInstanceBounds = false,
+  compactVertices = false,
+  resolveCoincident = 'resolveCoincident', directBvh2 = false, outerVars = false
 ) {
+  const closest = anyHit !== true;
+  const closestCandidate = /* wgsl */ `
+    // At equal t visit each (source instance, triangle) once in source order.
+    if (!afterRayStart(candidateT, ray, currentTriangleIndex, sourceInstance, triangleIndex)) { continue; }
+    if (traversalPass == 0) {
+      let earlier = sourcePrecedes(sourceInstance, triangleIndex, bestInstance, bestTriangle);
+      if (isHit & (candidateT >= nearest) & (${resolveCoincident} | !earlier)) {
+        tied = ${resolveCoincident};
+        continue;
+      }
+      let limit = candidateT + rayRoundoff(ray.o, candidateT);
+      tied = ${resolveCoincident} & isHit & (nearest <= limit);
+      nearest = candidateT;
+      bestInstance = sourceInstance; bestTriangle = triangleIndex;
+      tMax = select(nearest, min(queryLimit, limit), ${resolveCoincident});
+    } else {
+      // Replay the first pass's limits to preserve stochastic PDM marching.
+      if (candidateT < nearest) {
+        nearest = candidateT;
+        tMax = min(queryLimit, nearest + rayRoundoff(ray.o, nearest));
+      }
+      // The nearest hit fixes the tie window, even if another candidate wins.
+      if (candidateT > tieLimit) { continue; }
+      let runningHash = hashedCounter;
+      hashedCounter = finalHash;
+      let material = resolveSurfaceMaterialIndex(
+        i32(unpackMaterialIndex(bitcast<i32>(insData.z)).x), index, candidateBarycentric${compactVertices ? ', triangleIndex' : ''}
+      );
+      hashedCounter = runningHash;
+      let catcher = materialsBuffer[material].matType == f32(SHADOW_CATCHER);
+      let preferred = closestHitPreferred(catcher, sourceInstance, triangleIndex, bestCatcher, bestInstance, bestTriangle);
+      if (isHit & !preferred) { continue; }
+      bestCatcher = catcher;
+      bestInstance = sourceInstance;
+      bestTriangle = triangleIndex;
+    }
+    hitInsIdx = insIdx;
+`;
   const intersectTriangles = /* wgsl */ `
       let insData = instancesBuffer[insIdx * ${INSTANCE_VEC4_STRIDE}];
       let vertexOffset = vec3i(bitcast<i32>(insData.y));
       for (var k = 0; k < primitiveCount; k++) {
         let triangleIndex = primitiveOffset + k;
         ${skipTriangleCode}
-        if (bounces > 0 && triangleIndex == currentTriangleIndex && insIdx == currentInstanceIndex) {
+        if ((triangleIndex == currentTriangleIndex) & (insIdx == currentInstanceIndex)) {
           continue;
         }
         
@@ -236,86 +268,54 @@ function getBVHTraverseCode(
           vertexPosition(index.y),
           vertexPosition(index.z)
         );
-        var isHitCurrent = false;
+        var candidateT = 0.0;
+        var candidateFaceNormal: vec3f;
+        var candidateBarycentric: vec3f;
+        var candidateMicro = false;
 
         ${hasDisplacement
           ? displacementIntersectCode(anyHit, hasAnisotropyDirections)
           : flatIntersectCode()}
-        if (isHitCurrent) {
-          ${handleHitCode}
-        }
+        ${hasDisplacement ? 'if (!((candidateT > 0.0) & (candidateT <= tMax))) { continue; }' : ''}
+        ${closest ? (anyHit === false ? closestCandidate : `if (!(${anyHit})) { ${closestCandidate} }`) : ''}
+        hitT = candidateT;
+        hitBarycentric = candidateBarycentric;
+        hitNormal = candidateFaceNormal;
+        hitPosition = o + candidateT * d;
+        isHitMicroTriangle = candidateMicro;
+        isHit = true;
+        ${handleHitCode}
       }
 `;
   return /* wgsl */ `
 var d = ray.d;
 var o = ray.o;
-var tlasTop = -1;
-${perInstanceBounds ? 'let worldInvD = traversalInverse(ray.d);\nvar invD = worldInvD;' : 'var invD = traversalInverse(d);'}
+let worldInvD = traversalInverse(ray.d);
 var isHitMicroTriangle = false;
-var isHit = false;
+${outerVars ? '' : `var isHit = false;
 var hitPosition: vec3f;
 var hitNormal: vec3f;
 var hitBarycentric: vec3f;
-
-
-if (intersectBox(o, bvhBuffer[0].xyz, bvhBuffer[1].xyz, invD, tMax) > 0.0) {
-  tlasTop = 0;
-  tlasStack[0] = 0;
-}
-while (tlasTop >= 0) {
-  let tlasNode = tlasStack[tlasTop];
-  tlasTop--;
-  o = ray.o;
-  d = ray.d;
-  invD = traversalInverse(d);
-
-  let tlasR1 = bvhBuffer[tlasNode];
-  let tlasPointerOrPrimitiveCount = bitcast<i32>(tlasR1.w);
-  if (tlasPointerOrPrimitiveCount >= 0) {
-    let left = tlasNode + 2;
-    let right = tlasPointerOrPrimitiveCount;
-    let d0 = intersectBox(
-      o,
-      bvhBuffer[left].xyz,
-      bvhBuffer[left + 1].xyz,
-      invD,
-      tMax
-    );
-    let d1 = intersectBox(
-      o,
-      bvhBuffer[right].xyz,
-      bvhBuffer[right + 1].xyz,
-      invD,
-      tMax
-    );
-
-    if (d0 > d1) {
-      if (d0 > 0.0) { tlasTop++; tlasStack[tlasTop] = left; }
-      if (d1 > 0.0) { tlasTop++; tlasStack[tlasTop] = right; }
-    }
-    else {
-      if (d1 > 0.0) { tlasTop++; tlasStack[tlasTop] = right; }
-      if (d0 > 0.0) { tlasTop++; tlasStack[tlasTop] = left; }
-    }
-  }
-  else {
-    let tlasPrimitiveCount = -tlasPointerOrPrimitiveCount;
-    // The previous unified LIFO stack visited leaf instances in reverse order.
-    // Preserve that order for alpha-tested any-hit rays and deterministic RNG.
-    for (
-      var instanceOffset = tlasPrimitiveCount - 1;
-      instanceOffset >= 0;
-      instanceOffset--
-    ) {
-      let instanceRecord = bvhBuffer[tlasNode + 2 + instanceOffset];
+`}var hitT = 0.0;
+${closest ? /* wgsl */ `
+let queryLimit = tMax;
+var nearest = queryLimit;
+${outerVars ? '' : 'var hitInsIdx = -1;\n'}var tieLimit = queryLimit;
+var tied = false;
+let initialHash = hashedCounter;
+var finalHash = initialHash;
+var bestInstance = -1;
+var bestTriangle = -1;
+var bestCatcher = false;
+for (var traversalPass = 0; traversalPass < 2; traversalPass++) {
+  nearest = queryLimit;
+  tMax = queryLimit;
+  isHit = false;
+` : ''}if (intersectBox(ray.o, bvhBuffer[0].xyz, bvhBuffer[1].xyz, worldInvD, tMax) > 0.0) {
+${nextInstance(perInstanceBounds)}
       let insIdx = bitcast<i32>(instanceRecord.x);
-${perInstanceBounds ? /* wgsl */ `      // Reject a leaf candidate before transforming the ray or entering its BLAS.
-      // Keep the reverse instance order above, including for any-hit alpha RNG.
-      let box = bitcast<i32>(instanceRecord.w);
-      if (intersectBox(ray.o, bvhBuffer[box].xyz, bvhBuffer[box + 1].xyz, worldInvD, tMax) <= 0.0) {
-        continue;
-      }
-` : ''}      let blasRoot = bitcast<i32>(instanceRecord.y);
+      let sourceInstance = bitcast<i32>(instanceRecord.z);
+      let blasRoot = bitcast<i32>(instanceRecord.y);
       let insData = instancesBuffer[insIdx * ${INSTANCE_VEC4_STRIDE}];
       let w2l = mat4x4<f32>(
         instancesBuffer[insIdx * ${INSTANCE_VEC4_STRIDE} + 1],
@@ -325,7 +325,7 @@ ${perInstanceBounds ? /* wgsl */ `      // Reject a leaf candidate before transf
       );
       o = (w2l * vec4f(ray.o, 1.0)).xyz;
       d = (w2l * vec4f(ray.d, 0.0)).xyz;
-      invD = traversalInverse(d);
+      let invD = traversalInverse(d);
       maxDim = maxDimension(abs(d));
       shear = getShear(d, maxDim);
 
@@ -430,7 +430,7 @@ ${perInstanceBounds ? /* wgsl */ `      // Reject a leaf candidate before transf
       ` : ''}
 
       var blasTop = -1;
-      if (blasLayout != 3u) {
+${directBvh2 ? directBlasLoop : /* wgsl */ `      if (blasLayout != 3u) {
         blasTop = 0;
         
         blasStack[0] = blasRoot;
@@ -441,7 +441,7 @@ ${perInstanceBounds ? /* wgsl */ `      // Reject a leaf candidate before transf
         let node = blasStack[blasTop];
         blasTop--;
         var primitiveCount = 0;
-        var primitiveOffset = 0;
+        var primitiveOffset = 0;`}
 
         ${(blasLayoutMask & 4) !== 0 ? /* wgsl */ `
         if (blasLayout == 2u) {
@@ -568,30 +568,19 @@ ${perInstanceBounds ? /* wgsl */ `      // Reject a leaf candidate before transf
         }
         ` : ''}
         ${(blasLayoutMask & 1) !== 0 ? /* wgsl */ `
-        if (blasLayout == 0u) {
+        ${directBvh2 ? '' : 'if (blasLayout == 0u) '}{
           let i = node + bufferOff;
-          let r1 = bvhBuffer[i];
-          let pointerToRightOrNumPrims = bitcast<i32>(r1.w);
+          let pointerToRightOrNumPrims = ${directBvh2 ? 'blasInfo' : 'bitcast<i32>(bvhBuffer[i].w)'};
 
           if (pointerToRightOrNumPrims >= 0) {
             let left = node + 2;
             let right = pointerToRightOrNumPrims + blasOffset;
-            let d0 = intersectBox(
-              o,
-              bvhBuffer[left + bufferOff].xyz,
-              bvhBuffer[left + 1 + bufferOff].xyz,
-              invD,
-              tMax
-            );
-            let d1 = intersectBox(
-              o,
-              bvhBuffer[right + bufferOff].xyz,
-              bvhBuffer[right + 1 + bufferOff].xyz,
-              invD,
-              tMax
-            );
+            let leftLo = bvhBuffer[left + bufferOff];
+            let rightLo = bvhBuffer[right + bufferOff];
+            let d0 = intersectBox(o, leftLo.xyz, bvhBuffer[left + 1 + bufferOff].xyz, invD, tMax);
+            let d1 = intersectBox(o, rightLo.xyz, bvhBuffer[right + 1 + bufferOff].xyz, invD, tMax);
 
-            if (d0 > d1) {
+${directBvh2 ? directBlasChildren : /* wgsl */ `            if (d0 > d1) {
               if (d0 > 0.0) {
                 blasTop++; blasStack[blasTop] = left;
                 
@@ -610,43 +599,53 @@ ${perInstanceBounds ? /* wgsl */ `      // Reject a leaf candidate before transf
                 blasTop++; blasStack[blasTop] = left;
                 
               }
-            }
+            }`}
           }
           else {
             primitiveCount = -pointerToRightOrNumPrims;
             primitiveOffset = i + 2;
+            ${directBvh2 ? 'break;' : ''}
           }
         }
         ` : ''}
-        if (primitiveCount > 0) {
+        ${directBvh2 ? /* wgsl */ `}
+        if (primitiveCount == 0) { break; }
+        {` : 'if (primitiveCount > 0) {'}
           ${intersectTriangles}
         }
       }
-    }
-  }
 }
-
+}
+${closest ? /* wgsl */ `
+  if (traversalPass == 1) { hashedCounter = finalHash; break; }
+  if (!tied) { break; }
+  tieLimit = tMax;
+  finalHash = hashedCounter;
+  hashedCounter = initialHash;
+}
+` : ''}
 `;
 }
 /** One traversal body for camera/continuation and NEE/catcher rays. Opacity
  * stays inside the query: no BVH cursor or hit record crosses a shading yield. */
-function createUnifiedSceneQuery(hasDisplacement: boolean, hasAnisotropyDirections: boolean, perInstanceBounds: boolean) {
+function createUnifiedSceneQuery(hasDisplacement: boolean, hasAnisotropyDirections: boolean, perInstanceBounds: boolean, compactVertices: boolean) {
   return /* wgsl */ `
-fn intersectSceneQuery(ray: Ray, si: ptr<function, SurfaceInteraction>, bounces: i32, doubleSided: bool, isRefractionRay: bool, mode: i32, maximum: f32, currentTriangleIndex: i32, currentInstanceIndex: i32) -> bool {
+fn intersectSceneQuery(ray: Ray, si: ptr<function, SurfaceInteraction>, bounces: i32, doubleSided: bool, isRefractionRay: bool, resolveCoincident: bool, mode: i32, maximum: f32, currentTriangleIndex: i32, currentInstanceIndex: i32) -> bool {
   if (mode == 0) { (*si).hit = false; }
   if (rtUniform.isEmpty > 0) { return false; }
   let shadowRayTMax = min(max(maximum, 0.0), RAY_MAX_DISTANCE);
   var tMax = select(RAY_MAX_DISTANCE, shadowRayTMax, mode == 1);
   var maxDim: i32; var shear: vec3f;
-  var hitIndex: vec3i; var hitTri: Triangle; var hitInsIdx: i32;
+  var hitIndex: vec3i; var hitTri: Triangle;
   ${getBVHTraverseCode(/* wgsl */ `
     if (mode == 1) {
       if (!HAS_ALPHA || intersectionAlphaPasses(i32(unpackMaterialIndex(bitcast<i32>(insData.z)).x), index, hitBarycentric, hitPosition, hitNormal, triangleIndex, insIdx)) { return true; }
       tMax = shadowRayTMax;
     } else {
-      (*si).triangleIndex = triangleIndex; hitTri = tri; hitIndex = index; hitInsIdx = insIdx;
+      (*si).rayT = hitT; (*si).sourceOrder = sourceInstance;
+      (*si).triangleIndex = triangleIndex; hitTri = tri; hitIndex = index;
     }
-  `, hasDisplacement, 'mode == 1', 1, hasAnisotropyDirections, '', perInstanceBounds)}
+  `, hasDisplacement, 'mode == 1', 1, hasAnisotropyDirections, '', perInstanceBounds, compactVertices)}
   if (isHit && mode == 0) {
     completeSurfaceInteraction(si, hitTri, hitBarycentric, hitIndex, isHitMicroTriangle, hitInsIdx, hitNormal, hitPosition, -1);
   }
@@ -657,7 +656,7 @@ fn intersectSceneQuery(ray: Ray, si: ptr<function, SurfaceInteraction>, bounces:
 
 // Raw first-hit contract for native diagnostics. Reuse the same traversal and
 // triangle tests without surface completion or any integrator/alpha sampling.
-export function createSceneHitQueryWgsl(hasAnisotropyDirections = false) {
+export function createSceneHitQueryWgsl(hasAnisotropyDirections = false, compactVertices = false) {
   return /* wgsl */ `
 struct SceneQueryHit {
   hit: bool, instance: i32, record: i32, t: f32, barycentric: vec3f,
@@ -675,9 +674,10 @@ fn querySceneSoftware(ray: Ray) -> SceneQueryHit {
   var maxDim: i32;
   var shear: vec3f;
   ${getBVHTraverseCode(`
-    result.hit = true; result.instance = insIdx; result.record = triangleIndex;
-    result.t = tMax; result.barycentric = hitBarycentric;
-  `, false, false, 1, hasAnisotropyDirections)}
+    result.hit = true; result.record = triangleIndex;
+    result.t = hitT; result.barycentric = hitBarycentric;
+  `, false, false, 1, hasAnisotropyDirections, '', false, compactVertices, 'true')}
+  result.instance = hitInsIdx;
   return result;
 }
 `;
@@ -685,15 +685,24 @@ fn querySceneSoftware(ray: Ray) -> SceneQueryHit {
 
 export function createSceneIntersectionsWgsl({
   perInstanceBounds = false, compactVertices = false, hasDisplacement, hasAnisotropyDirections = true, hasCoatNormals = false, blasLayoutMask = 1,
-  materialHooks = {},
+  materialHooks = {}, transparentShadows = false,
   closestName = 'intersectScene', shadowName = 'intersectSceneShadow', bevelName = 'intersectSceneBevel', closestHitHook = ''
 }: {
   perInstanceBounds?: boolean; compactVertices?: boolean; hasDisplacement: boolean; hasAnisotropyDirections?: boolean; hasCoatNormals?: boolean;
-  materialHooks?: MaterialShaderHooks;
-  blasLayoutMask?: number; closestName?: string; shadowName?: string; bevelName?: string; closestHitHook?: string;
+  materialHooks?: MaterialShaderHooks; transparentShadows?: boolean; blasLayoutMask?: number; closestName?: string; shadowName?: string; bevelName?: string; closestHitHook?: string;
 }) {
+  const directBvh2 = blasLayoutMask === 1, compact = !!(materialHooks.compactHit && !hasDisplacement);
+  const closestTraverse = getBVHTraverseCode(
+    `
+(*si).rayT = hitT; (*si).sourceOrder = sourceInstance;
+(*si).triangleIndex = triangleIndex;
+hitTri = tri;
+hitIndex = index;
+  `,
+    hasDisplacement, false, blasLayoutMask, hasAnisotropyDirections, '', perInstanceBounds, compactVertices, undefined, directBvh2, compact
+  );
   return /* wgsl */ `// Traverse BVH, find closest triangle intersection, and return surface information
-fn ${closestName}(ray: Ray, si: ptr<function, SurfaceInteraction>, bounces: i32, doubleSided: bool, isRefractionRay: bool) {
+fn ${closestName}(ray: Ray, si: ptr<function, SurfaceInteraction>, bounces: i32, doubleSided: bool, isRefractionRay: bool, resolveCoincident: bool) {
 
   (*si).hit = false;
 
@@ -707,22 +716,10 @@ fn ${closestName}(ray: Ray, si: ptr<function, SurfaceInteraction>, bounces: i32,
 
   var hitIndex: vec3i;
   var hitTri: Triangle;
-  var hitInsIdx: i32;
   var currentTriangleIndex: i32 = (*si).triangleIndex;
   let currentInstanceIndex = (*si).instanceIndex;
 
-  ${getBVHTraverseCode(
-    `
-(*si).triangleIndex = triangleIndex;
-hitTri = tri;
-hitIndex = index;
-hitInsIdx = insIdx;
-  `,
-    hasDisplacement,
-    false,
-    blasLayoutMask,
-    hasAnisotropyDirections, '', perInstanceBounds
-  )}
+${compact ? `${compactIntersectRestoreWgsl()}\n  ${closestTraverse}\n${compactIntersectDeferWgsl(compactVertices)}\n${closestHitHook}  if (isHit) { completeSurfaceInteraction(si, hitTri, hitBarycentric, hitIndex, false, hitInsIdx, hitNormal, hitPosition, resolvedMat); }` : `  ${closestTraverse}
 
 ${closestHitHook}  if (isHit) {
     completeSurfaceInteraction(
@@ -736,7 +733,7 @@ ${closestHitHook}  if (isHit) {
       hitPosition,
       -1
     );
-  }
+  }`}
 }
 
 // Local intersection helper for shader bevel.
@@ -755,16 +752,15 @@ fn ${bevelName}(ray: Ray, si: ptr<function, SurfaceInteraction>, instanceIndex: 
   var shear: vec3f;
   var hitIndex: vec3i;
   var hitTri: Triangle;
-  var hitInsIdx: i32;
   var currentTriangleIndex: i32 = -1;
   let currentInstanceIndex = instanceIndex;
 
   ${getBVHTraverseCode(
     `
+(*si).rayT = hitT; (*si).sourceOrder = sourceInstance;
 (*si).triangleIndex = triangleIndex;
 hitTri = tri;
 hitIndex = index;
-hitInsIdx = insIdx;
     `,
     hasDisplacement,
     false,
@@ -774,7 +770,7 @@ hitInsIdx = insIdx;
         if (insIdx != instanceIndex) {
           continue;
         }
-    `, perInstanceBounds
+    `, perInstanceBounds, compactVertices, 'false', directBvh2
   )}
 
   if (isHit) {
@@ -861,18 +857,18 @@ if (isOccluded) {
     )) {
       // Continue looking for an opaque hit, but never traverse beyond the light.
       tMax = shadowRayTMax;
-      isOccluded = false;
+      isOccluded = false;${transparentShadows ? '\n      shadowRemaining.x--;' : ''}
     }
   }
 }
 if (isOccluded) {
-  return true;
+  ${transparentShadows ? transparentShadowHit : 'return true;'}
 }
     `,
     hasDisplacement,
     true,
     blasLayoutMask,
-    hasAnisotropyDirections, '', perInstanceBounds
+    hasAnisotropyDirections, '', perInstanceBounds, compactVertices, undefined, directBvh2
   )}
 
   return false;
@@ -882,25 +878,17 @@ if (isOccluded) {
 }
 
 export default function getIntersectCode({
-  perInstanceBounds = false,
-  compactVertices = false,
-  hasDisplacement,
-  hasAnisotropyDirections = true,
-  hasCoatNormals = false,
-  blasLayoutMask = 1,
-  sceneIntersections = '',
-  materialHooks = {},
-  queryPoints = false
+  perInstanceBounds = false, compactVertices = false, hasDisplacement,
+  hasAnisotropyDirections = true, hasCoatNormals = false, blasLayoutMask = 1,
+  sceneIntersections = '', materialHooks = {},
+  queryPoints = false, transparentShadows = false
 }: {
-  perInstanceBounds?: boolean;
-  hasDisplacement: boolean;
-  hasAnisotropyDirections?: boolean;
-  hasCoatNormals?: boolean;
-  blasLayoutMask?: number;
+  perInstanceBounds?: boolean; hasDisplacement: boolean;
+  hasAnisotropyDirections?: boolean; hasCoatNormals?: boolean; blasLayoutMask?: number;
   sceneIntersections?: string;
   materialHooks?: MaterialShaderHooks;
   compactVertices?: boolean;
-  queryPoints?: boolean;
+  queryPoints?: boolean; transparentShadows?: boolean;
 }) {
   return /*wgsl*/ `
 
@@ -1043,7 +1031,7 @@ fn intersectLight(r: Ray, light: Light, lightSample: ptr<function, LightSampleRe
       let toPoint = light.position - r.o;
       let projection = dot(toPoint, r.d);
       let perpendicular = toPoint - projection * r.d;
-      if (projection <= EPS || dot(perpendicular, perpendicular) > 1e-8) {
+      if (projection <= EPS || dot(perpendicular, perpendicular) > ${POINT_LIGHT_HIT_RADIUS ** 2}) {
         return INF;
       }
       d = projection;
@@ -1088,7 +1076,7 @@ fn intersectLight(r: Ray, light: Light, lightSample: ptr<function, LightSampleRe
       let toPoint = light.position - r.o;
       let projection = dot(toPoint, r.d);
       let perpendicular = toPoint - projection * r.d;
-      if (projection <= EPS || dot(perpendicular, perpendicular) > 1e-8) {
+      if (projection <= EPS || dot(perpendicular, perpendicular) > ${POINT_LIGHT_HIT_RADIUS ** 2}) {
         return INF;
       }
       d = projection;
@@ -1186,6 +1174,7 @@ fn randomPickMaterial(m0: vec3i, m1: vec3i, m2: vec3i, bary: vec3f) -> i32 {
   return i32(mIdx);
 }
 
+${hitOrderWGSL}
 fn resolveSurfaceMaterialIndex(
   fallbackMaterialIndex: i32,
   index: vec3i,
@@ -1205,29 +1194,7 @@ ${compactVertices ? /* wgsl */ `return triangleMaterial(fallbackMaterialIndex, r
 
 
 ${hasAnisotropyDirections ? /* wgsl */ `
-fn anisotropy_axes(normal: vec3f, dp1: vec3f, dp2: vec3f, duv1: vec2f, duv2: vec2f, input: vec4f) -> mat2x3f {
-  let determinant = duv1.x * duv2.y - duv1.y * duv2.x;
-  var t = input.xyz;
-  var b = vec3f(0.0);
-  // Internal W=2 marks an authored XYZ tangent whose sign is derived from UVs.
-  var sign = select(input.w, 0.0, abs(input.w) > 1.5);
-  if (abs(determinant) > 1e-12) {
-    let dt = (dp1 * duv2.y - dp2 * duv1.y) / determinant;
-    let db = (dp2 * duv1.x - dp1 * duv2.x) / determinant;
-    if (dot(t, t) < 1e-8) { t = dt; }
-    if (sign == 0.0) { sign = select(1.0, -1.0, dot(cross(normal, dt), db) < 0.0); }
-  }
-  t -= normal * dot(normal, t);
-  if (dot(t, t) < 1e-8) {
-    let signZ = select(-1.0, 1.0, normal.z >= 0.0);
-    let factor = -1.0 / (signZ + normal.z);
-    let xy = normal.x * normal.y * factor;
-    t = vec3f(1.0 + signZ * normal.x * normal.x * factor, signZ * xy, -signZ * normal.x);
-    b = vec3f(xy, signZ + normal.y * normal.y * factor, -normal.y);
-  }
-  else { t = normalize(t); b = normalize(cross(normal, t)); }
-  return mat2x3f(t, b * select(1.0, -1.0, sign < 0.0));
-}
+${anisotropyAxes}
 
 ` : /* wgsl */ ``}
 fn fetchAttributes(
@@ -1256,6 +1223,7 @@ fn fetchAttributes(
 
   var normal: vec3f = (*si).normal;
   var normalForSphericalProj: vec3f;
+  var smoothNormal: vec3f;
   var n0 = vec3f(0.0);
   var n1 = vec3f(0.0);
   var n2 = vec3f(0.0);
@@ -1265,38 +1233,15 @@ fn fetchAttributes(
     n0 = vertexNormal(i0);
     n1 = vertexNormal(i1);
     n2 = vertexNormal(i2);
-    normalForSphericalProj = normalize(bary.x * n0 + bary.y * n1 + bary.z * n2);
+    smoothNormal = ${smoothNormal};
+    normalForSphericalProj = normalize(smoothNormal);
     if (!isHitMicroTriangle) {
       normal = normalForSphericalProj;
     }
   }
 
-  var uv: vec2f;
-  var uv0: vec2f;
-  var uv1: vec2f;
-  var uv2: vec2f;
-  var secondaryUv = vec2f(0.0);
-  if (USE_UV) {
-    uv0 = vertexUv(i0);
-    uv1 = vertexUv(i1);
-    uv2 = vertexUv(i2);
-    uv = bary.x * uv0 + bary.y * uv1 + bary.z * uv2;
-    if (USE_UV1) {
-      let secondaryUv0 = vertexUv1(i0);
-      let secondaryUv1 = vertexUv1(i1);
-      let secondaryUv2 = vertexUv1(i2);
-      secondaryUv = bary.x * secondaryUv0
-        + bary.y * secondaryUv1
-        + bary.z * secondaryUv2;
-    }
-  }
-
-  if (USE_TANGENT) {
-    let t0 = vertexTangent(i0).xyz;
-    let t1 = vertexTangent(i1).xyz;
-    let t2 = vertexTangent(i2).xyz;
-    (*si).tangent = normalize(bary.x * t0 + bary.y * t1 + bary.z * t2);
-  }
+  ${surfaceUvs('trace')}
+  ${surfaceTangent('trace')}
 
   if (resolvedMaterialIndex >= 0) {
     (*si).materialIndex = resolvedMaterialIndex;
@@ -1309,33 +1254,13 @@ fn fetchAttributes(
     );
   }
 
-  if (uvProjection > 0) {
-    // NOTE: position and normal are not transformed to world space yet.
-    uv = projectUV(uvProjection, (*si).position, select(normal, normalForSphericalProj, isSphericalProj));
-    secondaryUv = uv;
-  }
-
-  uv = uv * material.uvScale;
-  secondaryUv = secondaryUv * material.uvScale;
-
-  // Force repeating UVs for triplanar mapping
-  if (uvProjection == ${uvProjectionConstants.triplanar}) {
-    uv = fract(uv);
-  }
-
+  let dp1 = tri.p0 - tri.p2;
+  let dp2 = tri.p1 - tri.p2;
 ${hasAnisotropyDirections ? /* wgsl */ `
 ${hasCoatNormals ? /* wgsl */ `  (*si).coatNormal = normal;` : ''}
   let directionMaterial = materialsBuffer[(*si).materialIndex];
   if (${materialHooks.graph ? `directionMaterial._padding1 ${materialHooks.graph.interpreter ? "!=" : ">"} 0.0 || ` : ""}directionMaterial.anisotropyMapIndex >= 0.0${materialHooks.materialXNormals ? " || fract(directionMaterial.normalMapIndex) > 0.25" : ""} || directionMaterial.specularAnisotropyRotation != 0.0 || directionMaterial.coatAnisotropyRotation != 0.0${hasCoatNormals ? " || directionMaterial.coatWeight > 0.0" : ""}) {
-    let dp1 = tri.p0 - tri.p2;
-    let dp2 = tri.p1 - tri.p2;
-    var inputTangent = vec4f(0.0);
-    if (USE_TANGENT) {
-      inputTangent = bary.x * vertexTangent(i0)
-        + bary.y * vertexTangent(i1)
-        + bary.z * vertexTangent(i2);
-    }
-    let geometryAxes = anisotropy_axes(normal, dp1, dp2, uv0-uv2, uv1-uv2, inputTangent);
+    let geometryAxes = ${geometryAxes};
     (*si).geometryTangent = geometryAxes[0];
     (*si).geometryBitangent = geometryAxes[1];
     var directionAxes = geometryAxes;
@@ -1378,9 +1303,8 @@ ${hasCoatNormals ? /* wgsl */ `
     // the Cycles shadow terminator construction while keeping the result in
     // local space until the instance transform is available.
     let geometricNormal = normalize(cross(tri.p1 - tri.p0, tri.p2 - tri.p0));
-    let smoothNormal = bary.x * n0 + bary.y * n1 + bary.z * n2;
-    let a = dot(n2 - n0, tri.p0 - tri.p2);
-    let b = dot(n2 - n1, tri.p1 - tri.p2);
+    let a = dot(n2 - n0, dp1);
+    let b = dot(n2 - n1, dp2);
     let c = dot(n1 - n0, tri.p1 - tri.p0);
     var h = a * bary.x * (bary.x - 1.0)
       + (a + b + c) * bary.x * bary.y
@@ -1408,8 +1332,6 @@ ${hasCoatNormals ? /* wgsl */ `
   (*si).uv = uv;
   (*si).uv1 = secondaryUv;
   if (USE_NORMAL_MAPS) {
-    let dp1 = tri.p0 - tri.p2;
-    let dp2 = tri.p1 - tri.p2;
     let duv1 = uv0 - uv2;
     let duv2 = uv1 - uv2;
     (*si).normal = getMatNormal(
@@ -1468,7 +1390,7 @@ fn intersectTriangle(o: vec3f, d: vec3f, tri: Triangle, maxDim: i32, shear: vec3
   }
 
   // check if intersection is inside triangle
-  if (any(e < vec3f(0)) && any(e > vec3f(0))) {
+  if (any(e < vec3f(0)) & any(e > vec3f(0))) {
     return ti;
   }
 
@@ -1517,7 +1439,7 @@ fn intersectBox(o: vec3f, bmin: vec3f, bmax: vec3f, invD: vec3f, tMax: f32) -> f
   let tFar = max(tBot, tTop) + padding;
   let t0 = max(tNear.x, max(tNear.y, tNear.z));
   let t1 = min(tFar.x, min(tFar.y, tFar.z));
-  return select(select(t1, t0, t0 > 0.0), -1.0, (t0 > t1 || t0 > tMax));
+  return select(select(t1, t0, t0 > 0.0), -1.0, ((t0 > t1) | (t0 > tMax)));
 }
 
 fn maxDimension(v: vec3f) -> i32 {
@@ -1605,5 +1527,5 @@ ${createIntersectionAlphaWgsl(hasAnisotropyDirections, compactVertices, material
 
 
 
-${queryPoints ? createUnifiedSceneQuery(hasDisplacement, hasAnisotropyDirections, perInstanceBounds) + '\n' : ''}${sceneIntersections || createSceneIntersectionsWgsl({materialHooks, perInstanceBounds, compactVertices, hasDisplacement, hasAnisotropyDirections, hasCoatNormals, blasLayoutMask})}`;
+${queryPoints ? createUnifiedSceneQuery(hasDisplacement, hasAnisotropyDirections, perInstanceBounds, compactVertices) + '\n' : ''}${sceneIntersections || createSceneIntersectionsWgsl({materialHooks, perInstanceBounds, compactVertices, hasDisplacement, hasAnisotropyDirections, hasCoatNormals, blasLayoutMask, transparentShadows})}`;
 }

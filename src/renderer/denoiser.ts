@@ -1,4 +1,5 @@
-import type {Denoiser} from '../Render.js';
+import type {OIDNPriority} from '../oidn.js';
+import type {DenoiseSchedule, Denoiser} from '../Render.js';
 import type {JNLMDenoiser} from './jnlm.js';
 
 export interface OIDNWebGPUData {
@@ -17,40 +18,25 @@ export interface OIDNWeb {
     albedo: OIDNWeb;
     normal: OIDNWeb;
   };
-  /** Optional serializable execution details exposed by native oidn-webgpu. */
-  getRuntimeInfo?: () => unknown;
-  /** Optional shape preparation supported by newer oidn-webgpu runtimes. */
-  prepareForImage?: (
-    width: number,
-    height: number,
-    options?: { tileOverlap?: number }
-  ) => Promise<void>;
-  tileExecute: (opts: {
+  denoise(inputs: {
     color: OIDNWebGPUData;
     albedo?: OIDNWebGPUData;
     normal?: OIDNWebGPUData;
+  }, options: {
+    signal: AbortSignal;
     denoiseAlpha?: boolean;
-    wholeImage?: boolean;
-    tileOverlap?: number;
+    priority?: OIDNPriority;
     scheduling?: 'animation-frame' | 'event-loop';
-    done: (outputData: {
-      data: GPUBuffer;
-      width: number;
-      height: number;
-    }) => void;
-    error?: (reason: unknown) => void;
-    progress?: (
-      outputData: OIDNWebGPUOutputData,
-      tileData: OIDNWebGPUOutputData | undefined,
-      tile: { x: number; y: number; width: number; height: number },
-      currentIdx: number,
-      totalIdx: number
-    ) => void;
-  }) => () => void;
+    progress?: (part: {output: OIDNWebGPUOutputData; index: number; count: number}) => void;
+  }): Promise<{output: OIDNWebGPUOutputData}>;
+}
+
+export function oidnImageOptions(schedule: DenoiseSchedule, priority?: OIDNPriority) {
+  return {priority: priority ?? (schedule === 'every-sample' ? 'throughput' : 'responsive')} as const;
 }
 
 /** Explicit private dispatch; built-ins do not implement the public custom interface. */
 export type DenoiserHandle =
   | {kind: 'jnlm'; denoiser: JNLMDenoiser}
-  | {kind: 'oidn'; denoiser: OIDNWeb}
+  | {kind: 'oidn'; denoiser: OIDNWeb; sceneLinear: boolean; priority?: OIDNPriority; aux?: boolean}
   | {kind: 'custom'; denoiser: Denoiser; aovs?: readonly import('./aov.js').AovKind[]};

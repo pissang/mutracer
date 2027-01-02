@@ -1,3 +1,4 @@
+import type {OutputCrop, RasterWindow} from './rasterWindow.js';
 import type {SurfaceHit} from './surfaceHit.js';
 import type {PostProcess} from '../Display.js';
 import type Render from '../Render.js';
@@ -28,6 +29,7 @@ export interface ToneMappingParams {
   exposure?: number;
   /** Display tone mapper. Default `agx`. */
   toneMapping?: ToneMapping;
+  /** AgX contrast around 18% gray with automatic saturation compensation. Clamped to 0.5–2. Default 1 (Base). */ agxContrast?: number;
   /** Contrast multiplier. Default `1`. */
   contrast?: number;
   /** Saturation multiplier. Default `1`. */
@@ -153,12 +155,14 @@ export interface RenderingDiagnostics {
     /** Payload and metadata waiting for previous GPU submissions; zero when none. */
     retiredBytes: number;
   };
-  /** Shader compilation measurements: current WebGPU batch or cumulative WebGL programs. */
+  /** Shader compilation measurements: current compilation batch. */
   shaderCompilation?: ShaderCompilationDiagnostics;
   /** Material graph compilation, fallback and located diagnostics. Undefined when unavailable. */
   materialGraphs?: import('./materialGraph/state.js').MaterialGraphCompilationState;
   /** Light-selection table summary (WebGPU). */
   lightSampling?: {
+    /** Analytic light selection for the current scene. */
+    strategy?: 'alias' | 'tree';
     emissiveTriangles: number;
     activeChoices: number;
     totalWeight: number;
@@ -204,6 +208,7 @@ export interface SceneResources {
   /** Changes the software memory guard used when packing material textures. */
   setTextureAtlasBudget(maxBytes: number): boolean;
   setLights(lights: SceneLight[]): void;
+  setSceneVolumes?(volumes: import('./volumeBox.js').PackedVolumes): void;
   setBackground(background?: SceneBackground): void;
   getDiagnostics(): RenderingDiagnostics;
   dispose(): void;
@@ -215,14 +220,21 @@ export interface RenderPasses {
   isFirstFrame(): boolean;
   /** Discard accumulated samples and any asynchronous denoise output. */
   restartSamples(): void;
-  trace(camera: Camera, maxSamples: number): boolean;
+  /** A blocking phase skips post-processing. False allows normal sample handling. */
+  trace(camera: Camera, maxSamples: number): false | 'compiling' | 'converging';
+  /** Start or poll compilation of the sampling shaders without sampling; true while compiling. */
+  prepareTrace?(camera: Camera): boolean;
   drawPostProcess(): void;
-  /** Apply display-only passes to the last composed image; absent on WebGL. */
-  applyPostProcesses?(passes: readonly PostProcess[], render: Render, options?: readonly import('../Display.js').PostProcessOptions[], crop?: {width: number; height: number}): void;
+  /** Apply display-only passes to the last composed image. */
+  applyPostProcesses?(passes: readonly PostProcess[], render: Render, options?: readonly import('../Display.js').PostProcessOptions[], crop?: OutputCrop): void;
   getAovTexture?(kind: 'diffuseColor' | 'specularColor' | 'depth'): GPUTexture | undefined;
+  getMeterTexture?(): GPUTexture | undefined;
   getOutputTexture?(kind: 'hdr' | 'display'): GPUTexture | undefined;
   /** Configure deterministic headless batches used by offline frame export. */
   setOfflineRenderOptions(options: {
+    previewJitter?: import('./previewJitter.js').PreviewJitter;
+    skipAovs?: boolean;
+    sqrtRoulette?: boolean;
     samplesPerBatch: number;
     deferPostProcess: boolean;
     sampleSequenceOffset: number;
@@ -230,19 +242,15 @@ export interface RenderPasses {
   /** Store luminance second moments in the normal output during a pilot pass. */
   setVarianceMoments(enabled: boolean): void;
   /** Skip pixels once their independent final-pass target has been reached. */
-  setAdaptiveSamplingTargets(targets?: {
-    width: number;
-    height: number;
-    data: Float32Array;
-  }): void;
-  /** Generate final sample targets on GPU; WebGL returns undefined. */
+  setAdaptiveSamplingTargets(targets?: import('./activeTiles.js').AdaptiveTargets): void;
+  /** Generate final sample targets on GPU. */
   prepareOfflineAdaptiveSampling(
     options: OfflineAdaptiveSamplingOptions
   ): Promise<OfflineAdaptiveSamplingResult | undefined>;
   /** Enables extended-range float canvas presentation when the host supports it. */
   setHDROutputEnabled?(enabled: boolean): boolean;
   setToneMappingParams(params: ToneMappingParams): boolean;
-  setSize(width: number, height: number): void;
+  setSize(width: number, height: number, raster?: RasterWindow): void;
   /**
    * Denoises the current image with an explicitly selected built-in or custom filter. Resolves whether the result is now displayed.
    */
@@ -275,6 +283,8 @@ export interface RenderPasses {
   aovReady?(kind: import('./aov.js').AovKind): boolean;
   /** Updates optional surface outputs without tracing beauty; false while compiling. */
   refineAovs?(camera: Camera, samples?: number): boolean;
+  /** A completed render may yield the device to speculative work until the next frame. */
+  setRenderFinished?(finished: boolean | 'offline'): void;
   restartAovs?(): void;
   getAovSamples?(): number;
   readAov?(kind: import('./aov.js').AovKind): Promise<{width: number; height: number; data: Float32Array | Uint32Array}>;

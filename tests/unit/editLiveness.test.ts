@@ -7,7 +7,7 @@ import Mesh from '../../src/scene/Mesh';
 import OpenPBRMaterial from '../../src/scene/OpenPBRMaterial';
 import {SpotLight, SphereLight} from '../../src/main';
 import {createPlaneGeometry, createSphereGeometry} from '../../src/main';
-import {installFakeDocument, installFakeGPU, installFakeWebGL} from '../helpers/fakeGPU';
+import {installFakeDocument, installFakeGPU} from '../helpers/fakeGPU';
 
 const macrotask = () => new Promise(resolve => setTimeout(resolve, 0));
 let active: ReturnType<typeof installFakeGPU> | undefined;
@@ -19,7 +19,7 @@ function setup(seed: number, sampleMs?: number) {
   return {gpu, ...scene(seed, gpu.canvas, 'webgpu')};
 }
 
-function scene(seed: number, canvas: HTMLCanvasElement, backend: 'webgpu' | 'webgl') {
+function scene(seed: number, canvas: HTMLCanvasElement, backend: 'webgpu') {
   let random = seed * 2654435761 + 1 >>> 0;
   const pick = (limit: number) => { random = random * 1664525 + 1013904223 >>> 0; return (random >>> 8) % limit; };
   const engine = new Engine({canvas, backend});
@@ -228,47 +228,9 @@ describe('RenderLoop edit liveness', () => {
     loop.dispose(); other?.dispose(); engine.dispose();
   });
 
-  it.each(Array.from({length: 40}, (_, seed) => seed))('renders the latest state on WebGL after random edits (seed %i)', async seed => {
-    vi.spyOn(console, 'error').mockImplementation(() => {});
-    vi.spyOn(console, 'warn').mockImplementation(() => {});
-    installFakeDocument();
-    const gl = installFakeWebGL();
-    const fixture = scene(seed, gl.canvas, 'webgl');
-    const {engine, final, loop, other, pick} = fixture;
-    engine.on('error', () => {});
-    await engine.init();
-    for (let step = 0; step < 70; step++) {
-      const action = pick(6);
-      if (action <= 1) loop.tick();
-      else if (action === 2) edits[pick(edits.length)](fixture);
-      else if (action === 3) gl.settle(false, pick(1000));
-      else if (action === 4) other?.refine();
-      else if (!pick(8)) { gl.loseContext(); await macrotask(); loop.tick(); gl.restoreContext(); }
-      await macrotask();
-    }
-    let status = loop.status, frames = 0;
-    for (; frames < 300; frames++) {
-      status = loop.tick(); other?.refine();
-      gl.settle(); await macrotask();
-      if (!gl.outstanding && (status === 'finished' || status === 'error') && !final.denoising) break;
-    }
-    expect(status === 'finished' || status === 'error', `ended ${status} at ${final.samples}: ${loop.lastError?.message ?? engine.lastError?.message}`).toBe(true);
-    if (status === 'finished' && engine.display.channel === 'final') expect(final.samples).toBeGreaterThanOrEqual(final.maxSamples);
-    loop.dispose(); other?.dispose(); engine.dispose();
-  });
 
-  it('renders a surface output when it is the first thing WebGL draws', async () => {
-    vi.spyOn(console, 'warn').mockImplementation(() => {});
-    installFakeDocument();
-    const gl = installFakeWebGL();
-    const {engine, final, loop} = scene(1, gl.canvas, 'webgl');
-    await engine.init();
-    final.aovs = ['depth']; if (loop.preview) loop.preview.aovs = ['depth'];
-    engine.display.channel = 'depth';
-    for (let frame = 0; frame < 20 && !final.aovSamplesRendered; frame++) { loop.tick(); gl.settle(); await macrotask(); }
-    expect(final.aovSamplesRendered).toBeGreaterThan(0);
-    loop.dispose(); engine.dispose();
-  });
+
+
 
   afterAll(() => {
     // A green run proves little if the randomness never reached these paths.

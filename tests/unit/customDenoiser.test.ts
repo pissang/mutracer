@@ -129,14 +129,7 @@ describe('custom denoiser lifecycle', () => {
     render.restart(); render.refine(); await settle(); expect(render.status).toBe('finished'); engine.dispose();
   });
 
-  it('warns once on WebGL without preparing, invoking or releasing the caller filter', async () => {
-    const {engine} = renderFixture({backend: 'webgl'}); const filter = copyFilter();
-    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
-    const render = new Render(engine, {maxSamples: 1, denoiser: {type: 'custom', denoiser: filter}}); await settle();
-    expect(render.refine()).toBe('finished'); render.setDenoiser(null); render.setDenoiser({type: 'custom', denoiser: copyFilter()});
-    await settle(); expect(warn).toHaveBeenCalledOnce(); expect(filter.prepare).not.toHaveBeenCalled(); expect(filter.denoise).not.toHaveBeenCalled();
-    engine.dispose(); expect(filter.dispose).not.toHaveBeenCalled();
-  });
+
 
   it('rejects an invalid custom interface before replacing the current filter', () => {
     const {engine} = renderFixture(); const render = new Render(engine, {denoiser: {type: 'jnlm'}}); const before = render.denoiser;

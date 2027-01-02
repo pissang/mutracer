@@ -1,14 +1,15 @@
 /// <reference types="@webgpu/types" preserve="true" />
-import { initUNetFromBuffer, type UNet } from 'oidn-webgpu';
+import { loadDenoiser, type Denoiser } from 'oidn-webgpu';
 import type Engine from '../Engine.js';
-import type { OIDNDenoiserOptions } from '../Render.js';
+import { oidnExecutionOptions, type OIDNFilterOptions } from '../oidnOptions.js';
+import type { DenoiseSchedule } from '../Render.js';
 import {
   resolveOIDNModelUrl, resolveOIDNAuxiliaryModelUrls, DEFAULT_OIDN_WEIGHTS_BASE_URL,
   OIDN_WEIGHTS_PACKAGE
 } from '../oidn.js';
 import type {
-  OIDNModel, OIDNEngine, OIDNPrecision, OIDNHDRTransfer,
-  OIDNDynamicTileSetting, OIDNAuxiliaryModelUrls
+  OIDNModel, OIDNHDRTransfer,
+  OIDNAuxiliaryModelUrls
 } from '../oidn.js';
 
 export interface OIDNAuxiliaryDenoisers {
@@ -17,29 +18,13 @@ export interface OIDNAuxiliaryDenoisers {
   /** Loaded normal prefilter; supplied by the clean-aux loader. */
   normal: OIDNDenoiser;
 }
-export type OIDNDenoiser = UNet & {
+export type OIDNDenoiser = Denoiser & {
   /** Optional RT auxiliary filters used before a clean-aux beauty model. */
   auxiliaryDenoisers?: OIDNAuxiliaryDenoisers;
-  /** Optional shape preparation supported by newer oidn-webgpu runtimes. */
-  prepareForImage?: (
-    width: number,
-    height: number,
-    options?: { tileOverlap?: number }
-  ) => Promise<void>;
 };
 
-interface OIDNLoadOptions {
-  /** Maximum OIDN tile size. By default oidn-webgpu chooses the tile size. */
-  maxTileSize?: number;
-  /** Optional signal used while downloading the weights. */
-  signal?: AbortSignal;
-  /** OIDN execution engine. `webnn` enables the experimental WebNN FP16 path. */
-  engine?: OIDNEngine;
-  /** Native WGSL precision. `auto` uses FP16 when shader-f16 is available. */
-  precision?: OIDNPrecision;
-  /** Adaptive tile controller settings, or false for fixed tiles. */
-  dynamicTile?: OIDNDynamicTileSetting;
-}
+type OIDNLoadOptions = Pick<OIDNFilterOptions,
+  'signal' | 'engine' | 'experimental' | 'precision' | 'dynamicTile' | 'targetSubmitMs'>;
 
 interface InitializeOIDNOptions extends OIDNLoadOptions {
   /** Packaged model to load. Defaults to the standard model. */
@@ -102,39 +87,28 @@ async function loadOIDN(
         ]
       : [])
   ]);
-  const backend = { device };
   const runtimeOptions = {
     hdrTransfer: options.hdrTransfer ?? 'pu',
-    maxTileSize: options.maxTileSize,
-    engine: options.engine,
-    precision: options.precision,
-    dynamicTile: options.dynamicTile
+    device,
+    ...oidnExecutionOptions(options)
+  };
+  const load = async (weights: ArrayBuffer, hdr: boolean, aux: boolean) => {
+    const network = await loadDenoiser(weights, {hdr, ...runtimeOptions});
+    if (network.getRuntimeInfo().aux !== aux) {
+      network.dispose();
+      throw new Error(`OIDN weights do not match aux=${aux}.`);
+    }
+    return network;
   };
   let denoiser: OIDNDenoiser | undefined;
   let albedoDenoiser: OIDNDenoiser | undefined;
   try {
-    denoiser = await initUNetFromBuffer(weightBuffers[0], backend, {
-      aux: options.aux ?? true,
-      hdr: options.hdr ?? true,
-      ...runtimeOptions
-    });
+    denoiser = await load(weightBuffers[0], options.hdr ?? true, options.aux ?? true);
     if (auxiliaryUrls) {
       // Auxiliary RT networks are color-only three-channel UNets. The render
       // pipeline supplies their feature-specific transfer functions.
-      albedoDenoiser = await initUNetFromBuffer(weightBuffers[1], backend, {
-        aux: false,
-        hdr: false,
-        ...runtimeOptions
-      });
-      const normalDenoiser = await initUNetFromBuffer(
-        weightBuffers[2],
-        backend,
-        {
-          aux: false,
-          hdr: false,
-          ...runtimeOptions
-        }
-      );
+      albedoDenoiser = await load(weightBuffers[1], false, false);
+      const normalDenoiser = await load(weightBuffers[2], false, false);
       denoiser.auxiliaryDenoisers = {
         albedo: albedoDenoiser,
         normal: normalDenoiser
@@ -207,7 +181,7 @@ function initializeOIDN(
 }
 
 /** Internal lazy loader; both public OIDN option branches use this path. */
-export function loadOIDNNetwork(engine: Engine, options: Readonly<OIDNDenoiserOptions>): Promise<OIDNDenoiser> {
+export function loadOIDNNetwork(engine: Engine, options: Readonly<OIDNFilterOptions & {type?: 'oidn'; schedule?: DenoiseSchedule}>): Promise<OIDNDenoiser> {
   if (options.weightsUrl !== undefined) return initializeOIDNFromURL(engine, options.weightsUrl, options);
   return initializeOIDN(engine, options);
 }

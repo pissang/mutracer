@@ -8,13 +8,17 @@ import type { TargetPipeline } from './accumulationTarget.js';
 
 /** Immutable execution settings restored before every operation on a target. */
 export interface TraceSettings {
+  viewportGuides?: import('./aov.js').ViewportGuideMode;
   aovs?: readonly import('./aov.js').AovKind[]; aovSamples?: number; aovResolution?: 'render' | 'display';
   transmissiveOutputAlphaMin: number;
   bounces: number; clamping: number; bevel: boolean; bevelSamples: number;
-  dispersionWavelengths: 1 | 3; directLightCandidates: number;
+  dispersionWavelengths: 1 | 3; directLightCandidates: number | 'auto';
+  volumeLightSamples?: number | 'auto';
   caustics?: import('../Render.js').CausticSettings;
   alphaBlendStrategy: AlphaBlendStrategy; samplingPattern: SamplingPattern; maxSamples: number;
   timeBudgetMs: number; maxTiles: number; batchSamples: boolean;
+  /** Metal guide rule: true blends near-specular metals toward their reflection (OIDN); default false. */
+  reflectedMetalGuides?: boolean;
 }
 export interface DisplaySettings {
   toneMapping: ToneMappingParams;
@@ -29,10 +33,12 @@ export interface RenderTarget extends TargetPipeline {
 }
 export interface RenderPipeline {
   getSharedMemoryBytes(): number;
+  getOIDNBufferGuides?(): ReturnType<typeof import('./WGPUOIDNGuides.js').getOIDNGuidePasses>;
   createTarget(label: string): RenderTarget;
   releaseTarget(target: RenderTarget): void;
   setMeshes: SceneResources['setMeshes'];
   setLights: SceneResources['setLights'];
+  setSceneVolumes?: SceneResources['setSceneVolumes'];
   setBackground: SceneResources['setBackground'];
   setTextureAtlasBudget: SceneResources['setTextureAtlasBudget'];
   readDepthSamples(camera: Camera, area: Parameters<SceneResources['readDepthSamples']>[0], aspect?: number): ReturnType<SceneResources['readDepthSamples']>;
@@ -43,18 +49,15 @@ export interface RenderPipeline {
 
 /** Shared scene ownership; every image operation explicitly selects its target. */
 export function makeRenderPipeline(
-  scene: Pick<RenderPipeline, 'setMeshes' | 'setLights' | 'setBackground' | 'setTextureAtlasBudget' | 'getDiagnostics' | 'dispose'> & {
+  scene: Pick<RenderPipeline, 'setMeshes' | 'setLights' | 'setSceneVolumes' | 'setBackground' | 'setTextureAtlasBudget' | 'getDiagnostics' | 'dispose'> & {
     setCamera(camera: Camera): void;
     readDepthSamples(area: Parameters<SceneResources['readDepthSamples']>[0], aspect?: number): ReturnType<SceneResources['readDepthSamples']>;
     pickSurface?: SceneResources['pickSurface'];
-    setBounce(bounces: number): boolean;
   },
   create: () => TargetPipeline,
-  webgl = false,
   scratch?: ScratchPool
 ): RenderPipeline {
   const targets = new Set<RenderTarget>();
-  const settings = new Map<RenderTarget, TraceSettings>();
   let latest: RenderTarget | undefined;
   let background: Scene['background'];
   return {
@@ -66,10 +69,8 @@ export function makeRenderPipeline(
         get presentationComplete() { return backend.presentationComplete; },
         get presentationDenoised() { return backend.presentationDenoised; },
         label,
-        configure(options) { settings.set(target, { ...options }); backend.configure(options); },
         activate() {
           latest = target;
-          if (webgl) scene.setBounce(Math.max(1, ...Array.from(settings.values(), s => s.bounces)));
           backend.activate();
         }
       };
@@ -77,9 +78,10 @@ export function makeRenderPipeline(
       targets.add(target);
       return target;
     },
-    releaseTarget(target) { if (targets.delete(target)) { settings.delete(target); target.dispose(); } },
+    releaseTarget(target) { if (targets.delete(target)) { target.dispose(); } },
     setMeshes: (meshes, update) => scene.setMeshes(meshes, update),
     setLights: lights => scene.setLights(lights),
+    setSceneVolumes: scene.setSceneVolumes?.bind(scene),
     setBackground(value) {
       background = value; scene.setBackground(value);
       for (const target of targets) target.synchronizeBackground(value);
@@ -90,6 +92,6 @@ export function makeRenderPipeline(
     getDiagnostics() {
       return { ...scene.getDiagnostics(), ...latest?.getDiagnostics(), targets: Array.from(targets, t => ({label: t.label, ...t.getMemory()})) };
     },
-    dispose() { for (const target of targets) target.dispose(); targets.clear(); settings.clear(); scene.dispose(); scratch?.dispose(); }
+    dispose() { for (const target of targets) target.dispose(); targets.clear(); scene.dispose(); scratch?.dispose(); }
   };
 }

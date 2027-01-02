@@ -6,7 +6,7 @@ import {textureWrapIndex} from '../scene/TextureState.js';
 import {createCanvas} from '../util/canvas.js';
 import {writeRawAtlasPlacement} from './textureAtlasPixels.js';
 import {float16Bits} from './float16.js';
-import {textureColorLinear, textureFloatStorage} from './WGPUBindlessMaterialData.js';
+import {textureColorLinear, textureFloatStorage} from './textureData.js';
 import {isUdimTexture} from '../scene/UdimTexture.js';
 import {bindlessLimitReason, createResourceTable, FIRST_TEXTURE_SLOT, RESOURCE_TABLE_LIMIT, type ResourceTable} from './wgpuBindless.js';
 

@@ -42,6 +42,7 @@ fn defaults_match_the_browser_library() {
     assert!(settings.validate().is_ok());
     let display = DisplaySettings::default();
     assert_eq!(display.tone_mapping, ToneMapping::Agx);
+    assert_eq!(display.agx_contrast, 1.);
     assert_eq!(display.tone_mapping_exposure, 1.);
     assert_eq!((display.contrast, display.saturation), (1., 1.));
     assert_eq!((display.temperature, display.tint), (0., 0.));
@@ -246,6 +247,7 @@ fn rows_flip_to_top_first() {
 fn display_settings_map_to_the_shared_composition() {
     let settings = DisplaySettings {
         tone_mapping: ToneMapping::Reinhard,
+        agx_contrast: 1.4,
         tone_mapping_exposure: 2.,
         contrast: 1.5,
         saturation: 0.5,
@@ -256,6 +258,7 @@ fn display_settings_map_to_the_shared_composition() {
     };
     let composition = settings.composition();
     assert_eq!(composition.tone_mapping, 3);
+    assert_eq!(composition.agx_params(), [1., 1.]);
     assert_eq!(composition.output, 2);
     assert_eq!(composition.exposure, 2.);
     assert_eq!(composition.contrast, 1.5);
@@ -412,22 +415,7 @@ pub(super) fn oracle(
     settings: &crate::settings::RenderSettings,
     samples: u32,
 ) -> [Vec<f32>; 3] {
-    oracle_audited(backend, descriptor, settings, samples, false).0
-}
-/// [`oracle`]; with `audit`, traces one sample per call and returns each sample's
-/// audit when the preparation installed it.
-fn oracle_audited(
-    backend: u32,
-    descriptor: &[u8],
-    settings: &crate::settings::RenderSettings,
-    samples: u32,
-    audit: bool,
-) -> (
-    [Vec<f32>; 3],
-    Vec<Option<[usize; 3]>>,
-    crate::sample_audit::History,
-) {
-    oracle_inputs(backend, descriptor, settings, samples, audit, true)
+    oracle_inputs(backend, descriptor, settings, samples, false, true)
 }
 fn raw_oracle(
     backend: u32,
@@ -435,21 +423,16 @@ fn raw_oracle(
     settings: &crate::settings::RenderSettings,
     samples: u32,
 ) -> [Vec<f32>; 3] {
-    oracle_inputs(backend, descriptor, settings, samples, false, false).0
+    oracle_inputs(backend, descriptor, settings, samples, false, false)
 }
 fn oracle_inputs(
     backend: u32,
     descriptor: &[u8],
     settings: &crate::settings::RenderSettings,
     samples: u32,
-    audit: bool,
+    single_samples: bool,
     resolved: bool,
-) -> (
-    [Vec<f32>; 3],
-    Vec<Option<[usize; 3]>>,
-    crate::sample_audit::History,
-) {
-    let mut hits = Vec::new();
+) -> [Vec<f32>; 3] {
     let mut error = [0i8; 1024];
     let mut handle = 0;
     unsafe {
@@ -469,13 +452,12 @@ fn oracle_inputs(
             )
         })
         .unwrap();
-        if audit {
-            for sample in 0..samples {
+        if single_samples {
+            for _ in 0..samples {
                 l0_check(
                     context::mt_context_render(handle, 1, error.as_mut_ptr(), error.len()),
                     &error,
                 );
-                hits.push(context::audit_sample(handle, sample));
             }
         } else {
             l0_check(
@@ -486,19 +468,16 @@ fn oracle_inputs(
     }
     let size = [word(descriptor, h::WIDTH), word(descriptor, h::HEIGHT)];
     let images = context_outputs(handle, size, resolved);
-    let history = if context::AUDIT_HISTORY_SAMPLES.load(std::sync::atomic::Ordering::Relaxed) > 0 {
+    if backend == 1 {
         assert_hardware_context(handle);
-        context::audit_history(handle, samples)
-    } else {
-        Default::default()
-    };
+    }
     unsafe {
         l0_check(
             context::mt_context_destroy(handle, error.as_mut_ptr(), error.len()),
             &error,
         );
     }
-    (images, hits, history)
+    images
 }
 fn assert_hardware_context(handle: u64) {
     let mut backend = 0;
@@ -1696,7 +1675,14 @@ fn fallback_is_presented_until_the_render_is_complete() {
     .unwrap();
     preview.restart().unwrap();
     assert_eq!(preview.samples(), 0);
-    assert_eq!(main.refine().unwrap(), RenderStatus::Converging);
+    // The new bevel variant is prepared asynchronously. The first call must
+    // still dispatch the fallback and stop presenting the old main image.
+    assert!(matches!(
+        main.refine().unwrap(),
+        RenderStatus::Preparing | RenderStatus::Compiling
+    ));
+    assert_eq!(main.samples(), 0);
+    assert!(!main.converged());
     let deadline = Instant::now() + Duration::from_secs(60);
     while !preview.collect().unwrap() {
         assert!(Instant::now() < deadline, "fallback sample never completed");
@@ -1886,6 +1872,88 @@ fn converged_oidn_matches_direct_filtering_of_the_same_inputs() {
     assert_eq!(
         render.read_pixels(PixelKind::Denoised).unwrap(),
         render.read_pixels(PixelKind::Hdr).unwrap()
+    );
+}
+
+#[test]
+#[ignore = "requires a real GPU"]
+fn random_sampling_matches_sobol_mean_on_diffuse_area_lighting() {
+    use crate::scene_api::{Geometry, Light, Mesh, OpenPbrMaterial, Scene};
+    use glam::{Mat4, Vec3};
+    use std::sync::Arc;
+
+    let mut scene = Scene::new();
+    let mut geometry = Geometry::new(
+        vec![-3., 0., -3., -3., 0., 3., 3., 0., 3., 3., 0., -3.],
+        vec![0, 1, 2, 0, 2, 3],
+    );
+    geometry.normals = Arc::from([0., 1., 0., 0., 1., 0., 0., 1., 0., 0., 1., 0.]);
+    geometry.uv[0] = Arc::from([0., 0., 0., 1., 1., 1., 1., 0.]);
+    let geometry = scene.add_geometry(geometry).unwrap();
+    let mut material = OpenPbrMaterial::default();
+    material.values.color = [0.7; 3];
+    material.values.layers.specular_weight = 0.;
+    let material = scene.add_material(material).unwrap();
+    scene.add_mesh(Mesh::new(geometry, material)).unwrap();
+    let light_transform =
+        Mat4::look_at_rh(Vec3::new(0., 2., 0.), Vec3::new(0., 0., 0.1), Vec3::Z).inverse();
+    scene
+        .add_light(Light::Rect {
+            color: [1., 0.83, 0.63],
+            intensity: 6.,
+            width: 1.8,
+            height: 1.3,
+            spread: 1.,
+            transform: light_transform,
+            texture: None,
+        })
+        .unwrap();
+    let mut camera = Camera::default();
+    camera.fov = 35.;
+    camera.world_matrix = Mat4::look_at_rh(Vec3::new(2., 2., 3.), Vec3::ZERO, Vec3::Y)
+        .inverse()
+        .to_cols_array();
+    scene.set_default_camera(Some(camera));
+
+    let engine = Engine::new(EngineOptions {
+        backend: Backend::Software,
+    })
+    .unwrap();
+    let mut means = Vec::new();
+    for pattern in [SamplingPattern::Sobol, SamplingPattern::Random] {
+        let render = Render::new(
+            &engine,
+            RenderSettings {
+                max_samples: 256,
+                bounces: 6,
+                direct_light_candidates: 2,
+                sampling_pattern: pattern,
+                seed: 12345,
+                size: RenderSize::Fixed {
+                    width: 64,
+                    height: 48,
+                },
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        engine.set_scene_object(&scene).unwrap();
+        engine.update().unwrap();
+        render.converge(ConvergeOptions::new(256)).unwrap();
+        let image = render.read_pixels(PixelKind::Hdr).unwrap();
+        let mut sum = 0.;
+        let mut count = 0;
+        for pixel in image.data.chunks_exact(4) {
+            sum += (pixel[0] + pixel[1] + pixel[2]) as f64 / 3.;
+            count += 1;
+        }
+        means.push(sum / count as f64);
+    }
+    assert!(
+        (means[0] - means[1]).abs() < 0.01,
+        "random mean {} diverged from sobol mean {}",
+        means[1],
+        means[0]
     );
 }
 
@@ -2460,9 +2528,8 @@ fn shared_scenes_are_committed_without_copies() {
 /// HWRT engine rendering meanwhile. `MT_LOOP_L0=1` bypasses the upper API and
 /// uses the old viewer's L0 job polling (one sample per poll). `MT_LOOP_REAL_CAP=1`
 /// uses the actual Sobol cap in the L0 control. `MT_LOOP_BATCHED=1` enables L1
-/// time-budget batches; `MT_LOOP_ORACLE_BATCH=1` batches the oracle. The complete
-/// GPU history is read after the render, including samples inside a batch.
-/// `MUTRACER_TEST_CAPTURE` saves mismatching AOVs and full audit records for replay.
+/// time-budget batches. `MT_LOOP_ORACLE_BATCH=1` batches the oracle.
+/// `MUTRACER_TEST_CAPTURE` saves the descriptor and mismatching AOVs.
 /// Mismatches fail the test; this remains ignored because it needs real HWRT and
 /// the Metal fault is intermittent.
 #[test]
@@ -2478,21 +2545,6 @@ fn hardware_loop_against_fresh_l0_contexts() {
     assert!(!real_cap || direct, "MT_LOOP_REAL_CAP requires MT_LOOP_L0");
     assert!(iterations > 0, "MT_LOOP_ITERATIONS must be positive");
     let extra = std::env::var_os("MT_LOOP_EXTRA").is_some();
-    // The audit instruments a context's own outputs; render targets reject it,
-    // so only the L0 mode and the oracle record it.
-    context::AUDIT_PREPARATIONS.store(direct, std::sync::atomic::Ordering::Relaxed);
-    context::AUDIT_HISTORY_SAMPLES.store(
-        if direct { 4 } else { 0 },
-        std::sync::atomic::Ordering::Relaxed,
-    );
-    struct AuditGuard;
-    impl Drop for AuditGuard {
-        fn drop(&mut self) {
-            context::AUDIT_PREPARATIONS.store(false, std::sync::atomic::Ordering::Relaxed);
-            context::AUDIT_HISTORY_SAMPLES.store(0, std::sync::atomic::Ordering::Relaxed);
-        }
-    }
-    let _audit = AuditGuard;
     let engine = software_engine(Backend::Hardware).unwrap();
     assert!(engine.info().hardware_ray_query, "no hardware ray queries");
     let scene = lit_scene();
@@ -2517,7 +2569,6 @@ fn hardware_loop_against_fresh_l0_contexts() {
     let display = engine.display();
     display.set_size(96, 64).unwrap();
     let mut failures = Vec::new();
-    let mut typical = None;
     // A plain context for the L0 mode: render contexts are targets of the shared scene.
     let mut direct_handle = 0;
     if direct {
@@ -2608,17 +2659,13 @@ fn hardware_loop_against_fresh_l0_contexts() {
             engine.lock().shared.context().unwrap()
         };
         assert_hardware_context(handle);
-        let hits = if direct {
-            context::audit_history(handle, settings.max_samples)
-        } else {
-            Default::default()
-        };
-        let (expected, oracle_hits, oracle_history) = oracle_audited(
+        let expected = oracle_inputs(
             1,
             &descriptor,
             &l0_settings,
             settings.max_samples,
             std::env::var_os("MT_LOOP_ORACLE_BATCH").is_none(),
+            true,
         );
         let differ: Vec<usize> = (0..3)
             .map(|k| {
@@ -2637,9 +2684,8 @@ fn hardware_loop_against_fresh_l0_contexts() {
                 .fold((f32::INFINITY, f32::NEG_INFINITY), |(min, max), count| {
                     (min.min(count), max.max(count))
                 });
-            let failure = format!(
-                "iteration {i}: differing floats {differ:?}, GPU count range {counts:?}, history {hits:?}, oracle history {oracle_history:?}, last-sample audit {oracle_hits:?}"
-            );
+            let failure =
+                format!("iteration {i}: differing floats {differ:?}, GPU count range {counts:?}");
             println!("{failure}");
             if let Some(root) = std::env::var_os("MUTRACER_TEST_CAPTURE") {
                 let stamp = std::time::SystemTime::now()
@@ -2650,9 +2696,6 @@ fn hardware_loop_against_fresh_l0_contexts() {
                     .join(format!("hardware-loop-{}-{i}-{stamp}", std::process::id()));
                 std::fs::create_dir_all(&directory).unwrap();
                 std::fs::write(directory.join("scene.bin"), &descriptor).unwrap();
-                std::fs::write(directory.join("actual-audit.bin"), &hits.records).unwrap();
-                std::fs::write(directory.join("oracle-audit.bin"), &oracle_history.records)
-                    .unwrap();
                 for (side, images) in [("actual", &actual), ("oracle", &expected)] {
                     for (kind, image) in images.iter().enumerate() {
                         let bytes: Vec<_> = image.iter().flat_map(|v| v.to_le_bytes()).collect();
@@ -2666,8 +2709,6 @@ fn hardware_loop_against_fresh_l0_contexts() {
                     "height": 64,
                     "samples": settings.max_samples,
                     "l0Control": direct,
-                    "actual": hits.samples,
-                    "oracle": oracle_history.samples,
                     "settings": {
                         "samplingPattern": l0_settings.sampling_pattern,
                         "seed": l0_settings.seed,
@@ -2682,8 +2723,6 @@ fn hardware_loop_against_fresh_l0_contexts() {
                     "differingFloats": differ,
                     "actualGpuCountRange": counts,
                     "aovRowOrder": "top-first",
-                    "auditRowOrder": "bottom-first",
-                    "auditLayout": "u32x4: execution count, pixel sample index, primary hit, interior hit; first plane = last sample; following planes indexed by submitted sample",
                 });
                 std::fs::write(
                     directory.join("failure.json"),
@@ -2693,21 +2732,18 @@ fn hardware_loop_against_fresh_l0_contexts() {
                 println!("captured {}", directory.display());
             }
             failures.push(failure);
-        } else if typical.is_none() {
-            typical = Some(format!("{hits:?}"));
         }
     }
     if direct {
         l0(|e, n| unsafe { context::mt_context_destroy(direct_handle, e, n) }).unwrap();
     }
     println!(
-        "hardware loop: {} of {iterations} mismatched (extra engine {extra}, L0 {direct}, real cap {real_cap}); passing audit {}",
+        "hardware loop: {} of {iterations} mismatched (extra engine {extra}, L0 {direct}, real cap {real_cap})",
         failures.len(),
-        typical.unwrap_or_default()
     );
     assert!(
         failures.is_empty(),
-        "{} HWRT image mismatches; see per-sample history above",
+        "{} HWRT image mismatches; see differing floats above",
         failures.len()
     );
 }

@@ -57,6 +57,31 @@ fn close(bytes: &[u8], expected: [f64; 4]) {
     }
 }
 #[test]
+#[ignore = "requires a real GPU"]
+fn display_parity_flat_sky_is_not_exposed_as_foreground() {
+    let gpu = GpuDevice::with_backend(0).unwrap();
+    let sky = [0.125, 0.25, 0.5];
+    let surface = [0.25, 0.125, 0.0625];
+    for hits in [0, 1, 16, 32] {
+        let f = hits as f64 / 32.;
+        let blend = |i: usize| surface[i] * f + sky[i] * (1. - f);
+        let mut display = snapshot(&gpu, [1, 1], 32, &[[blend(0), blend(1), blend(2), 1.]]);
+        display.metadata.flat_background = [sky[0] as f32, sky[1] as f32, sky[2] as f32, 1.];
+        put(&gpu, &display.albedo, &[0., 0., 0., hits as f32]);
+        let settings = Settings {
+            tone_mapping: 4,
+            exposure: 2.,
+            ..Default::default()
+        };
+        let channel = |i: usize| srgb(2. * surface[i]) * f + srgb(sky[i]) * (1. - f);
+        close(
+            &display.read_rgba(&settings).unwrap(),
+            [channel(0), channel(1), channel(2), 1.],
+        );
+    }
+}
+
+#[test]
 #[ignore = "requires a real GPU; run npm run native:ci:gpu"]
 fn display_effects_vignette_and_disjoint_catcher_layers_match_reference() {
     let gpu = GpuDevice::with_backend(0).unwrap();
@@ -127,15 +152,15 @@ fn display_effects_vignette_and_disjoint_catcher_layers_match_reference() {
                 32. * c,
                 32. * bg,
                 if opaque { 32. * c } else { 0. },
-                32. * c * shadow,
+                0.,
                 32. * bg * backdrop[0],
                 32. * bg * backdrop[1],
                 32. * bg * backdrop[2],
                 32. * bg,
                 0.,
                 0.,
-                0.,
-                0.,
+                32. * c * shadow,
+                32. * c,
             ];
             let buffer = gpu.device.create_buffer(&wgpu::BufferDescriptor {
                 label: None,
@@ -369,7 +394,7 @@ fn display_effects_bloom_matches_reference_pyramid_and_refresh_policy() {
         bloom_threshold: 1.25,
         ..Default::default()
     };
-    display.compose_with(&settings);
+    display.compose_with(&settings).unwrap();
     assert!(
         display
             .effects
@@ -383,7 +408,7 @@ fn display_effects_bloom_matches_reference_pyramid_and_refresh_policy() {
     for radius in [0., 0.6, 1.] {
         settings.bloom_radius = radius;
         update(&mut display, 10, &input.p);
-        display.compose_with(&settings);
+        display.compose_with(&settings).unwrap();
         let effect = display.effects.lock().unwrap();
         let (texture, _) = effect.as_ref().unwrap().bloom_output().unwrap();
         let got = read_half(&gpu, texture);
@@ -426,9 +451,9 @@ fn display_effects_bloom_matches_reference_pyramid_and_refresh_policy() {
         .unwrap()
         .1;
     update(&mut display, 11, &input.p);
-    display.compose_with(&settings);
+    display.compose_with(&settings).unwrap();
     settings.exposure = 2.;
-    display.compose_with(&settings);
+    display.compose_with(&settings).unwrap();
     assert_eq!(
         display
             .effects
@@ -442,7 +467,7 @@ fn display_effects_bloom_matches_reference_pyramid_and_refresh_policy() {
         runs
     );
     update(&mut display, 20, &input.p);
-    display.compose_with(&settings);
+    display.compose_with(&settings).unwrap();
     assert_eq!(
         display
             .effects
@@ -456,7 +481,7 @@ fn display_effects_bloom_matches_reference_pyramid_and_refresh_policy() {
         runs + 1
     );
     settings.bloom_threshold = 2.;
-    display.compose_with(&settings);
+    display.compose_with(&settings).unwrap();
     assert_eq!(
         display
             .effects
@@ -470,7 +495,7 @@ fn display_effects_bloom_matches_reference_pyramid_and_refresh_policy() {
         runs + 2
     );
     display.original();
-    display.compose_with(&settings);
+    display.compose_with(&settings).unwrap();
     assert_eq!(
         display
             .effects
@@ -495,16 +520,21 @@ fn hdr_display_preserves_extended_radiance_grading_bloom_and_coverage() {
         ..Default::default()
     };
     let sdr = display.read_rgba(&settings).unwrap();
-    let hdr = display.compose_hdr(&settings);
+    let base = read_half(&gpu, &display.compose_hdr(&settings).unwrap());
+    settings.agx_contrast = 1.4;
+    let hdr = display.compose_hdr(&settings).unwrap();
+    assert_eq!(read_half(&gpu, &hdr), base);
     for pixel in read_half(&gpu, &hdr) {
         for (v, e) in pixel.into_iter().zip([8., 1., 0.5, 0.5]) {
             assert!((v - e).abs() < 0.01, "{v} != {e}");
         }
     }
+    assert_ne!(display.read_rgba(&settings).unwrap(), sdr);
+    settings.agx_contrast = 1.;
     assert_eq!(display.read_rgba(&settings).unwrap(), sdr);
     settings.contrast = 0.5;
     settings.vignette = 0.8;
-    let hdr = display.compose_hdr(&settings);
+    let hdr = display.compose_hdr(&settings).unwrap();
     for (i, p) in read_half(&gpu, &hdr).into_iter().enumerate() {
         let (x, y) = ((i % 8) as f64, (i / 8) as f64);
         let t =
@@ -524,7 +554,7 @@ fn hdr_display_preserves_extended_radiance_grading_bloom_and_coverage() {
         bloom_threshold: 1.,
         ..Default::default()
     };
-    let hdr = display.compose_hdr(&settings);
+    let hdr = display.compose_hdr(&settings).unwrap();
     // Constant bright input remains constant through all bloom levels.
     for pixel in read_half(&gpu, &hdr) {
         for (v, e) in
@@ -540,7 +570,7 @@ fn hdr_display_preserves_extended_radiance_grading_bloom_and_coverage() {
         .upload(&[2f32, 0.25, 0.125, 0.5].repeat(48))
         .unwrap();
     settings.bloom_intensity = 0.;
-    let hdr = display.compose_hdr(&settings);
+    let hdr = display.compose_hdr(&settings).unwrap();
     for p in read_half(&gpu, &hdr) {
         assert!((p[0] - 4.).abs() < 0.01);
         assert_eq!(p[3], 0.5);
@@ -560,7 +590,8 @@ fn hdr_display_preserves_extended_radiance_grading_bloom_and_coverage() {
     put(
         &gpu,
         display.shadow.as_ref().unwrap(),
-        &[8., 0., 0., 6., 0., 0., 0., 0., 0., 0., 0., 0.].repeat(48),
+        // Eight covered samples, six confirmed shadows out of eight eligible.
+        &[8., 0., 0., 0., 0., 0., 0., 0., 0., 0., 6., 8.].repeat(48),
     );
     display.metadata = Metadata {
         has_catcher: true,
@@ -573,7 +604,7 @@ fn hdr_display_preserves_extended_radiance_grading_bloom_and_coverage() {
             ((v + 0.055) / 1.055).powf(2.4)
         }
     };
-    let hdr = display.compose_hdr(&settings);
+    let hdr = display.compose_hdr(&settings).unwrap();
     for p in read_half(&gpu, &hdr) {
         for (v, e) in p[..3]
             .iter()
@@ -584,7 +615,7 @@ fn hdr_display_preserves_extended_radiance_grading_bloom_and_coverage() {
         assert_eq!(p[3], 0.4375);
     }
     settings.output = 1;
-    let hdr = display.compose_hdr(&settings);
+    let hdr = display.compose_hdr(&settings).unwrap();
     for p in read_half(&gpu, &hdr) {
         assert!((p[0] - 0.5).abs() < 0.001);
         assert_eq!(p[2], 1.);
@@ -645,11 +676,11 @@ fn retained_denoising_freezes_composition_inputs_but_not_raw_capture() {
         let before: Vec<_> = settings
             .iter()
             .map(|s| {
-                let straight = display.compose_straight(s);
+                let straight = display.compose_straight(s).unwrap();
                 (
                     display.read_rgba(s).unwrap(),
                     display.read_image(&straight).unwrap(),
-                    read_half(&gpu, &display.compose_hdr(s)),
+                    read_half(&gpu, &display.compose_hdr(s).unwrap()),
                 )
             })
             .collect();
@@ -669,10 +700,13 @@ fn retained_denoising_freezes_composition_inputs_but_not_raw_capture() {
         );
         assert!(display.show_denoised());
         for (s, expected) in settings.iter().zip(&before) {
-            let straight = display.compose_straight(s);
+            let straight = display.compose_straight(s).unwrap();
             assert_eq!(display.read_rgba(s).unwrap(), expected.0);
             assert_eq!(display.read_image(&straight).unwrap(), expected.1);
-            assert_eq!(read_half(&gpu, &display.compose_hdr(s)), expected.2);
+            assert_eq!(
+                read_half(&gpu, &display.compose_hdr(s).unwrap()),
+                expected.2
+            );
         }
         assert_eq!(display.uploads, 1);
         // Raw HDR input keeps advancing while the denoised image is shown.
@@ -695,14 +729,14 @@ fn retained_denoising_freezes_composition_inputs_but_not_raw_capture() {
                 (
                     s,
                     display.read_rgba(&s).unwrap(),
-                    read_half(&gpu, &display.compose_hdr(&s)),
+                    read_half(&gpu, &display.compose_hdr(&s).unwrap()),
                 )
             })
             .collect();
         display.original();
         for (s, rgba, hdr) in guides {
             assert_eq!(display.read_rgba(&s).unwrap(), rgba);
-            assert_eq!(read_half(&gpu, &display.compose_hdr(&s)), hdr);
+            assert_eq!(read_half(&gpu, &display.compose_hdr(&s).unwrap()), hdr);
         }
         assert_ne!(display.read_rgba(&settings[0]).unwrap(), before[0].0);
     }

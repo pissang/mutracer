@@ -356,7 +356,7 @@ fn assert_append_render_matches_fresh(
     }
 }
 
-fn wait_for_commit(render: &Render) {
+pub(super) fn wait_for_commit(render: &Render) {
     let started = std::time::Instant::now();
     loop {
         assert!(
@@ -1177,86 +1177,6 @@ fn selected_adapter_renders_4k_and_environment_controls() {
 
 #[test]
 #[ignore = "requires a real GPU; run separately"]
-fn dispatch_audit_tail_marker_preserves_hdr_and_counts_each_sample() {
-    let _guard = crate::abi_test_lock();
-    let key = "MUTRACER_NATIVE_DISPATCH_AUDIT";
-    let previous = std::env::var_os(key);
-    let render = |audit: bool| {
-        unsafe {
-            if audit {
-                std::env::set_var(key, "1");
-            } else {
-                std::env::remove_var(key);
-            }
-        }
-        let mut scene = Scene::new();
-        let geometry = scene
-            .add_geometry(Geometry::new(
-                vec![-1., -1., 0., 1., -1., 0., 0., 1., 0.],
-                vec![0, 1, 2],
-            ))
-            .unwrap();
-        let mut material = OpenPbrMaterial::default();
-        material.values.emission_strength = 1.;
-        let material = scene.add_material(material).unwrap();
-        scene.add_mesh(Mesh::new(geometry, material)).unwrap();
-        let mut camera = Camera::default();
-        camera.world_matrix[14] = 3.;
-        scene.set_default_camera(Some(camera));
-        let engine = Engine::new(EngineOptions {
-            backend: Backend::Hardware,
-        })
-        .unwrap();
-        assert!(engine.info().hardware_ray_query, "no hardware ray queries");
-        let settings = RenderSettings {
-            max_samples: 4,
-            size: RenderSize::Fixed {
-                width: 16,
-                height: 12,
-            },
-            ..Default::default()
-        };
-        let render = Render::new(&engine, settings).unwrap();
-        engine.set_scene_object(&scene).unwrap();
-        engine.update().unwrap();
-        render.converge(ConvergeOptions::new(4)).unwrap();
-        render.read_pixels(PixelKind::Hdr).unwrap().data
-    };
-    let ordinary = render(false);
-    let audited = render(true);
-    match previous {
-        Some(value) => unsafe { std::env::set_var(key, value) },
-        None => unsafe { std::env::remove_var(key) },
-    }
-    if let Some(path) = std::env::var_os("MUTRACER_TEST_CAPTURE") {
-        let path = std::path::PathBuf::from(path);
-        std::fs::create_dir_all(&path).unwrap();
-        std::fs::write(
-            path.join("dispatch-audit-off.rgba32f"),
-            bytemuck::cast_slice(&ordinary),
-        )
-        .unwrap();
-        std::fs::write(
-            path.join("dispatch-audit-on.rgba32f"),
-            bytemuck::cast_slice(&audited),
-        )
-        .unwrap();
-    }
-    assert_eq!(
-        ordinary
-            .iter()
-            .map(|value| value.to_bits())
-            .collect::<Vec<_>>(),
-        audited
-            .iter()
-            .map(|value| value.to_bits())
-            .collect::<Vec<_>>(),
-        "the diagnostic tail pass must not change HDR output"
-    );
-}
-
-#[test]
-#[ignore = "requires a real GPU; run separately"]
 fn openpbr_parameter_commits_match_full_on_both_backends() {
     let _guard = crate::abi_test_lock();
     for backend in [Backend::Software, Backend::Hardware] {
@@ -1728,11 +1648,6 @@ fn dirty_scene_commits_match_whole_scene_and_full_on_both_backends() {
             Render::new(&dirty, settings.clone()).unwrap(),
             Render::new(&whole, settings.clone()).unwrap(),
         );
-        eprintln!(
-            "DIRTY_AUDIT_TARGETS backend={backend:?} dirty_context={:?} whole_context={:?}",
-            dirty_render.audit_context_id(),
-            whole_render.audit_context_id()
-        );
         let commit = |e: &Engine, r: &Render| {
             e.update().unwrap();
             wait_for_commit(r);
@@ -1885,10 +1800,6 @@ fn dirty_scene_commits_match_whole_scene_and_full_on_both_backends() {
             );
             let fresh = engine();
             let reference = Render::new(&fresh, settings.clone()).unwrap();
-            eprintln!(
-                "DIRTY_AUDIT_TARGETS backend={backend:?} step={step} fresh_full_context={:?}",
-                reference.audit_context_id()
-            );
             fresh.set_scene_object(&s).unwrap();
             commit(&fresh, &reference);
             for kind in [PixelKind::Hdr, PixelKind::Normal, PixelKind::Albedo] {
@@ -1927,11 +1838,6 @@ fn dirty_scene_commits_match_whole_scene_and_full_on_both_backends() {
                                     "pixelKind": format!("{kind:?}"),
                                     "comparison": name,
                                     "differentValues": differing,
-                                    "dirtyContext": dirty_render.audit_context_id(),
-                                    "otherContext": other.audit_context_id(),
-                                    "wholeContext": whole_render.audit_context_id(),
-                                    "freshFullContext": (committed == Some(Full) || step == 12)
-                                        .then(|| reference.audit_context_id()),
                                 }))
                                 .unwrap(),
                             )
@@ -2555,5 +2461,120 @@ fn first_use_of_unresident_texture_matches_full_preparation() {
                 );
             }
         }
+    }
+}
+
+#[test]
+#[ignore = "requires a real GPU with ray queries"]
+fn thin_glass_shadow_connections_preserve_tint_and_occlusion() {
+    let _guard = crate::abi_test_lock();
+    for backend in [Backend::Software, Backend::Hardware] {
+        let engine = Engine::new(EngineOptions { backend }).unwrap();
+        let render = Render::new(
+            &engine,
+            RenderSettings {
+                size: RenderSize::Fixed {
+                    width: 16,
+                    height: 16,
+                },
+                bounces: 2,
+                max_samples: 32,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let mut scene = Scene::new();
+        let mut camera = Camera {
+            projection: 1,
+            left: -0.1,
+            right: 0.1,
+            top: 0.1,
+            bottom: -0.1,
+            ..Default::default()
+        };
+        camera.world_matrix[14] = 2.;
+        scene.set_default_camera(Some(camera));
+        let geometry = scene
+            .add_geometry(Geometry::new(
+                vec![-10., 10., 0., 10., 10., 0., -10., -10., 0., 10., -10., 0.],
+                vec![0, 2, 1, 2, 3, 1],
+            ))
+            .unwrap();
+        let mut diffuse = OpenPbrMaterial::default();
+        diffuse.values.layers.specular_weight = 0.;
+        let receiver = scene.add_material(diffuse).unwrap();
+        scene.add_mesh(Mesh::new(geometry, receiver)).unwrap();
+        // No sky. Only a direct connection can reach this delta light.
+        scene
+            .add_light(Light::Directional {
+                color: [1.; 3],
+                intensity: 3.,
+                transform: Mat4::IDENTITY,
+            })
+            .unwrap();
+        let capture = |s: &Scene| {
+            engine.set_scene_object(s).unwrap();
+            engine.update().unwrap();
+            render.converge(ConvergeOptions::new(32)).unwrap();
+            let image = render.read_pixels(PixelKind::Hdr).unwrap();
+            assert!(image.data.iter().all(|v| v.is_finite()));
+            let mut rgb = [0.; 3];
+            for pixel in image.data.chunks_exact(4) {
+                for c in 0..3 {
+                    rgb[c] += pixel[c] / (image.width * image.height) as f32;
+                }
+            }
+            rgb
+        };
+        let open = capture(&scene);
+        assert!(open.iter().all(|v| *v > 0.1));
+        let tint = [1., 0.6, 0.3];
+        let mut glass = OpenPbrMaterial::default();
+        glass.values.double_sided = true;
+        glass.values.transmission = 0.;
+        glass.values.roughness = 0.;
+        glass.values.ior = 1.5;
+        glass.values.layers.thin_walled = true;
+        glass.values.layers.transmission_color = tint;
+        let pane = scene.add_material(glass).unwrap();
+        // Put both sheets behind the camera, in reverse distance order.
+        for z in [4., 3.] {
+            let mut mesh = Mesh::new(geometry, pane);
+            mesh.transform = Mat4::from_translation(Vec3::Z * z);
+            scene.add_mesh(mesh).unwrap();
+        }
+        let opaque = capture(&scene);
+        assert!(
+            opaque.iter().all(|v| v.abs() < 0.001),
+            "{backend:?} {opaque:?}"
+        );
+        scene.material_mut(pane).unwrap().values.transmission = 1.;
+        let through = capture(&scene);
+        assert_eq!(render.last_commit().unwrap(), Some(CommitKind::Incremental));
+        for c in 0..3 {
+            let expected = (tint[c] * 12. / 13.).powi(2);
+            assert!(
+                (through[c] / open[c] - expected).abs() < 0.003,
+                "{backend:?} open {open:?}, through {through:?}"
+            );
+        }
+        // The solid variant must not pass direct light through a pair of sheets.
+        scene.material_mut(pane).unwrap().values.layers.thin_walled = false;
+        let solid = capture(&scene);
+        assert!(
+            solid.iter().all(|v| v.abs() < 0.001),
+            "{backend:?} {solid:?}"
+        );
+        scene.material_mut(pane).unwrap().values.layers.thin_walled = true;
+        assert_eq!(capture(&scene), through);
+        // A material-only update must stop the very same shadow query.
+        scene.material_mut(pane).unwrap().values.transmission = 0.;
+        let blocked = capture(&scene);
+        assert_eq!(render.last_commit().unwrap(), Some(CommitKind::Incremental));
+        assert_eq!(opaque, blocked);
+        assert!(
+            blocked.iter().all(|v| v.abs() < 0.001),
+            "{backend:?} {blocked:?}"
+        );
     }
 }

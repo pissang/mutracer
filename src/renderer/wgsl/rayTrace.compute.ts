@@ -1,11 +1,21 @@
+import type {DenoisingGuideFeatures} from '../denoisingGuidePolicy.js';
+import {shadowBudget} from './chunks/transparentShadow.wgsl.js';
+import {activeCoordinates} from './activeCoordinates.wgsl.js';
+import {queueIntegration, pairedGuidesWgsl, accumulateGuide, accumulateReflection, guideEntry} from './chunks/pairedGuides.wgsl.js';
+import {viewportGuideCapture} from './chunks/viewportGuideCapture.wgsl.js';
+import * as tail from './chunks/continuation.wgsl.js';
+import {analyticHitsWgsl} from './chunks/analyticHits.wgsl.js';
+import {previewJitterWGSL, SINGLE_SAMPLE_PREVIEW_BIT} from '../previewJitter.js';
 import {materialCall, materialQuery, type MaterialShaderHooks} from './materialShaderHooks.js';
 import {spectralPrefixWgsl, prefixCheckpoint, prefixSave, prefixRestore, prefixRandomBindings, type PrefixBindings} from './chunks/spectralPrefix.wgsl.js';
 import {photonQuerySource} from './photonMap.compute.js';
-import backgroundWgsl from './chunks/background.wgsl.js';
+import {backgroundShader} from './chunks/background.wgsl.js';
+import {type VolumeShaderOptions, createVolumeWgsl, createVolumeIntegratorWgsl} from './chunks/volume.wgsl.js';
 import {researchTransport} from '../researchTransport.js';
 import {causticPartitionWGSL} from './chunks/caustics.wgsl.js';
-import { MAX_PATH_EVENTS_WEBGL } from '../pathLimits.js';
+import {MAX_PATH_EVENTS_NATIVE, PATH_EVENTS_PER_BOUNCE} from '../pathLimits.js';
 import shadowCatcherAccumulationWGSL from './chunks/shadowCatcherAccumulation.wgsl.js';
+import {denoisingGuidesWgsl} from './chunks/denoisingGuides.wgsl.js';
 import reflectanceWGSL from './aovReflectance.wgsl.js';
 import {createAovTraceWgsl} from './aovTrace.wgsl.js';
 import {createAovTraceDisplayWgsl} from './aovTraceDisplay.wgsl.js';
@@ -13,26 +23,25 @@ import {createDepthQueryWgsl} from './depthQuery.wgsl.js';
 // Portions adapted from ray-tracing-renderer@0.10.15
 // (https://github.com/hoverinc/ray-tracing-renderer).
 // Copyright (c) 2019 HOVER, MIT license; see LICENSES/RayTracingRenderer-MIT.txt.
-
 import commonWgsl from './chunks/common.wgsl.js';
-import { WGPU_SCENE_FEATURE_BITS } from '../WGPUSceneFeatures.js';
-import {ALL_MATERIAL_SHADER_CAPABILITIES, MATERIAL_SHADER_CAPABILITIES} from '../shaderCapabilities.js';
-import rayTraceCoreWgsl from './chunks/rayTraceCore.wgsl.js';
+import { SQRT_ROULETTE_BIT, WGPU_SCENE_FEATURE_BITS } from '../WGPUSceneFeatures.js';
+import {ALL_MATERIAL_SHADER_CAPABILITIES, MATERIAL_SHADER_CAPABILITIES, QUEUED_VIEWPORT_GUIDES} from '../shaderCapabilities.js';
+import rayTraceCoreWgsl, {primaryVariablesFor} from './chunks/rayTraceCore.wgsl.js';
 import { createMaterialBufferWgsl } from './chunks/materialBuffer.wgsl.js';
 import createIntersectionWgsl from './chunks/intersect.wgsl.js';
-import randomWgsl from './chunks/random.wgsl.js';
+import {raySamplingWgsl} from './chunks/random.wgsl.js';
 import randWgsl from './chunks/rand.wgsl.js';
 import { createSampleMaterialWgsl } from './chunks/sampleMaterial.wgsl.js';
 import {createSampleLightWgsl} from './chunks/sampleLight.wgsl.js';
 import { createOpenPbrBsdfWgsl } from './chunks/openPbrBsdf.wgsl.js';
-import samplingWgsl from './chunks/sampling.wgsl.js';
+import samplingWgsl, {lensSamplingWgsl, cameraSampleWgsl, haltonWgsl} from './chunks/sampling.wgsl.js';
 import {spectrumWgsl} from '../spectrum.js';
 import {createQueryPointsWgsl, pendingSceneQueryRef} from './chunks/queryPoints.wgsl.js';
 import {createSampleShadowCatcherWgsl, SHADOW_CATCHER_LIGHT_SAMPLES} from './chunks/sampleShadowCatcher.wgsl.js';
 import envMapWgsl from './chunks/envMap.wgsl.js';
 import uvProjectionWgsl from './chunks/uvProjection.wgsl.js';
-export const WORKGROUP_SIZE = 8;
-
+import {WORKGROUP_SIZE} from '../continuationLayout.js';
+export {WORKGROUP_SIZE};
 /** Native input instrumentation; omitted hooks preserve the production source. */
 export interface RayTraceInputHooks {
   declarations: string;
@@ -40,10 +49,13 @@ export interface RayTraceInputHooks {
   primarySurface: string;
   unclampedColor: string;
   end: string;
-  uniformJitter: boolean;
+  sampleJitterWhen: string;
 }
-
-export interface RayTraceShaderOptions {
+export interface RayTraceShaderOptions extends DenoisingGuideFeatures, VolumeShaderOptions {
+  samplingEntry?: string;
+  continuation?: import('../continuationLayout.js').PathContinuation;
+  /** Generate Random camera jitter from the GPU sample index. Default false uses the trace uniform. */
+  sampleIndexedRandomJitter?: boolean;
   materialHooks?: MaterialShaderHooks;
   /** Internal host budget. Default 20 preserves the native AOT contract. */
   maxPathEvents?: number;
@@ -54,13 +66,20 @@ export interface RayTraceShaderOptions {
   /** Reuse RGB paths until the first wavelength-dependent IOR. Default false. */
   shareSpectralPrefix?: boolean;
   independentTextures?: boolean;
-  /** WebGPU display AOV storage specialization. Default false preserves the native/default shader. */
-  displayAovStorage?: boolean;
+  displayAovStorage?: boolean; aovTileOffset?: boolean;
+  nativeHardwareIndices?: boolean;
+  centerMaterialAov?: boolean;
+  /** Add path-radiance split writes to the beauty invocation. Default false. */
+  radianceOutputs?: boolean;
   hasDisplacement: boolean;
   /** Browser camera extension; false preserves the native uniform layout. */
   cameraProjectionInverse?: boolean;
+  previewJitter?: boolean;
+  rasterWindow?: boolean;
   /** Browser analytic lights use a dynamically sized storage buffer. Default false preserves native. */
   analyticLightStorage?: boolean;
+  transparentShadows?: boolean; packedPaneFlags?: boolean; offlineSampling?: boolean;
+  lightTree?: boolean;
   /** Browser light records carry a GPU instance slot. Default false. */
   emissiveInstanceIndices?: boolean;
   compactVertices?: boolean;
@@ -92,51 +111,59 @@ export interface RayTraceShaderOptions {
   sceneCapabilities?: number;
   /** Retained environment support must still respect the current illumination state. */
   dynamicEnvironment?: boolean;
-  materialCapabilities?: number;
-  lightCapabilities?: number;
+  materialCapabilities?: number; lightCapabilities?: number;
 }
-
 /** Generates the WebGPU megakernel path tracing compute shader. */
-export default function rayTraceCompute(options: RayTraceShaderOptions, sceneIntersections = '', pathDiagnostic = false, inputHooks?: RayTraceInputHooks) {
+export default function rayTraceCompute(options: RayTraceShaderOptions, sceneIntersections?: (transparentShadows: boolean) => string, pathDiagnostic = false, inputHooks?: RayTraceInputHooks) {
+  const continuation = !pathDiagnostic && (!inputHooks || (!inputHooks.primarySurface && !options.hasVolumes)) && (options.hasVolumes ? options.volumeMode === 'singleBox' || options.volumeMode === 'tracking' : !options.hasAlpha && options.spectral === false && !options.unifiedEditingQueries)
+    ? tail.forIntegrator(options.continuation, !!options.hasVolumes) : undefined;
+  const indexedJitter = !!options.sampleIndexedRandomJitter;
   const materialHooks = options.materialHooks ?? {};
+  const radianceInstrumentation = !!options.radianceOutputs;
   const sharedGraph = materialHooks.graph?.precomputed !== undefined;
-  const maxPathEvents = options.maxPathEvents ?? MAX_PATH_EVENTS_WEBGL;
-  const research = researchTransport()?.compute(options);
+  const maxPathEvents = options.maxPathEvents ?? MAX_PATH_EVENTS_NATIVE;
+  const research = options.hasVolumes ? undefined : researchTransport()?.compute(options);
   const enabled = research?.enabled ?? false;
   const partitionDepth = research?.maxDepth ?? 20;
   const debugGroup = research?.debugGroup ?? options.debugGroup ?? -1;
   let {
   compactVertices = false,
   hasDisplacement,workgroupSize=WORKGROUP_SIZE,
-  lightTracing = false,photonMapping=false,photonMaxDepth=20,
-  hasAnisotropyDirections = false,
-  hasCoatNormals = false,
-  hasAlpha = true,
-  hasSceneAlpha = true,
-  blasLayoutMask = 1,
-  spectral,
-  sceneCapabilities,
+  hasVolumes = false, lightTracing = false,photonMapping=false,photonMaxDepth=20,
+  hasAnisotropyDirections = false, hasCoatNormals = false,
+  hasAlpha = true, hasSceneAlpha = true, blasLayoutMask = 1, spectral, sceneCapabilities,
   dynamicEnvironment = false,
+  radianceOutputs = false,
   materialCapabilities = ALL_MATERIAL_SHADER_CAPABILITIES,
   lightCapabilities
 } = options;
-  const queryPoints = !!options.unifiedEditingQueries && spectral === false && !hasAlpha && blasLayoutMask === 1 &&
+  const queryPoints = !hasVolumes && !!options.unifiedEditingQueries && spectral === false && !hasAlpha && blasLayoutMask === 1 &&
     compactVertices && sharedGraph && !!materialHooks.graph?.opacity && !enabled && !lightTracing && !photonMapping;
   const earlyScattering = queryPoints && (options.samplingPattern === 0 || options.samplingPattern === 1);
   const pendingQuery = pendingSceneQueryRef(earlyScattering);
-  // A vertex runs its camera query and then each visibility query in one of
-  // eight stages (twice the runtime loop guard of four): one NEE ray, or the
-  // primary catcher's light samples. A query left pending would drop shading.
+  const skipSurface = queryPoints ? 'resume' : hasVolumes ? 'collision' : '';
+  // Each staged vertex must finish its camera and visibility queries within eight stages.
   if (queryPoints && 1 + Math.max(1, SHADOW_CATCHER_LIGHT_SAMPLES) > 8) {
     throw new Error('Unified editing queries: catcher light samples exceed the query stages');
   }
   hasAnisotropyDirections ||= hasCoatNormals;
-  const deterministicPrimaryAlpha = hasAlpha;
+  const hasTransmission = (materialCapabilities & MATERIAL_SHADER_CAPABILITIES.transmission) !== 0;
+  const pairGuides = !!options.pairedTransmissionGuides && !!options.transmissionDenoisingGuides &&
+    !hasVolumes && spectral !== true && hasTransmission;
+  const opaqueGuides = !!options.opaqueReflectionGuides && !hasVolumes;
+  const splitGuide = !!options.splitGuide && pairGuides, splitPair = materialHooks.queuedPair === 'split';
+  const viewport = opaqueGuides && options.viewportCapture !== false && !!options.previewJitter && !!options.displayAovStorage && (!materialHooks.deferred || !!(materialCapabilities & QUEUED_VIEWPORT_GUIDES));
+  const deltaMis = !!options.transparentShadows && hasTransmission && !queryPoints &&
+    !enabled && !lightTracing && !photonMapping && !hasVolumes && compactVertices && spectral !== true;
+  const hasThinWalled = !!(materialCapabilities & MATERIAL_SHADER_CAPABILITIES.thinWalled);
+  const transparentShadows = deltaMis && hasThinWalled;
+  const guideArg = pairGuides ? ', outAux' : '';
+  const rasterWindow = !!(options.rasterWindow || options.cameraProjectionInverse);
   const hasShadowCatcher = sceneCapabilities === undefined || (sceneCapabilities & WGPU_SCENE_FEATURE_BITS.HAS_SHADOW_CATCHER) !== 0;
-  // MNEE can refract a wavelength-dependent connection at an ordinary receiver,
-  // before the camera path reaches any Cauchy boundary. Preserve its independent
-  // wavelength paths until a connection-solver checkpoint is available.
+  // MNEE can refract at a receiver before reaching a Cauchy boundary.
+  // Keep wavelength paths independent until the solver can checkpoint.
   const sharePrefix = options.shareSpectralPrefix ?? false;
+  const volumeLighting = hasVolumes && !lightTracing && !photonMapping && !radianceInstrumentation && !pathDiagnostic && debugGroup < 0;
   const surfacePrefix: PrefixBindings = {
     path: ['Path', 'path'], si: ['SurfaceInteraction', '*si'], ma: ['OpenPbrResolvedMaterial', '*ma'],
     aux: ['RayTraceAuxiliary', '*outAux'], depth: ['i32', 'depth'], event: ['i32', 'event'],
@@ -146,21 +173,6 @@ export default function rayTraceCompute(options: RayTraceShaderOptions, sceneInt
     ...surfacePrefix, si: ['SurfaceInteraction', 'si'], ma: ['OpenPbrResolvedMaterial', 'ma'],
     aux: ['RayTraceAuxiliary', 'wavelengthAux']
   };
-  // Query loops retain one live vertex in a function array. The uniform index
-  // is zero for the guard value of four; its second slot keeps the value
-  // addressable across traversal and shading instead of expanding every field
-  // into loop-carried PHIs. Direct templates use their original locals.
-  const primaryVariablesFor = (interaction = 'si', storage = 'var si: SurfaceInteraction;', materialStorage = 'var ma: OpenPbrResolvedMaterial;') => /* wgsl */ `
-  ${storage}
-  ${materialStorage}
-  ${interaction}.albedoSampled = false;
-  ${interaction}.mediumType = 0;
-  ${interaction}.mediumExtinction = vec3f(0.0);
-  ${interaction}.mediumScattering = vec3f(0.0);
-  ${interaction}.mediumAnisotropy = 0.0;
-  ${interaction}.barycentrics = vec2f(0.0);
-
-`;
   const primaryVariables = primaryVariablesFor();
   const primaryInput = (interaction: string) => !inputHooks?.primarySurface ? '' : interaction === 'si' ? inputHooks.primarySurface : `\n  { var si = ${interaction};\n${inputHooks.primarySurface}\n    ${interaction} = si; }\n`;
   const primaryGuidesFor = (interaction = 'si', material = 'ma', guidePath = 'path', pathStorage = 'var path: Path;') => /* wgsl */ `${primaryInput(interaction)}  if (${hasShadowCatcher ? /* wgsl */ `${interaction}.hit && ${material}.materialType == SHADOW_CATCHER` : /* wgsl */ `false`}) {
@@ -184,24 +196,15 @@ ${queryPoints ? `    if (${pendingQuery}.pending) { continue; }\n` : ''}    // R
       }
     }
 
-    // Store a clean first-hit fallback. Glass retains this stable guide;
-    // other delta paths may replace it at their first non-delta hit.
     if (${interaction}.hit && (${material}.materialType == STANDARD || ${material}.materialType == UNLIT)) {
-      (*outAux).albedo = select(${material}.baseColor, vec3f(1.0), ${material}.transmissionWeight > 0.5);
-      (*outAux).normal = select(
-        ${interaction}.normal,
-        -${interaction}.normal,
-        dot(${interaction}.normal, ${interaction}.position - cameraUniform.viewInv[3].xyz) > 0.0
-      );
-
-      // Do not replace a glass guide with a randomly selected downstream
-      // refraction/reflection hit; OIDN auxiliary features must stay clean.
-      ${interaction}.albedoSampled = ${material}.transmissionWeight > 0.5;
+      primaryDenoisingGuides(&${interaction}, &${material}, outAux);${viewport ? `
+      primaryGuideAlpha = ${material}.alpha;` : ''}${pairGuides ? `
+      (*outAux).pair.eligible = !SPECTRAL && ${splitGuide ? 'splitGuidesActive()' : 'rtUniform.reflectedMetalGuides != 0u'} &&
+        ${material}.alpha >= 1.0 && isClearGuideDielectric(&${material});${viewport ? `
+      if ((*outAux).pair.eligible) { captureDielectricGuide(&${interaction}, &${material}); }` : ''}` : ''}
     }
 
     (*outAux).isShadowCatcher = false;
-
-
   }
 `;
   const primaryGuides = primaryGuidesFor();
@@ -212,29 +215,30 @@ ${queryPoints ? `    if (${pendingQuery}.pending) { continue; }\n` : ''}    // R
   const mainMaterial = indexedValues ? 'queryMaterials[(rtUniform.loopUnrollGuard - 4u) & 1u]' : 'ma';
   const mainPath = indexedValues ? 'queryPaths[(rtUniform.loopUnrollGuard - 4u) & 1u]' : 'path';
   const materialDeclaration = indexedValues ? 'var queryMaterials: array<OpenPbrResolvedMaterial, 2>;' : 'var ma: OpenPbrResolvedMaterial;';
+  // Deferred hits resume in a new invocation, where the previous sample cache is cold.
+  const directSobol = ((rasterWindow && pairGuides) || !!materialHooks.deferred) && options.samplingPattern === 0;
   const pathDeclaration = indexedValues ? 'var queryPaths: array<Path, 2>;' : 'var path: Path;';
   const source = /* wgsl */ `
 
 ${commonWgsl}
 
-${rayTraceCoreWgsl({ materialHooks, independentTextures: options.independentTextures, compactVertices, runtimeVertexLayout: options.runtimeVertexLayout, cameraProjectionInverse: options.cameraProjectionInverse, analyticLightStorage: options.analyticLightStorage, hasSceneAlpha, hasAnisotropyDirections, hasCoatNormals, lightCapabilities, caustics: enabled || lightTracing || photonMapping })}
+${rayTraceCoreWgsl({ lightTree: options.lightTree, hasVolumes, hasVolumeNoise: options.volumeMode === 'tracking', materialHooks, independentTextures: options.independentTextures, compactVertices, runtimeVertexLayout: options.runtimeVertexLayout, cameraProjectionInverse: options.cameraProjectionInverse, rasterWindow, analyticLightStorage: options.analyticLightStorage, hasSceneAlpha, hasAnisotropyDirections, hasCoatNormals, lightCapabilities, caustics: enabled || lightTracing || photonMapping, radianceOutputs: radianceInstrumentation })}
 
 ${uvProjectionWgsl}
 
 ${createMaterialBufferWgsl({ materialHooks, independentTextures: options.independentTextures, hasSceneAlpha, hasAnisotropyDirections, hasCoatNormals,
-  caustics: enabled || lightTracing || photonMapping,
-  hasTransmission: (materialCapabilities & MATERIAL_SHADER_CAPABILITIES.transmission) !== 0,
+  caustics: enabled || lightTracing || photonMapping, hasTransmission, hasThinWalled: !hasTransmission || hasThinWalled,
   hasMetalness: (materialCapabilities & MATERIAL_SHADER_CAPABILITIES.metal) !== 0 })}
 
-${createIntersectionWgsl({ materialHooks, compactVertices, perInstanceBounds: options.perInstanceBounds, hasDisplacement, blasLayoutMask, hasAnisotropyDirections, hasCoatNormals, sceneIntersections, queryPoints })}
+${createIntersectionWgsl({ materialHooks, compactVertices, perInstanceBounds: options.perInstanceBounds, hasDisplacement, blasLayoutMask, hasAnisotropyDirections, hasCoatNormals, sceneIntersections: sceneIntersections?.(transparentShadows), queryPoints, transparentShadows })}
 ${randWgsl}
-${randomWgsl}
+${raySamplingWgsl(rasterWindow, directSobol, splitGuide || splitPair)}
 ${envMapWgsl}
 
-${samplingWgsl}
+${samplingWgsl}${indexedJitter ? haltonWgsl : ''}
 ${spectrumWgsl}
-${createOpenPbrBsdfWgsl(hasAnisotropyDirections, hasCoatNormals, materialHooks)}
-${createSampleLightWgsl(options.emissiveInstanceIndices, !!materialHooks.graph?.emission, materialHooks.graph?.precomputed !== undefined)}${inputHooks?.declarations ?? ''}
+${createOpenPbrBsdfWgsl(hasAnisotropyDirections, hasCoatNormals, materialHooks, radianceInstrumentation, pairGuides, splitGuide)}
+${createSampleLightWgsl(options.emissiveInstanceIndices, !!materialHooks.graph?.emission, materialHooks.graph?.precomputed !== undefined, options.lightTree, !!materialHooks.environment)}${inputHooks?.declarations ?? ''}
 
 // Index of the path vertex currently being shaded.
 var<private> bounceIndex: u32 = 0u;
@@ -254,7 +258,7 @@ fn lightCandidateRandom(salt: u32) -> f32 {
   // Preserve the legacy sequential RNG draw in the random sampling mode so
   // subsequent path samples retain their stream; selection uses the hash.
   if (SAMPLING_PATTERN == 2) { _ = rand(); }
-  let pixelID = samplingPixel.x + samplingPixel.y * u32(rtUniform.outputSize.x);
+  let pixelID = samplingPixel.x + samplingPixel.y * ${rasterWindow ? "u32(rasterSize(rtUniform.outputSize).x)" : "u32(rtUniform.outputSize.x)"};
   let key = sampleSeed(sampleSeed(pixelID, pixelSampleIndex), rtUniform.sequenceSeed);
   let dimension = sampleSeed(samplingBounce, salt) ^ 0xa511e9b3u;
   return f32(sampleHash(key ^ dimension) >> 8u) * (1.0 / 16777216.0);
@@ -287,14 +291,14 @@ ${enabled || lightTracing || photonMapping ? causticPartitionWGSL(enabled, light
 const CAUSTIC_MNEE=${enabled};
 const CAUSTIC_MNEE_MAX_DEPTH=${partitionDepth}u;
 const CAUSTIC_PHOTON_MAX_DEPTH=${photonMaxDepth}u;
-`+photonQuerySource(debugGroup, !lightTracing && (options.photonDirectSubset ?? true)):''}${createSampleMaterialWgsl(hasAnisotropyDirections, hasCoatNormals, enabled || lightTracing || photonMapping, research?.contribution,photonMapping,options.channelIndependentRis,materialHooks.graph?.precomputed !== undefined, queryPoints, earlyScattering)}
+`+photonQuerySource(debugGroup, !lightTracing && (options.photonDirectSubset ?? true)):''}${hasVolumes ? createVolumeWgsl(options.volumeMode, lightTracing || photonMapping, volumeLighting) : ''}${createSampleMaterialWgsl(hasAnisotropyDirections, hasCoatNormals, enabled || lightTracing || photonMapping, research?.contribution,photonMapping,options.channelIndependentRis,materialHooks.graph?.precomputed !== undefined, queryPoints, earlyScattering, radianceOutputs, hasVolumes ? options.volumeMode ?? 'analytic' : undefined, pairGuides, {transparentShadows, packedPaneFlags: options.packedPaneFlags, lightTree: options.lightTree, deltaMis})}
 ${createSampleShadowCatcherWgsl(queryPoints, earlyScattering)}
-${queryPoints ? createQueryPointsWgsl(earlyScattering) + '\n' : ''}
+${queryPoints ? createQueryPointsWgsl(earlyScattering, radianceInstrumentation) + '\n' : ''}
 // Output
-@group(3) @binding(0) var<storage, read_write> outColor: array<vec4f>;
+${continuation ? tail.declarations(continuation) + '\n' : ''}@group(3) @binding(0) var<storage, read_write> outColor: array<vec4f>;
 @group(3) @binding(1) var<storage, read_write> outNormal: array<vec4f>;
 @group(3) @binding(2) var<storage, read_write> outAlbedo: array<vec4f>;
-
+${radianceOutputs && splitGuide ? '@group(3) @binding(14) var<storage, read_write> outRadiance: array<vec4u>;\n' : radianceOutputs ? '@group(3) @binding(14) var<storage, read_write> outRadiance: array<vec4f>;\n' : ''}
 ${shadowCatcherAccumulationWGSL}
 @group(3) @binding(3) var<storage, read_write> outShadowCatcher: array<ShadowCatcherAccumulation>;
 
@@ -319,18 +323,10 @@ fn accumulateDenoiseMoments(pixelIndex: u32, value: f32) {
   outShadowCatcher[pixelIndex].moments += vec4f(value, value * value, 0.0, 0.0);
 }
 
+${viewport ? viewportGuideCapture(hasCoatNormals) : ''}
+${denoisingGuidesWgsl(!!options.transmissionDenoisingGuides, radianceInstrumentation, pairGuides, opaqueGuides, viewport, options.nativeAccumulation)}${pairGuides ? pairedGuidesWgsl(materialHooks, hasAnisotropyDirections, hasCoatNormals, hasSceneAlpha, splitGuide, workgroupSize, radianceOutputs, opaqueGuides, viewport) : ''}
 
-struct RayTraceAuxiliary {
-  // Denoising guides and auxiliary pixel classification.
-  albedo: vec3f,
-  isShadowCatcher: bool,
-  normal: vec3f,
-  isBlank: bool,
-  // Shadow-catcher hits: occluded and total light sample counts.
-  shadowCounts: vec2f,
-}
-
-${backgroundWgsl}fn sampleSpectralSceneBackground(ray: Ray, channel: i32) -> vec4f {
+${backgroundShader(!!materialHooks.environment)}fn sampleSpectralSceneBackground(ray: Ray, channel: i32) -> vec4f {
   let bg = sampleSceneBackground(ray);
   if (SPECTRAL) {
     return vec4f(sampling_spectral_rgb_filter(bg.rgb, channel), bg.a);
@@ -340,19 +336,23 @@ ${backgroundWgsl}fn sampleSpectralSceneBackground(ray: Ray, channel: i32) -> vec
 
 // Split shading from hit completion so primary and secondary rays can share
 // one traversal/material-load call site in the common RGB integrator.
-fn shadeVertex(uv: vec2f, path: ptr<function, Path>, depth: ptr<function, i32>, si: ptr<function, SurfaceInteraction>, ma: ptr<function, OpenPbrResolvedMaterial>, outAux: ptr<function, RayTraceAuxiliary>, sampleIgnoredOut: ptr<function, bool>${queryPoints ? ', resume: bool' : ''}) {
-${queryPoints ? `  let matType = (*ma).materialType;
-  var shadeMaterial = false; if (!resume) {\n` : ''}  *sampleIgnoredOut = false;
-  samplingBounce = u32(max(*depth, 0));
-${queryPoints ? '' : '  let matType = (*ma).materialType;'}
+fn shadeVertex(uv: vec2f, path: ptr<function, Path>, depth: ptr<function, i32>, si: ptr<function, SurfaceInteraction>, ma: ptr<function, OpenPbrResolvedMaterial>, outAux: ptr<function, RayTraceAuxiliary>, sampleIgnoredOut: ptr<function, bool>, exhausted: bool${skipSurface ? `, ${skipSurface}: bool` : ''}) {
+${opaqueGuides ? '  let guideView = -(*path).ray.d;\n' : ''}${skipSurface ? `  var shadeMaterial = false;
+  if (!${skipSurface}) {\n` : ''}  samplingBounce = u32(max(*depth, 0));
+  let matType = (*ma).materialType;
+  // Alpha is stochastic coverage: accepted radiance keeps full weight. A null
+  // traversal is decided first because it does not consume the bounce budget.
+  let coverage = clamp((*ma).alpha, 0.0, 1.0);
+  *sampleIgnoredOut = (*si).hit && alphaCoverageMaterial(matType, (*path).fromEye) && coverage < 1.0 && (coverage <= 0.0 || hashedSample(3u) >= coverage);
+  if ((exhausted || ${transparentShadows ? '((*path).hitLight && !straightPaneHit(si, path))' : '(*path).hitLight'}) && !*sampleIgnoredOut) { (*path).abort = true; return; }
   let isShadowCatcher = ${hasShadowCatcher ? /* wgsl */ `matType == SHADOW_CATCHER` : /* wgsl */ `false`};
   if (isShadowCatcher) {
     if ((*path).fromEye) {
       (*si).hit = false;
     }
-    else {
-      // The catcher only contributes to the separate shadow mask. Secondary
-      // rays must see the environment behind it instead of its default white
+    else if (!*sampleIgnoredOut) {
+      // The catcher only contributes to the separate shadow mask. A covered
+      // secondary ray sees the environment instead of its default white
       // material, otherwise it appears in reflections.
       if (USE_ENVMAP) {
         if ((*path).isNextRefraction) {
@@ -370,12 +370,12 @@ ${queryPoints ? '' : '  let matType = (*ma).materialType;'}
         }
         else {
           let envUv = environmentUv((*path).ray.d);
-          var emission = textureLinear(envMap, envUv).rgb;
+          var emission = textureLinear(envMap, envUv).rgb${materialHooks.environment ? ' * mx_world(transpose(environmentOrientation()) * (*path).ray.d)' : ''};
           if (SPECTRAL) {
             emission = sampling_spectral_rgb_filter(emission, (*si).spectralChannel);
           }
           (*path).li += (*path).beta * emission *
-            bsdfMISWeight((*path).scatteringPdf, envMapPdf(envUv));
+            ${deltaMis ? 'select(bsdfMISWeight((*path).scatteringPdf, envMapPdf(envUv)), 1.0, (*path).scatteringIsDelta)' : 'bsdfMISWeight((*path).scatteringPdf, envMapPdf(envUv))'};
         }
       }
       else {
@@ -383,13 +383,14 @@ ${queryPoints ? '' : '  let matType = (*ma).materialType;'}
           (*path).ray,
           (*si).spectralChannel
         );
-        (*path).li += (*path).beta * bg.rgb * bg.a;
+        ${hasVolumes ? 'if (!(*path).volumeScattered) { ' : ''}(*path).li += (*path).beta * bg.rgb * bg.a;${hasVolumes ? ' }' : ''}
       }
       (*path).abort = true;
       return;
     }
   }
   if (!(*si).hit) {
+    if (!(*si).albedoSampled) { finishDenoisingGuides(si, outAux); }
     // The spectral integrator traces red, green, and blue paths separately.
     // Split background radiance by wavelength as well so the three paths
     // reconstruct the skybox instead of adding three full RGB copies.
@@ -399,7 +400,7 @@ ${queryPoints ? '' : '  let matType = (*ma).materialType;'}
     );
     if ((*path).fromEye) {
       // Sample from background if first ray not hit anything.
-      (*path).li = (*path).beta * bg.rgb * bg.a;
+      (*path).li ${volumeLighting ? '+=' : '='} (*path).beta * bg.rgb * bg.a;
       (*path).alpha = bg.a;
       // Only treat as blank pixels when the background is transparent
       (*outAux).isBlank = bg.a < 0.001 ||
@@ -418,7 +419,7 @@ ${queryPoints ? '' : '  let matType = (*ma).materialType;'}
       if (!USE_ENVMAP) {
         // A display background is not an illumination environment, but a
         // visible secondary ray (e.g. through glass) still resolves it.
-        if (towardsCam) {
+        if (towardsCam${hasVolumes ? ' && !(*path).volumeScattered' : ''}) {
           // This is a terminal BSDF-hit contribution, not a replacement for
           // NEE accumulated at earlier vertices on the same path.
           (*path).li += (*path).beta *
@@ -431,71 +432,43 @@ ${queryPoints ? '' : '  let matType = (*ma).materialType;'}
   }
 
 
-  if ((matType == STANDARD || matType == UNLIT)) {
-    let alpha = clamp((*ma).alpha, 0.0, 1.0);
-    
-    if (alpha < 1.0) {
-      // Alpha is stochastic coverage. Keep accepted surface radiance at full
-      // weight instead of multiplying it by alpha a second time.
-      if (alpha <= 0.0 || hashedSample(3u) > alpha) {
-        (*sampleIgnoredOut) = true;
-      }
-    }
-    if (!(*sampleIgnoredOut) && rtUniform.transmissiveOutputAlphaMin < 1.0) {
+  if (*sampleIgnoredOut) {
+    // Alpha-null traversal does not consume the receiver event. The first
+    // accepted surface behind it is still the receiver for NEE/AOVs.
+    (*path).ray = continueAlpha((*path).ray, *si);
+  }
+  else if ((matType == STANDARD || matType == UNLIT)) {
+    if (rtUniform.transmissiveOutputAlphaMin < 1.0) {
       // A selected stochastic coverage sample is fully covered. Ignored
       // samples leave output alpha untouched and continue to the back layer.
       let outputAlpha = max(1.0 - (*ma).transmissionWeight, 1.0 - pow(1.0 - rtUniform.transmissiveOutputAlphaMin, f32(*depth)));
       (*path).alpha = max(outputAlpha, (*path).alpha);
     }
-    if (!(*sampleIgnoredOut)) {
-      bounceIndex = u32(max(*depth, 0));
-${queryPoints ? '      shadeMaterial = true;' : '      SampleMaterial(si, ma, path);'}
-    }
-    else {
-      // Alpha-null traversal does not consume the receiver event. The first
-      // accepted surface behind it is still the receiver for NEE/AOVs.
-      (*path).ray.o = (*si).position + (*path).ray.d * EPS;
-    }
+    bounceIndex = u32(max(*depth, 0));
+${skipSurface ? '    shadeMaterial = true;' : `    SampleMaterial(si, ma, path${guideArg});`}
   }
 
-${queryPoints ? /* wgsl */ `  }
-  if (resume || shadeMaterial) {
-    SampleMaterial(si, ma, path, resume);
-    if (${pendingQuery}.pending) { return; }
+${skipSurface ? /* wgsl */ `  }
+  if (${skipSurface} || shadeMaterial) {
+${hasVolumes ? '    if (collision) { bounceIndex = u32(*depth); }\n' : ''}    SampleMaterial(si, ma, path, ${skipSurface}${guideArg});
+    if (${queryPoints ? pendingQuery + '.pending' : 'collision'}) { return; }
   }
 ` : ''}  if (!(*si).albedoSampled && !(*sampleIgnoredOut)) {
-    // Select denoising guides.
-    if ((matType == STANDARD || matType == UNLIT)) {
-      if (!((*ma).transmissionWeight > 0.5 ||
-        ((*ma).specularRoughness <= 0.02 && (*ma).baseMetalness > 0.98))) {
-        (*outAux).albedo = (*ma).baseColor;
-        (*outAux).normal = select(
-          (*si).normal,
-          -(*si).normal,
-          dot(
-            (*si).normal,
-            (*si).position - cameraUniform.viewInv[3].xyz
-          ) > 0.0
-        );
-        (*si).albedoSampled = true;
-      }
-      // TODO pick albedo and normal on the surface if ray is too deep and can't hit any rough or opaque surfaces.
-      if (*depth > 4) {
-        (*si).albedoSampled = true;
-      }
-    }
+    updateDenoisingGuides(si, ma, outAux, *depth${opaqueGuides ? ', guideView' : ''});
   }
 
   // Russian roulette with throughput compensation.
-  if (USE_RR) {
+  if (USE_RR${transparentShadows ? ' && !passedStraightPane' : ''}) {
     if (*depth >= select(2, RR_MAX, (*path).scatteringMediumEntered) && !(*sampleIgnoredOut)) {
       let rouletteBeta = (*path).beta;
       // Max-component survival (pbrt-v4) avoids over-amplifying saturated paths.
       let maxComponent = max(max(rouletteBeta.x, rouletteBeta.y), rouletteBeta.z);
-      let q: f32 = max(0.0, 1.0 - maxComponent);
+      let q: f32 = max(0.0, 1.0 - ${options.offlineSampling
+        ? `select(maxComponent, sqrt(max(0.0, maxComponent)), (rtUniform.sceneFeatureFlags & ${SQRT_ROULETTE_BIT}u) != 0u)` : 'maxComponent'});
       if (sample1D(bounceDim(RUSSIAN_ROULETTE)) < q) {
         // TODO we force use alpha 1.0 here.
         // To avoid the glass pixels is transparent even if it's on an opaque object.
+        if (!(*si).albedoSampled) { finishDenoisingGuides(si, outAux); }
         (*path).alpha = 1.0;
         (*path).abort = true;
       }
@@ -507,11 +480,10 @@ ${queryPoints ? /* wgsl */ `  }
   if ((*path).abort) {
     return;
   }
-
-
 }
 
-fn completeVertex(path: ptr<function, Path>, depth: ptr<function, i32>, si: ptr<function, SurfaceInteraction>, ma: ptr<function, OpenPbrResolvedMaterial>, sampleIgnored: bool) {
+${analyticHitsWgsl(enabled || lightTracing || photonMapping, deltaMis, options.lightTree)}
+fn completeVertex(path: ptr<function, Path>, depth: ptr<function, i32>, si: ptr<function, SurfaceInteraction>, ma: ptr<function, OpenPbrResolvedMaterial>, sampleIgnored: bool${pairGuides ? ', guides: ptr<function, RayTraceAuxiliary>' : ''}) {
   if (SPECTRAL) {
     // Is glass
     if ((*ma).transmissionWeight > 0.001) {
@@ -524,32 +496,17 @@ fn completeVertex(path: ptr<function, Path>, depth: ptr<function, i32>, si: ptr<
     }
   }
 
-  if (sampleIgnored) {
+  // A camera ray continued through alpha resolves its background in shadeVertex.
+  if (sampleIgnored && (*path).fromEye) {
     return;
   }
 
-  // Use light if hit the light
-  var lightSample: LightSampleRec;
-  let isAlphaOccluded = hashedSample(3u) < (*ma).alpha;
-  for (var i = 0; i < rtUniform.lightsCount; i++) {
-    // Fetch light Data
-    let light: Light = analyticLights[i];
-    let d = intersectLight((*path).ray, light, &lightSample);
-    lightSample.pdf *= light.selectionPmf;
-    let occluded = (*si).hit && d > distance((*si).position, (*path).ray.o);
-    if (d != INF && !(occluded && isAlphaOccluded)) {
-      let misWeight = bsdfMISWeight((*path).scatteringPdf, lightSample.pdf);
-      if (SPECTRAL) {
-        lightSample.emission = sampling_spectral_rgb_filter(lightSample.emission, (*si).spectralChannel);
-      }
-      ${enabled || lightTracing || photonMapping ? 'if (!causticHitOwned(*path, true, true)) { causticHotRecord(*path,misWeight*lightSample.emission,2u); ' : ''}(*path).li += misWeight * (*path).beta * lightSample.emission;${enabled || lightTracing || photonMapping ? ' }' : ''}
-      (*path).alpha = 1.0;
-      (*path).abort = true;
-    }
-  }
+${hasVolumes ? '' : '  accumulateAnalyticHits(path, (*si).spectralChannel, select(INF, (*si).rayT, (*si).hit));'}
 
   if (USE_ENVMAP) {
-    if (!((*si).hit && isAlphaOccluded)) {${lightTracing||photonMapping ? /* wgsl */ `
+    if (!(*si).hit) {${pairGuides ? `
+      // The environment terminates here, before shadeVertex handles misses.
+      if (!(*si).albedoSampled) { applyGuidePair(guides); }` : ''}${lightTracing||photonMapping ? /* wgsl */ `
       if(causticHitOwned(*path,false,true)){(*path).abort=true;return;}` : ''}
       if ((*path).isNextRefraction) {
         // Camera-visible transmission follows the displayed background,
@@ -568,7 +525,7 @@ fn completeVertex(path: ptr<function, Path>, depth: ptr<function, i32>, si: ptr<
         return;
       }
       let _uv = environmentUv((*path).ray.d);
-      var emission = textureLinear(envMap, _uv).rgb;
+      var emission = textureLinear(envMap, _uv).rgb${materialHooks.environment ? ' * mx_world(transpose(environmentOrientation()) * (*path).ray.d)' : ''};
       let misWeight = bsdfMISWeight(
         (*path).scatteringPdf,
         envMapPdf(_uv) * rtUniform.envLightPmf
@@ -580,12 +537,12 @@ fn completeVertex(path: ptr<function, Path>, depth: ptr<function, i32>, si: ptr<
       if (!USE_BACKGROUND) {
         (*path).alpha = 1.0;
       }
-      (*path).li += (*path).beta * emission * misWeight;
+      (*path).li += (*path).beta * emission * ${deltaMis ? 'select(misWeight, 1.0, (*path).scatteringIsDelta)' : 'misWeight'};
       (*path).abort = true;
     }
   }
 
-  *depth = *depth + 1;
+  *depth += select(1, 0, sampleIgnored);
 }
 
 ${options.cameraProjectionInverse ? /* wgsl */ `
@@ -712,7 +669,12 @@ fn getBevelNormal(source: SurfaceInteraction, radius: f32) -> vec3f {
   return source.normal;
 }
 
-${sharePrefix ? spectralPrefixWgsl(!enabled) + prefixCheckpoint('spSurface', surfacePrefix) + prefixCheckpoint('spFlat', flatPrefix) : ''}fn integrateOnePathSample(uv: vec2f, si: ptr<function, SurfaceInteraction>, ray: Ray, ma: ptr<function, OpenPbrResolvedMaterial>, outAux: ptr<function, RayTraceAuxiliary>, initialQuery: bool) -> vec4f {
+${sharePrefix ? spectralPrefixWgsl(!enabled, radianceInstrumentation) + prefixCheckpoint('spSurface', surfacePrefix) + prefixCheckpoint('spFlat', flatPrefix) : ''}${radianceInstrumentation ? `fn finalizeRadianceSplit(path: ptr<function, Path>, outAux: ptr<function, RayTraceAuxiliary>) {
+  (*outAux).specularRadiance = primarySpecularDirect +
+    ((*path).li - primaryContinuationStart) * primarySpecularFraction;
+}
+
+` : ''}fn integrateOnePathSample(uv: vec2f, si: ptr<function, SurfaceInteraction>, ray: Ray, ma: ptr<function, OpenPbrResolvedMaterial>, outAux: ptr<function, RayTraceAuxiliary>, initialQuery: bool) -> vec4f {
   var path: Path;
   path.ray = ray;
   path.li = vec3f(0.0);
@@ -723,9 +685,9 @@ ${sharePrefix ? spectralPrefixWgsl(!enabled) + prefixCheckpoint('spSurface', sur
   path.scatteringIsDelta = false;
   path.isNextRefraction = false;
   path.abort = false;
-
+${radianceInstrumentation ? '  resetRadianceSplit();\n' : ''}
   let bounceLimit = max(rtUniform.bounces, 0);
-  let eventLimit = min(bounceLimit * 3, ${maxPathEvents});
+  let eventLimit = min(bounceLimit * ${PATH_EVENTS_PER_BOUNCE}, ${maxPathEvents});
   var depth = 0;
   var sampleIgnored = false;
   var isNotTransparent = false;
@@ -742,16 +704,13 @@ ${sharePrefix ? /* wgsl */ `  let spSlot = spCall; spCall++;
   // paths. Include the final query, which the legacy bounce completed before
   // testing its event budget. Even a zero-bounce back branch resolves guides.
   for (var event = ${sharePrefix ? 'spEvent' : '0'}; event <= eventLimit; event++) {
-    ${sharedGraph ? materialQuery(sharePrefix ? '!spResume && ((event != 0) | initialQuery)' : '(event != 0) | initialQuery', 'intersectScene(path.ray, si, depth, event != 0, path.isNextRefraction);', 'ma', '(*si)', 'select(u32(depth), u32(depth + 1), (event != 0) & !sampleIgnored)', materialHooks, '(*si).hit & (event < eventLimit)') : `if (${sharePrefix ? '!spResume && ((event != 0) | initialQuery)' : '(event != 0) | initialQuery'}) {
-      intersectScene(path.ray, si, depth, event != 0, path.isNextRefraction);
+    ${sharedGraph ? materialQuery(sharePrefix ? '!spResume && ((event != 0) | initialQuery)' : '(event != 0) | initialQuery', 'intersectScene(path.ray, si, depth, event != 0, path.isNextRefraction, false);', 'ma', '(*si)', 'select(u32(depth), u32(depth + 1), (event != 0) & !sampleIgnored)', materialHooks, '(*si).hit & (event < eventLimit)') : `if (${sharePrefix ? '!spResume && ((event != 0) | initialQuery)' : '(event != 0) | initialQuery'}) {
+      intersectScene(path.ray, si, depth, event != 0, path.isNextRefraction, false);
       ${materialCall('ma', '(*si)', materialHooks)}
     }`}
     if (event == 0) {
       if (initialQuery & (*si).hit & ((*ma).materialType == STANDARD)) {
-        (*outAux).albedo = select((*ma).baseColor, vec3f(1.0), (*ma).transmissionWeight > 0.5);
-        (*outAux).normal = select((*si).normal, -(*si).normal,
-          dot((*si).normal, (*si).position - cameraUniform.viewInv[3].xyz) > 0.0);
-        (*si).albedoSampled = (*ma).transmissionWeight > 0.5;
+        primaryDenoisingGuides(si, ma, outAux);
       }
       isNotTransparent = ((*ma).transmissionWeight < 0.001) & ((*ma).subsurfaceWeight < 0.001) & ((*ma).alpha > 0.99);
     } else {${sharePrefix ? /* wgsl */ `
@@ -759,30 +718,29 @@ ${sharePrefix ? /* wgsl */ `  let spSlot = spCall; spCall++;
         ${prefixSave('spSurface', surfacePrefix)}
         spForkCall = spSlot; spFork(&path, si);
       }` : ''}
-      completeVertex(&path, &depth, si, ma, sampleIgnored);
+      completeVertex(&path, &depth, si, ma, sampleIgnored${guideArg});
     }
-${sharePrefix ? '    spResume = false;\n' : ''}    if (isNotTransparent & (event > bounceLimit)) { path.abort = true; }
-    if (path.abort | (event >= eventLimit)) { break; }
-    shadeVertex(uv, &path, &depth, si, ma, outAux, &sampleIgnored${queryPoints ? ', false' : ''});
+${sharePrefix ? '    spResume = false;\n' : ''}    if (path.abort | (event >= eventLimit)) { break; }
+    ${transparentShadows ? shadowBudget : ''}shadeVertex(uv, &path, &depth, si, ma, outAux, &sampleIgnored, isNotTransparent & (depth > bounceLimit)${skipSurface ? ', false' : ''});
     if (path.abort) { break; }
   }
 
-  return ${sharePrefix ? 'spFinish(spSlot, vec4f(path.li, path.alpha), *outAux)' : 'vec4f(path.li, path.alpha)'};
+${radianceInstrumentation ? '  finalizeRadianceSplit(&path, outAux);\n' : ''}  return ${sharePrefix ? 'spFinish(spSlot, vec4f(path.li, path.alpha), *outAux)' : 'vec4f(path.li, path.alpha)'};
 }
 
 fn integrateOnePath(uv: vec2f, si: ptr<function, SurfaceInteraction>, ray: Ray, ma: ptr<function, OpenPbrResolvedMaterial>, outAux: ptr<function, RayTraceAuxiliary>) -> vec4f {
-  ${deterministicPrimaryAlpha ? /* wgsl */ `let coverage = clamp((*ma).alpha, 0.0, 1.0);
+  ${hasAlpha ? /* wgsl */ `let coverage = clamp((*ma).alpha, 0.0, 1.0);
   // glTF BLEND is source-over opacity, not a physical glass boundary. Split
   // the primary ray so reflected radiance is attenuated by alpha every sample
   // while the complementary branch continues straight to the scene behind it.
   // Secondary alpha hits remain stochastic to avoid exponential path growth.
-  let split = (*si).hit & (((*ma).materialType == STANDARD) | ((*ma).materialType == UNLIT)) & (coverage < 1.0);
+  let split = (*si).hit & alphaCoverageMaterial((*ma).materialType, true) & (coverage < 1.0);
   var branchRay = ray;
   var branchSi = *si;
   var branchMa = *ma;
   var branchAux = *outAux;
   if (split) {
-    branchRay.o = (*si).position + ray.d * (EPS * 0.02);
+    branchRay = continueAlpha(branchRay, *si);
     branchSi.albedoSampled = false;
   }
   var back: vec4f;
@@ -804,7 +762,8 @@ fn integrateOnePath(uv: vec2f, si: ptr<function, SurfaceInteraction>, ray: Ray, 
       (*outAux).isBlank = backAux.isBlank & branchAux.isBlank;
       (*outAux).isShadowCatcher = backAux.isShadowCatcher & branchAux.isShadowCatcher;
       (*outAux).shadowCounts = mix(backAux.shadowCounts, branchAux.shadowCounts, coverage);
-      return mix(back, result, coverage);
+${radianceInstrumentation ? `      (*outAux).specularRadiance = mix(backAux.specularRadiance, branchAux.specularRadiance, coverage);
+` : ''}      return mix(back, result, coverage);
     }
   }
   return vec4f(0.0);` : /* wgsl */ `return integrateOnePathSample(uv, si, ray, ma, outAux, false);`}
@@ -812,7 +771,7 @@ fn integrateOnePath(uv: vec2f, si: ptr<function, SurfaceInteraction>, ray: Ray, 
 
 // Path tracing integrator as described in
 // http://www.pbr-book.org/3ed-2018/Light_Transport_I_Surface_Reflection/Path_Tracing.html#
-${spectral === false && deterministicPrimaryAlpha ? /* wgsl */ `fn integrator(uv: vec2f, ray: Ray, outAux: ptr<function, RayTraceAuxiliary>) -> vec4f {
+${hasVolumes ? createVolumeIntegratorWgsl(hasAlpha, options.volumeMode, maxPathEvents, sharePrefix, materialHooks, primaryInput('si'), radianceInstrumentation, pathDiagnostic || debugGroup >= 0, continuation, volumeLighting, hasShadowCatcher, spectral, options.lightTree) : spectral === false && hasAlpha ? /* wgsl */ `fn integrator(uv: vec2f, ray: Ray, outAux: ptr<function, RayTraceAuxiliary>) -> vec4f {
 ${primaryVariables}
   var primarySi: SurfaceInteraction;
   var primaryMa: OpenPbrResolvedMaterial;
@@ -827,15 +786,15 @@ ${primaryVariables}
   var path: Path; path.ray = ray;
   path.alpha = select(1.0, 0.0, rtUniform.transmissiveOutputAlphaMin < 1.0);
   path.beta = vec3f(1.0); path.fromEye = true;
-  let bounceLimit = max(rtUniform.bounces, 0);
-  let eventLimit = min(bounceLimit * 3, ${maxPathEvents});
+${radianceInstrumentation ? '  resetRadianceSplit();\n' : ''}  let bounceLimit = max(rtUniform.bounces, 0);
+  let eventLimit = min(bounceLimit * ${PATH_EVENTS_PER_BOUNCE}, ${maxPathEvents});
   var event = 0; var depth = 0; var sampleIgnored = false;
   var isNotTransparent = false;
   // Share one query/material graph across the primary, back and front paths.
   // Complete the back path before the front path to preserve random streams.
   for (var step = 0; step < (${maxPathEvents} + 1) * 2 + 2; step++) {
-    ${sharedGraph ? materialQuery('query', 'intersectScene(path.ray, &si, depth, event != 0, path.isNextRefraction);', '&ma', 'si', 'select(u32(depth), u32(depth + 1), (event != 0) & !sampleIgnored)', materialHooks, 'si.hit & (event < eventLimit)') : `if (query) {
-      intersectScene(path.ray, &si, depth, event != 0, path.isNextRefraction);
+    ${sharedGraph ? materialQuery('query', 'intersectScene(path.ray, &si, depth, event != 0, path.isNextRefraction, !primaryReady);', '&ma', 'si', 'select(u32(depth), u32(depth + 1), (event != 0) & !sampleIgnored)', materialHooks, 'si.hit & (event < eventLimit)') : `if (query) {
+      intersectScene(path.ray, &si, depth, event != 0, path.isNextRefraction, !primaryReady);
       ${materialCall('&ma', 'si', materialHooks)}
     }`}
     query = true;
@@ -844,32 +803,28 @@ ${primaryGuides}
       primarySi = si; primaryMa = ma; primaryAux = *outAux;
       primaryReady = true;
       coverage = clamp(ma.alpha, 0.0, 1.0);
-      split = si.hit & ((ma.materialType == STANDARD) | (ma.materialType == UNLIT)) & (coverage < 1.0);
+      split = si.hit & alphaCoverageMaterial(ma.materialType, true) & (coverage < 1.0);
       if (split) {
-        path.ray.o = si.position + ray.d * (EPS * 0.02);
+        path.ray = continueAlpha(path.ray, si);
         si.albedoSampled = false;
         continue;
       }
     } else if ((event == 0) & !front & split) {
       if (si.hit & (ma.materialType == STANDARD)) {
-        (*outAux).albedo = select(ma.baseColor, vec3f(1.0), ma.transmissionWeight > 0.5);
-        (*outAux).normal = select(si.normal, -si.normal,
-          dot(si.normal, si.position - cameraUniform.viewInv[3].xyz) > 0.0);
-        si.albedoSampled = ma.transmissionWeight > 0.5;
+        primaryDenoisingGuides(&si, &ma, outAux);
       }
     }
     if (event == 0) {
       isNotTransparent = (ma.transmissionWeight < 0.001) & (ma.subsurfaceWeight < 0.001) & (ma.alpha > 0.99);
     } else {
-      completeVertex(&path, &depth, &si, &ma, sampleIgnored);
+      completeVertex(&path, &depth, &si, &ma, sampleIgnored${guideArg});
     }
-    if (isNotTransparent & (event > bounceLimit)) { path.abort = true; }
     if (!path.abort & (event < eventLimit)) {
-      shadeVertex(uv, &path, &depth, &si, &ma, outAux, &sampleIgnored${queryPoints ? ', false' : ''});
+      ${transparentShadows ? shadowBudget : ''}shadeVertex(uv, &path, &depth, &si, &ma, outAux, &sampleIgnored, isNotTransparent & (depth > bounceLimit)${queryPoints ? ', false' : ''});
     }
     if (path.abort | (event >= eventLimit)) {
       let result = vec4f(path.li, path.alpha);
-      if (!split | (coverage <= 0.0)) { return result; }
+${radianceInstrumentation ? '      finalizeRadianceSplit(&path, outAux);\n' : ''}      if (!split | (coverage <= 0.0)) { return result; }
       if (front) {
         (*outAux).albedo = mix(backAux.albedo, (*outAux).albedo, coverage);
         let blendedNormal = mix(backAux.normal, (*outAux).normal, coverage);
@@ -877,33 +832,34 @@ ${primaryGuides}
         (*outAux).isBlank = backAux.isBlank & (*outAux).isBlank;
         (*outAux).isShadowCatcher = backAux.isShadowCatcher & (*outAux).isShadowCatcher;
         (*outAux).shadowCounts = mix(backAux.shadowCounts, (*outAux).shadowCounts, coverage);
-        return mix(back, result, coverage);
+${radianceInstrumentation ? `        (*outAux).specularRadiance = mix(backAux.specularRadiance, (*outAux).specularRadiance, coverage);
+` : ''}        return mix(back, result, coverage);
       }
       back = result; backAux = *outAux;
       front = true; query = false; event = 0; depth = 0; sampleIgnored = false;
       si = primarySi; ma = primaryMa; ma.alpha = 1.0; *outAux = primaryAux;
       path = Path(); path.ray = ray; path.beta = vec3f(1.0); path.fromEye = true;
-      path.alpha = select(1.0, 0.0, rtUniform.transmissiveOutputAlphaMin < 1.0);
+${radianceInstrumentation ? '      resetRadianceSplit();\n' : ''}      path.alpha = select(1.0, 0.0, rtUniform.transmissiveOutputAlphaMin < 1.0);
     } else { event++; }
   }
   return vec4f(0.0);
 }
-` : spectral === false && !deterministicPrimaryAlpha ? /* wgsl */ `fn integrator(uv: vec2f, ray: Ray, outAux: ptr<function, RayTraceAuxiliary>) -> vec4f {
+` : spectral === false && !hasAlpha ? /* wgsl */ `fn integrator(uv: vec2f, ray: Ray, outAux: ptr<function, RayTraceAuxiliary>) -> vec4f {
 ${queryPoints ? primaryVariablesFor(mainSi, 'var querySurfaces: array<SurfaceInteraction, 2>;', materialDeclaration) : primaryVariables}
   ${pathDeclaration}
   ${mainPath}.ray = ray;
   ${mainPath}.alpha = select(1.0, 0.0, rtUniform.transmissiveOutputAlphaMin < 1.0);
   ${mainPath}.beta = vec3f(1.0);
   ${mainPath}.fromEye = true;
-  let bounceLimit = max(rtUniform.bounces, 0);
-  let eventLimit = min(bounceLimit * 3, ${maxPathEvents});
+${radianceInstrumentation ? '  resetRadianceSplit();\n' : ''}  let bounceLimit = max(rtUniform.bounces, 0);
+  let eventLimit = min(bounceLimit * ${PATH_EVENTS_PER_BOUNCE}, ${maxPathEvents});
   var isNotTransparent = false;
   var depth = 0;
   var sampleIgnored = false;
   // The extra iteration completes the last ray query, as the legacy bounce
   // did before testing the event budget. Queries consume the preceding bounce's
   // random stream; shading advances samplingBounce only after hit completion.
-  for (var event = 0; event <= eventLimit; event++) {
+${tail.surfaceLoop(continuation, !!materialHooks.deferred, !!options.lightTree, viewport, pairGuides)}
 ${queryPoints ? /* wgsl */ `
     ${pendingQuery}.ray = ${mainPath}.ray;
     ${pendingQuery}.maximum = RAY_MAX_DISTANCE;
@@ -916,7 +872,7 @@ ${queryPoints ? /* wgsl */ `
       let shadow = queryStage != 0u;
       ${pendingQuery}.occluded = intersectSceneQuery(${pendingQuery}.ray, &${mainSi},
         select(depth, 1, shadow), (event != 0) || shadow, !shadow && ${mainPath}.isNextRefraction,
-        select(0, 1, shadow), ${pendingQuery}.maximum,
+        !shadow && event == 0, select(0, 1, shadow), ${pendingQuery}.maximum,
         ${pendingQuery}.triangle, ${pendingQuery}.instance);
       if (!shadow) {
         mx_vertex(true, &${mainMaterial}, &${mainSi}, select(u32(depth), u32(depth + 1), (event != 0) & !sampleIgnored), ${mainSi}.hit & (event < eventLimit));
@@ -924,27 +880,27 @@ ${queryPoints ? /* wgsl */ `
       ${pendingQuery}.pending = false;
 ${materialHooks.materialXNormals ? `      if (!shadow) { materialx_normal(&${mainSi}); }` : ''}
       if (${pendingQuery}.kind != 1) {
-` : /* wgsl */ `    ${sharedGraph ? materialQuery('true', `intersectScene(${mainPath}.ray, &${mainSi}, depth, event != 0, ${mainPath}.isNextRefraction);`, `&${mainMaterial}`, 'si', 'select(u32(depth), u32(depth + 1), (event != 0) & !sampleIgnored)', materialHooks, `${mainSi}.hit & (event < eventLimit)`) : `intersectScene(${mainPath}.ray, &${mainSi}, depth, event != 0, ${mainPath}.isNextRefraction);
+` : materialHooks.deferred ? tail.surfaceMaterial(materialHooks, !!options.lightTree, viewport, pairGuides) : /* wgsl */ `    ${sharedGraph ? materialQuery('true', `intersectScene(${mainPath}.ray, &${mainSi}, depth, event != 0, ${mainPath}.isNextRefraction, event == 0);`, `&${mainMaterial}`, 'si', 'select(u32(depth), u32(depth + 1), (event != 0) & !sampleIgnored)', materialHooks, `${mainSi}.hit & (event < eventLimit)`) : `intersectScene(${mainPath}.ray, &${mainSi}, depth, event != 0, ${mainPath}.isNextRefraction, event == 0);
     ${materialCall(`&${mainMaterial}`, 'si', materialHooks)}`}
 `}
     if (event == 0) {
 ${primaryGuidesFor(mainSi, mainMaterial, mainPath, pathDeclaration)}
       isNotTransparent = ${mainMaterial}.transmissionWeight < 0.001 && ${mainMaterial}.subsurfaceWeight < 0.001 && ${mainMaterial}.alpha > 0.99;
     } else {
-      completeVertex(&${mainPath}, &depth, &${mainSi}, &${mainMaterial}, sampleIgnored);
+      completeVertex(&${mainPath}, &depth, &${mainSi}, &${mainMaterial}, sampleIgnored${guideArg});
     }
-    if (isNotTransparent && event > bounceLimit) { ${mainPath}.abort = true; }
-    if (${mainPath}.abort || event >= eventLimit) { ${queryPoints ? `return vec4f(${mainPath}.li, ${mainPath}.alpha);` : 'break;'} }
+    if (${mainPath}.abort || event >= eventLimit) { ${queryPoints ? `${radianceInstrumentation ? `finalizeRadianceSplit(&${mainPath}, outAux);` : ''} return vec4f(${mainPath}.li, ${mainPath}.alpha);` : 'break;'} }
 ${queryPoints ? '      }' : ''}
-    shadeVertex(uv, &${mainPath}, &depth, &${mainSi}, &${mainMaterial}, outAux, &sampleIgnored${queryPoints ? ', queryStage != 0u' : ''});
+    ${transparentShadows ? shadowBudget : ''}shadeVertex(uv, &${mainPath}, &depth, &${mainSi}, &${mainMaterial}, outAux, &sampleIgnored, isNotTransparent && depth > bounceLimit${queryPoints ? ', queryStage != 0u' : ''});
 ${queryPoints ? `      if (${pendingQuery}.pending) { continue; }` : ''}
-    if (${mainPath}.abort) { ${queryPoints ? `return vec4f(${mainPath}.li, ${mainPath}.alpha);` : 'break;'} }
+${continuation ? tail.enqueue(continuation) + '\n' : ''}    if (${mainPath}.abort) { ${queryPoints ? `${radianceInstrumentation ? `finalizeRadianceSplit(&${mainPath}, outAux);` : ''} return vec4f(${mainPath}.li, ${mainPath}.alpha);` : 'break;'} }
 ${queryPoints ? `      break;
     }` : ''}
   }
-  return vec4f(${mainPath}.li, ${mainPath}.alpha);
+${radianceInstrumentation ? `  finalizeRadianceSplit(&${mainPath}, outAux);
+` : ''}  return vec4f(${mainPath}.li, ${mainPath}.alpha);
 }
-` : spectral === true && !deterministicPrimaryAlpha ? /* wgsl */ `
+` : spectral === true && !hasAlpha ? /* wgsl */ `
 fn integrator(uv: vec2f, ray: Ray, outAux: ptr<function, RayTraceAuxiliary>) -> vec4f {
 ${primaryVariables}
   var primarySi: SurfaceInteraction;
@@ -952,7 +908,7 @@ ${primaryVariables}
   var primaryReady = false;
   var path: Path; path.ray = ray;
   let bounceLimit = max(rtUniform.bounces, 0);
-  let eventLimit = min(bounceLimit * 3, ${maxPathEvents});
+  let eventLimit = min(bounceLimit * ${PATH_EVENTS_PER_BOUNCE}, ${maxPathEvents});
   var depth = 0; var event = 0; var sampleIgnored = false;
   var isNotTransparent = false;
   var wavelengthIndex = 0;
@@ -966,14 +922,15 @@ ${primaryVariables}
   var color = vec3f(0.0); var alpha = 0.0;
   var accumulatedGuideAlbedo = vec3f(0.0);
   var accumulatedGuideNormal = vec3f(0.0);
-  var allBlank = true;
+${radianceInstrumentation ? `  var accumulatedSpecularRadiance = vec3f(0.0);
+` : ''}  var allBlank = true;
   // Flatten the wavelength/path loops to share primary and secondary queries.
   // Each of the three paths uses at most MAX_PATH_EVENTS + 1 iterations,
   // including completion of its final query. The primary hit is reused.
   let stepLimit = min((${maxPathEvents} + 1) * 3, i32(rtUniform.loopUnrollGuard * ${Math.ceil((maxPathEvents + 1) * 3 / 4)}u));
   for (var step = 0; step < stepLimit; step++) {
-    ${sharedGraph ? materialQuery('!primaryReady | ((event != 0) & !path.abort)', 'intersectScene(path.ray, &si, depth, event != 0, path.isNextRefraction);', '&ma', 'si', 'select(0u, select(u32(depth), u32(depth + 1), !sampleIgnored), event != 0)', materialHooks, 'si.hit & (event < eventLimit)') : `if (!primaryReady | ((event != 0) & !path.abort)) {
-      intersectScene(path.ray, &si, depth, event != 0, path.isNextRefraction);
+    ${sharedGraph ? materialQuery('!primaryReady | ((event != 0) & !path.abort)', 'intersectScene(path.ray, &si, depth, event != 0, path.isNextRefraction, !primaryReady);', '&ma', 'si', 'select(0u, select(u32(depth), u32(depth + 1), !sampleIgnored), event != 0)', materialHooks, 'si.hit & (event < eventLimit)') : `if (!primaryReady | ((event != 0) & !path.abort)) {
+      intersectScene(path.ray, &si, depth, event != 0, path.isNextRefraction, !primaryReady);
       ${materialCall('&ma', 'si', materialHooks)}
     }`}
     if (event == 0) {
@@ -989,7 +946,9 @@ ${primaryGuides}
         wavelengthRngState = s0; wavelengthHashedCounter = hashedCounter;
       }
       si = primarySi; ma = primaryMa; wavelengthAux = *outAux;
-      if (!singleWavelength) {
+${radianceInstrumentation ? `      wavelengthAux.specularRadiance = vec3f(0.0);
+      resetRadianceSplit();
+` : ''}      if (!singleWavelength) {
         s0 = wavelengthRngState; hashedCounter = wavelengthHashedCounter; samplingBounce = 0u;
         wavelengthAux.isBlank = false; wavelengthAux.isShadowCatcher = false;
       }
@@ -1021,24 +980,26 @@ ${sharePrefix ? /* wgsl */ `      if (spActive && wavelengthIndex > 0 && spForkC
     }` : /* wgsl */ `    } else if (!path.abort) {
       completeVertex(&path, &depth, &si, &ma, sampleIgnored);
     }`}
-    if (isNotTransparent & (event > bounceLimit)) { path.abort = true; }
     if (!path.abort & (event < eventLimit)) {
-      shadeVertex(uv, &path, &depth, &si, &ma, &wavelengthAux, &sampleIgnored${queryPoints ? ', false' : ''});
+      ${transparentShadows ? shadowBudget : ''}shadeVertex(uv, &path, &depth, &si, &ma, &wavelengthAux, &sampleIgnored, isNotTransparent & (depth > bounceLimit)${queryPoints ? ', false' : ''});
     }
     if (path.abort | (event >= eventLimit)) {
-      let result = vec4f(path.li, path.alpha);
+${radianceInstrumentation ? '      finalizeRadianceSplit(&path, &wavelengthAux);\n' : ''}      let result = vec4f(path.li, path.alpha);
       if (singleWavelength) {
         *outAux = wavelengthAux;
         let scale = select(1.0, 3.0, dispersivePrimary);
-        return vec4f(result.rgb * scale, result.a);
+${radianceInstrumentation ? `        (*outAux).specularRadiance *= scale;
+` : ''}        return vec4f(result.rgb * scale, result.a);
       }
 ${sharePrefix ? /* wgsl */ `      if (spActive) {
         (*outAux).isBlank = wavelengthAux.isBlank;
         // Match the original three identical guide additions and division.
         (*outAux).albedo = (wavelengthAux.albedo + wavelengthAux.albedo + wavelengthAux.albedo) / 3.0;
         (*outAux).normal = (wavelengthAux.normal + wavelengthAux.normal + wavelengthAux.normal) / 3.0;
-        return result;
+${radianceInstrumentation ? `        (*outAux).specularRadiance = wavelengthAux.specularRadiance;
+` : ''}        return result;
       }
+` : ''}${radianceInstrumentation ? `      accumulatedSpecularRadiance += wavelengthAux.specularRadiance;
 ` : ''}      color += result.rgb; alpha = max(alpha, result.a);
       accumulatedGuideAlbedo += wavelengthAux.albedo;
       accumulatedGuideNormal += wavelengthAux.normal;
@@ -1048,7 +1009,8 @@ ${sharePrefix ? /* wgsl */ `      if (spActive) {
         (*outAux).albedo = accumulatedGuideAlbedo / 3.0;
         (*outAux).normal = accumulatedGuideNormal / 3.0;
         (*outAux).isBlank = allBlank;
-        return vec4f(color, alpha);
+${radianceInstrumentation ? `        (*outAux).specularRadiance = accumulatedSpecularRadiance;
+` : ''}        return vec4f(color, alpha);
       }
       event = 0;
     } else { event++; }
@@ -1057,7 +1019,7 @@ ${sharePrefix ? /* wgsl */ `      if (spActive) {
 }
 ` : /* wgsl */ `fn integrator(uv: vec2f, ray: Ray, outAux: ptr<function, RayTraceAuxiliary>) -> vec4f {
 ${primaryVariables}
-  intersectScene(ray, &si, 0, false, false);
+  intersectScene(ray, &si, 0, false, false, true);
   ${materialCall('&ma', 'si', materialHooks)}
 ${primaryGuides}
     if (SPECTRAL) {
@@ -1069,7 +1031,8 @@ ${primaryGuides}
       var alpha = 0.0;
       var accumulatedGuideAlbedo = vec3f(0.0);
       var accumulatedGuideNormal = vec3f(0.0);
-      var allBlank = true;
+${radianceInstrumentation ? `      var accumulatedSpecularRadiance = vec3f(0.0);
+` : ''}      var allBlank = true;
       var si2 = si;
       var ma2 = ma;
       var wavelengthSample = sample1D(CAMERA_WAVELENGTH);
@@ -1119,14 +1082,18 @@ ${sharePrefix ? /* wgsl */ `          spBegin(channel + 1, si.wavelength, spDisp
           wavelengthAux.normal = (*outAux).normal;
           wavelengthAux.isBlank = false;
           wavelengthAux.isShadowCatcher = false;
-        }
+          resetMetalGuide(&wavelengthAux);
+${radianceInstrumentation ? `          wavelengthAux.specularRadiance = vec3f(0.0);
+` : ''}        }
         let res = integrateOnePath(uv, &si, ray, &ma, &wavelengthAux);
         if (singleWavelength) {
           *outAux = wavelengthAux;
           let scale = select(1.0, 3.0, dispersivePrimary);
-          return vec4f(res.rgb * scale, res.a);
+${radianceInstrumentation ? `          (*outAux).specularRadiance *= scale;
+` : ''}          return vec4f(res.rgb * scale, res.a);
         }
-        colAccum += res.rgb;
+${radianceInstrumentation ? `        accumulatedSpecularRadiance += wavelengthAux.specularRadiance;
+` : ''}        colAccum += res.rgb;
         alpha = max(alpha, res.a);
         accumulatedGuideAlbedo += wavelengthAux.albedo;
         accumulatedGuideNormal += wavelengthAux.normal;
@@ -1137,7 +1104,8 @@ ${sharePrefix ? /* wgsl */ `          spBegin(channel + 1, si.wavelength, spDisp
       (*outAux).albedo = accumulatedGuideAlbedo / 3.0;
       (*outAux).normal = accumulatedGuideNormal / 3.0;
       (*outAux).isBlank = allBlank;
-      return vec4f(colAccum, alpha);
+${radianceInstrumentation ? `      (*outAux).specularRadiance = accumulatedSpecularRadiance;
+` : ''}      return vec4f(colAccum, alpha);
     }
     else {
       return integrateOnePath(uv, &si, ray, &ma, outAux);
@@ -1145,31 +1113,21 @@ ${sharePrefix ? /* wgsl */ `          spBegin(channel + 1, si.wavelength, spDisp
 }
 `}
 
-fn sampleCircle(ip: vec2f) -> vec2f {
-  let p = 2.0 * ip - 1.0;
-  let greater = abs(p.x) > abs(p.y);
-  let r = select(p.y, p.x, greater);
-  let theta = select(PI * (0.5 - 0.25 * p.x / p.y), 0.25 * PI * p.y / p.x, greater);
-  return r * vec2f(cos(theta), sin(theta));
-}
-
-
-@compute @workgroup_size(${workgroupSize}, ${workgroupSize}, 1)
-fn main(@builtin(global_invocation_id) globalId: vec3u) {
+${lensSamplingWgsl}${options.previewJitter ? previewJitterWGSL : ''}${options.samplingEntry ? options.samplingEntry + ' {' : `@compute @workgroup_size(${workgroupSize}, ${workgroupSize}, 1)
+fn main(${guideEntry(workgroupSize, splitGuide)}`}
   let outputSize = rtUniform.outputSize;
   let scaleOffset = rtUniform.scaleOffset;
   var jitter = rtUniform.jitter;
-  // TODO if outputSize is not multiple of 8?
 ${pathDiagnostic ? `  if (globalId.y >= mtPathParameters.y) { return; }
   let pathId = vec2u(globalId.x, globalId.y + mtPathParameters.x);
-` : ''}  let coord = ${pathDiagnostic ? 'pathId' : 'globalId.xy'} * vec2u(scaleOffset.xy) + vec2u(scaleOffset.zw);
-  if (coord.x >= u32(outputSize.x) || coord.y >= u32(outputSize.y)) {
+` : ''}${continuation ? tail.coordinates(workgroupSize, continuation, !!options.samplingEntry || !!inputHooks) : options.offlineSampling && !pathDiagnostic ? activeCoordinates(workgroupSize, !!materialHooks.deferred) : `  ${materialHooks.deferred ? 'var' : 'let'} coord = ${pathDiagnostic ? 'pathId' : 'globalId.xy'} * vec2u(scaleOffset.xy) + vec2u(scaleOffset.zw);`}
+${materialHooks.deferred ? tail.graphCoordinates(workgroupSize, splitPair) : ''}  if (coord.x >= u32(outputSize.x) || coord.y >= u32(outputSize.y)) {
     return;
   }
   let idx = coord.x + coord.y * u32(outputSize.x);
-
+${splitGuide ? '  if (splitGuidesActive()) { clearTask(slotId); } deferGuide = false;' : ''}
   if (
-    rtUniform.adaptiveSampling != 0 &&
+    rtUniform.adaptiveSampling ${options.offlineSampling ? '== 1' : '!= 0'} &&
     outNormal[idx].a >= textureLoad(
       adaptiveSampleTargets,
       vec2i(coord),
@@ -1182,22 +1140,25 @@ ${pathDiagnostic ? `  if (globalId.y >= mtPathParameters.y) { return; }
   // Match WebGL's rasterized v_Texcoord, whose sample is at the center of
   // each pixel. Keeping the same origin is material relevant: a half-pixel
   // shift moves a narrow metal highlight across several pixels.
-  let uv = (vec2<f32>(f32(coord.x), f32(coord.y)) + vec2f(0.5)) / outputSize;
+${rasterWindow ? `  let rayPixel = rasterPixel(coord);
+  let raySize = rasterSize(outputSize);
+` : ''}  let uv = (vec2<f32>(f32(${rasterWindow ? 'rayPixel' : 'coord'}.x), f32(${rasterWindow ? 'rayPixel' : 'coord'}.y)) + vec2f(0.5)) / ${rasterWindow ? 'raySize' : 'outputSize'};
 
-  samplingPixel = coord;
+  rasterIndex = idx;
+  samplingPixel = ${rasterWindow ? 'rayPixel' : 'coord'};
   pixelSampleIndex = u32(outNormal[idx].a) + rtUniform.sampleSequenceOffset;
   samplingBounce = 0u; hashedCounter = 0u;
-  if (${inputHooks?.uniformJitter ? 'false' : 'SAMPLING_PATTERN == 0 || SAMPLING_PATTERN == 1'}) {
-    jitter = (sample2D(CAMERA_PIXEL) - 0.5) / outputSize;
-  }
-  rng_initialize(coord, i32(pixelSampleIndex ^ sampleHash(rtUniform.sequenceSeed)));
+${cameraSampleWgsl(rasterWindow ? 'rayPixel' : 'coord', rasterWindow ? 'raySize' : 'outputSize', {
+    indexedRandom: indexedJitter, preview: !!options.previewJitter, sampleWhen: inputHooks?.sampleJitterWhen,
+    pixelOffset: !options.cameraProjectionInverse && (options.samplingPattern === 0 || options.samplingPattern === 1)
+  })}
   var cam = initCameraRay(uv + jitter);
 
   if (cameraUniform.apertureRadius > 0.0) {
     // Thin lens: the focus plane is perpendicular to the view direction.
     let eye = cameraUniform.viewInv[3].xyz;
     let forward = -normalize(cameraUniform.viewInv[2].xyz);
-    let focusPoint = eye + cam.d * (cameraUniform.focusDistance / dot(cam.d, forward));
+    let focusPoint = ${continuation ? 'fma(cam.d, vec3f(cameraUniform.focusDistance / dot(cam.d, forward)), eye)' : 'eye + cam.d * (cameraUniform.focusDistance / dot(cam.d, forward))'};
     let lensPoint = cameraUniform.apertureRadius * sampleCircle(sample2D(CAMERA_LENS));
     let origin = (cameraUniform.viewInv * vec4f(lensPoint, 0.0, 1.0)).xyz;
     let dir = normalize(focusPoint - origin);
@@ -1209,12 +1170,14 @@ ${pathDiagnostic ? `  if (globalId.y >= mtPathParameters.y) { return; }
   outAux.normal = vec3f(0.0);
   outAux.isBlank = false;
   outAux.isShadowCatcher = false;
-${pathDiagnostic ? '  mtPathBegin(coord);\n' : ''}${inputHooks?.begin ?? ''}  var liAndAlpha = integrator(uv + jitter, cam, &outAux);
-${inputHooks?.unclampedColor ?? ''}
+  resetMetalGuide(&outAux);
+${radianceInstrumentation ? `  outAux.specularRadiance = vec3f(0.0);
+` : ''}${pathDiagnostic ? '  mtPathBegin(coord);\n' : ''}${inputHooks?.begin ?? ''}${materialHooks.queuedPair === 'inline' ? queueIntegration() : '  var liAndAlpha = integrator(uv + jitter, cam, &outAux);'}
+${materialHooks.deferred ? '  if (graphSuspended) { return; }\n' : ''}${tail.suspend(continuation, viewport)}${inputHooks?.unclampedColor ?? ''}
 ${(enabled||lightTracing||photonMapping) && debugGroup >= 0 ? /* wgsl */ `  liAndAlpha=${debugGroup>=50?`vec4f(photonQueryStats,1.0)`:debugGroup>=30?`vec4f(causticHot[${debugGroup-30}],1.0)`:research?.debugOutput ?? 'liAndAlpha'};
 ` : ''}  // Clamp at Integration Level to reduce fireflies.
   // TODO Path level configuration?
-  if (rtUniform.clamping > 0.0) {
+${radianceOutputs ? '  let unclampedColor = liAndAlpha.rgb;\n' : ''}  if (rtUniform.clamping > 0.0) {
     let clamping = rtUniform.clamping;
     liAndAlpha = vec4(clamp(liAndAlpha.rgb, -vec3f(clamping), vec3f(clamping)), liAndAlpha.a);
   }
@@ -1234,7 +1197,7 @@ ${(enabled||lightTracing||photonMapping) && debugGroup >= 0 ? /* wgsl */ `  liAn
     outShadowCatcher[idx].mask += vec4f(1.0, backgroundSample.a, backgroundHit, 0.0);
     outShadowCatcher[idx].moments += vec4f(0.0, 0.0, outAux.shadowCounts);
     outShadowCatcher[idx].background += backgroundPremultiplied;
-    outColor[idx] += backgroundPremultiplied;
+    outColor[idx] += ${options.nativeAccumulation ? `select(backgroundPremultiplied, liAndAlpha, (rtUniform.sceneFeatureFlags & ${SINGLE_SAMPLE_PREVIEW_BIT}u) != 0u)` : 'backgroundPremultiplied'};
     outAlbedo[idx] += vec4f(outAux.albedo, backgroundHit);
     accumulateNormalOrVariance(idx, backgroundSample.rgb, outAux.normal);
     // The composed catcher is the background darkened by the shadow. Over a
@@ -1256,17 +1219,12 @@ ${(enabled||lightTracing||photonMapping) && debugGroup >= 0 ? /* wgsl */ `  liAn
       outShadowCatcher[idx].mask.g += liAndAlpha.a;
     }
     outColor[idx] += liAndAlpha;
-    outAlbedo[idx] += vec4f(outAux.albedo, select(1.0, 0.0, outAux.isBlank));
-    accumulateNormalOrVariance(idx, liAndAlpha.rgb, outAux.normal);
-    accumulateDenoiseMoments(idx, dot(liAndAlpha.rgb, luminance));
+${accumulateGuide(splitGuide, viewport, splitPair)}    accumulateDenoiseMoments(idx, dot(liAndAlpha.rgb, luminance));
   }
-${pathDiagnostic ? '  mtPathEnd(outAux.normal, outAux.albedo);\n' : ''}${inputHooks?.end ?? ''}}
+${accumulateReflection(radianceOutputs, splitGuide)}${pathDiagnostic ? '  mtPathEnd(outAux.normal, outAux.albedo);\n' : ''}${inputHooks?.end ?? ''}}
 `;
-  // The query entry point shares the exact BVH and material implementation.
-  // It has no effect on the beauty entry point or its bindings.
-  // Gate optional material layers on scene-level feature flags so drivers can
-  // skip the unused BSDF lobes.
-  let specializedSource = source + createDepthQueryWgsl(materialHooks) + reflectanceWGSL + (options.displayAovStorage ? createAovTraceDisplayWgsl(materialHooks) : createAovTraceWgsl(materialHooks));
+  // Append the query and AOV entry points, then specialize scene feature flags.
+  let specializedSource = source + createDepthQueryWgsl(materialHooks) + reflectanceWGSL + (options.displayAovStorage ? createAovTraceDisplayWgsl(materialHooks, radianceOutputs, hasCoatNormals, rasterWindow, options.previewJitter, options.transmissionDenoisingGuides, !!options.samplingEntry, viewport ? 'paired' : options.previewJitter, hasVolumes ? options.volumeMode ?? 'analytic' : undefined, options.nativeHardwareIndices, !!options.aovTileOffset) : createAovTraceWgsl(materialHooks, radianceOutputs, hasCoatNormals, options.centerMaterialAov, rasterWindow, false, options.previewJitter, options.transmissionDenoisingGuides, !!options.samplingEntry, false, undefined, !!options.aovTileOffset));
   const backgroundBits: Record<string, number> = {
     USE_BACKGROUND: 1,
     USE_BACKGROUND_MAP: 2,

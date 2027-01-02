@@ -1,9 +1,14 @@
+import {largeSurfaceGraph} from '../fixtures/largeSurfaceGraph';
+import {normalizeGraph} from '../../src/renderer/materialGraph/normalize';
+import {flattenGraph} from '../../src/renderer/materialGraph/flatten';
+import {AUTO_LIGHT_TREE_MIN_COUNT} from '../../src/renderer/lightConstants';
+import {volumeTarget} from '../../native/src/volume-target';
 import {expect, it, vi} from 'vitest';
-import {retainedSceneParameters, sceneMaterialParameters, sceneLightListParameters, acceptSceneLighting, releaseSceneParameters, sceneTargetParameters} from '../../native/src/scene-core';
-import {HEADER as H, GEOMETRY as G, MESH as M, MATERIAL as MAT, CAMERA as C, LIGHT as L, VERSION, SETTINGS as S, EXTENSION as E} from '../../native/src/layout';
+import {configureSceneParameters, retainedSceneParameters, sceneLightParameters, sceneMaterialParameters, sceneLightListParameters, acceptSceneLighting, releaseSceneParameters, sceneTargetParameters} from '../../native/src/scene-core';
+import {GRAPH, VOLUME_TABLE, HEADER as H, GEOMETRY as G, MESH as M, MATERIAL as MAT, CAMERA as C, LIGHT as L, VERSION, SETTINGS as S, EXTENSION as E} from '../../native/src/layout';
 import * as shaderSource from '../../src/renderer/wgpuShaderSource';
 import {MATERIAL_SHADER_CAPABILITIES, LIGHT_SHADER_CAPABILITIES} from '../../src/renderer/shaderCapabilities';
-import {PACKET_ENTRY as PE, PACKET_HEADER as PH, WRITE_ENTRY as WE, RESOURCE} from '../../native/src/layout';
+import {PACKET_ENTRY as PE, PACKET_HEADER as PH, WRITE_ENTRY as WE, RESOURCE, LIGHT_SAMPLING, RAY_UNIFORM, CONTINUATION} from '../../native/src/layout';
 import {materialLayoutFields} from '../../src/renderer/materialLayoutSchema';
 
 function triangleScene() {
@@ -123,6 +128,44 @@ it('rejects missing layer/transport support and leaves accepted parameters intac
   } finally {releaseSceneParameters(token);}
 });
 
+function targetRequest(scene: Uint8Array, quality = 0) {
+  const u = new Uint32Array(scene.buffer);
+  const request = new Uint8Array((S.WORDS + 8 + C.WORDS) * 4);
+  const ru = new Uint32Array(request.buffer), rf = new Float64Array(request.buffer, 0, S.WORDS / 2);
+  ru[S.STRUCT_SIZE] = S.WORDS * 4; ru[S.MAX_SAMPLES] = 64;
+  ru[S.SEED] = 12345; ru[S.VARIANTS] = 1;
+  rf[S.BOUNCES / 2] = 6; rf[S.DIRECT_LIGHT_CANDIDATES / 2] = 2;
+  rf[S.BEVEL_SAMPLES / 2] = 8; rf[S.TRANSMISSIVE_ALPHA_MIN / 2] = 1;
+  ru.set([8, 8, quality, RESOURCE.SOFTWARE_SHADER], S.WORDS);
+  request.set(scene.subarray(u[H.CAMERA_OFFSET] * 4, (u[H.CAMERA_OFFSET] + C.WORDS) * 4), (S.WORDS + 8) * 4);
+  return request;
+}
+
+it.each([false, true])('restores the opaque target after a transmission edit (thin wall %s)', thin => {
+  const scene = triangleScene(), token = 4892;
+  const u = new Uint32Array(scene.buffer);
+  u[u[H.MATERIAL_OFFSET] + MAT.THIN_WALLED] = Number(thin);
+  const request = targetRequest(scene);
+  const target = () => sceneTargetParameters(request, token);
+  const patch = new Uint8Array(48);
+  new Uint32Array(patch.buffer)[0] = 1;
+  const update = (transmission: number) => {
+    new Float32Array(patch.buffer).set([.6, .3, .15, .3, 0, transmission, 1.5], 4);
+    expect(new Uint32Array(sceneMaterialParameters(patch, token).buffer)[0]).toBe(1);
+  };
+  try {
+    retainedSceneParameters(scene, token);
+    const opaque = target();
+    expect(new Uint32Array(opaque.buffer, 0, 2)[1]).toBeGreaterThan(0);
+    update(1);
+    const transmitting = target();
+    expect(new Uint32Array(transmitting.buffer, 0, 2)[1] === 0).toBe(thin);
+    expect(transmitting).not.toEqual(opaque);
+    update(0);
+    expect(target()).toEqual(opaque);
+  } finally { releaseSceneParameters(token); }
+});
+
 // Exercise the target packet contract: settings must specialize the source even
 // when sampling, bevel and the committed scene remain unchanged.
 it('selects spectral prefix variants per target, including previews and frame inputs', () => {
@@ -131,20 +174,14 @@ it('selects spectral prefix variants per target, including previews and frame in
   const u = new Uint32Array(scene.buffer), f = new Float32Array(scene.buffer);
   const material = u[H.MATERIAL_OFFSET], extension = base.length / 4;
   u[H.LENGTH] = scene.length; u[H.QUALITY_FLAGS] = 2;
+  f[material + MAT.TRANSMISSION] = 1; u[material + MAT.THIN_WALLED] = 1;
   u[material + MAT.EXTENSION_COUNT] = 1; u[material + MAT.EXTENSION_OFFSET] = extension;
   u[extension + E.ID] = 15; f[extension + E.X] = 1;
   const token = 4891, generate = vi.spyOn(shaderSource, 'wgpuShaderSource');
   try {
     retainedSceneParameters(scene, token);
     expect(generate.mock.calls[0][1]).toMatchObject({channelIndependentRis: true, shareSpectralPrefix: true});
-    const request = new Uint8Array((S.WORDS + 8 + C.WORDS) * 4);
-    const ru = new Uint32Array(request.buffer), rf = new Float64Array(request.buffer, 0, S.WORDS / 2);
-    ru[S.STRUCT_SIZE] = S.WORDS * 4; ru[S.MAX_SAMPLES] = 64;
-    ru[S.SEED] = 12345; ru[S.VARIANTS] = 1;
-    rf[S.BOUNCES / 2] = 6; rf[S.DIRECT_LIGHT_CANDIDATES / 2] = 2;
-    rf[S.BEVEL_SAMPLES / 2] = 8; rf[S.TRANSMISSIVE_ALPHA_MIN / 2] = 1;
-    ru.set([8, 8, 2, RESOURCE.SOFTWARE_SHADER], S.WORDS);
-    request.set(scene.subarray(u[H.CAMERA_OFFSET] * 4, (u[H.CAMERA_OFFSET] + C.WORDS) * 4), (S.WORDS + 8) * 4);
+    const request = targetRequest(scene, 2), ru = new Uint32Array(request.buffer);
     const target = () => sceneTargetParameters(request, token);
     expect(new Uint32Array(target().buffer, 0, 4)[1]).toBe(0); // committed three-wavelength shader
     ru[S.WORDS + 2] = 0;
@@ -161,4 +198,115 @@ it('selects spectral prefix variants per target, including previews and frame in
     target();
     expect(generate.mock.calls.at(-1)![1]).toMatchObject({channelIndependentRis: true, shareSpectralPrefix: false});
   } finally {releaseSceneParameters(token); vi.restoreAllMocks();}
+});
+
+it('keeps native light tables and both shader variants in sync across powered-light edits', () => {
+  const count = AUTO_LIGHT_TREE_MIN_COUNT;
+  const base = triangleScene(), offset = base.length / 4;
+  const scene = new Uint8Array(base.length + count * L.WORDS * 4);
+  scene.set(base);
+  const u = new Uint32Array(scene.buffer), f = new Float32Array(scene.buffer);
+  u[H.LENGTH] = scene.length; u[H.LIGHT_COUNT] = count; u[H.LIGHT_OFFSET] = offset;
+  for (let i = 0; i < count; i++) {
+    const p = offset + i * L.WORDS;
+    u[p + L.TYPE] = i ? 1 : 2;
+    f.set([1, 1, 1], p + L.COLOR);
+    f[p + L.INTENSITY] = 1;
+    f.set([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, i, 0, 3, 1], p + L.TRANSFORM);
+  }
+  const prepare = (token: number, flags: number) => {
+    const settings = new Uint32Array(S.WORDS);
+    settings[S.STRUCT_SIZE] = settings.byteLength;
+    settings[S.VARIANTS] = 3 | flags;
+    configureSceneParameters(new Uint8Array(settings.buffer), token);
+    return retainedSceneParameters(scene, token);
+  };
+  const change = (token: number, intensity: number) => {
+    const patch = new Uint32Array(4 + L.WORDS);
+    patch[0] = 1;
+    patch.set(u.subarray(offset, offset + L.WORDS), 4);
+    new Float32Array(patch.buffer)[4 + L.INTENSITY] = intensity;
+    return new Uint32Array(sceneLightParameters(new Uint8Array(patch.buffer), token).buffer);
+  };
+  const tableOffset = (packet: Uint8Array) =>
+    new DataView(packetResource(packet, RESOURCE.TRACE_UNIFORM)!.buffer).getUint32(RAY_UNIFORM.LIGHT_CHOICE_TEXEL_OFFSET, true);
+  try {
+    const auto = prepare(4900, 0), alias = prepare(4901, LIGHT_SAMPLING.ALIAS), tree = prepare(4902, LIGHT_SAMPLING.TREE);
+    expect(tableOffset(auto)).toBeGreaterThan(tableOffset(alias));
+    const compare = (a: Uint8Array, b: Uint8Array) => {
+      for (const id of [RESOURCE.LIGHT_SAMPLING, RESOURCE.SOFTWARE_SHADER, RESOURCE.HWRT_SHADER]) {
+        const data = packetResource(a, id)!;
+        expect(data.length).toBeGreaterThan(0);
+        expect(Buffer.from(data).equals(Buffer.from(packetResource(b, id)!))).toBe(true);
+      }
+    };
+    compare(auto, tree);
+    expect(change(4900, 0).slice(0, 2)).toEqual(new Uint32Array([2, 2]));
+    expect(change(4900, 2)[0]).toBe(VERSION.RESOURCE_WRITES);
+    acceptSceneLighting(4900);
+    expect(change(4901, 0)[0]).toBe(VERSION.RESOURCE_WRITES);
+    expect(change(4902, 0)[0]).toBe(VERSION.RESOURCE_WRITES);
+    f[offset + L.INTENSITY] = 0;
+    const below = prepare(4903, 0);
+    compare(below, prepare(4904, LIGHT_SAMPLING.ALIAS));
+    expect(change(4903, 1).slice(0, 2)).toEqual(new Uint32Array([2, 2]));
+    expect(new Uint32Array(sceneLightListParameters(scene, 4900).buffer, 0, 2)).toEqual(new Uint32Array([2, 2]));
+    expect(new Uint32Array(sceneLightListParameters(scene, 4903).buffer)[0]).toBe(VERSION.RESOURCE_WRITES);
+  } finally {
+    for (let id = 4900; id <= 4904; id++) releaseSceneParameters(id);
+  }
+});
+
+it('retains the material queue for box and tracked fog without requesting a compact continuation', () => {
+  for (const box of [true, false]) {
+    const constants: Record<string, boolean | number> = {HAS_VOLUMES: true, HAS_VOLUME_NOISE: !box, SAMPLING_PATTERN: 0};
+    const mode = volumeTarget(CONTINUATION.MATERIAL, constants, {
+      lightTree: true, hasDisplacement: false, hasAlpha: false, hasSceneAlpha: false,
+      hasAnisotropyDirections: false, hasCoatNormals: false, blasLayoutMask: 1,
+      materialHooks: {deferred: 'graph'}
+    }, 4, box, false);
+    expect(mode).toBe(CONTINUATION.MATERIAL);
+    expect(!!constants.SINGLE_VOLUME_BOX).toBe(box);
+  }
+});
+
+it('keeps the spatial MIS origin out of compact native continuation records', () => {
+  const request = (lightTree: boolean) => volumeTarget(CONTINUATION.SURFACE, {SAMPLING_PATTERN: 0},
+    {lightTree, hasDisplacement: false, hasAlpha: false, hasSceneAlpha: false,
+      hasAnisotropyDirections: false, hasCoatNormals: false, blasLayoutMask: 1}, 6, false, true);
+  expect(request(false)).toBe(CONTINUATION.SURFACE);
+  expect(request(true)).toBe(0);
+});
+
+it('rebuilds queued shaders before introducing a new analytic light type', () => {
+  const base = triangleScene(), ir = flattenGraph(normalizeGraph(largeSurfaceGraph(19)));
+  const volume = base.byteLength / 4, graph = volume + VOLUME_TABLE.WORDS;
+  const nodes = graph + GRAPH.WORDS, inputs = nodes + ir.nodes.length;
+  const terminals = inputs + ir.inputs.length, parameters = terminals + ir.terminal.length;
+  const light = parameters + ir.parameters.length;
+  const scene = new Uint8Array((light + L.WORDS) * 4);
+  scene.set(base);
+  const u = new Uint32Array(scene.buffer), f = new Float32Array(scene.buffer);
+  u[H.LENGTH] = scene.length;
+  u[H.VOLUMES] = volume;
+  u[volume + VOLUME_TABLE.COUNT] = 1;
+  f.set([-1,-1,-1,1,1,1,1,1,1,0.2], volume + VOLUME_TABLE.DATA);
+  u[u[H.MATERIAL_OFFSET] + MAT.GRAPH] = graph;
+  u.set([ir.version, ir.nodes.length / 5, nodes, ir.inputs.length / 5, inputs,
+    ir.terminal.length / 3, terminals, ir.parameters.length / 4, parameters], graph);
+  u.set(ir.nodes, nodes); u.set(ir.inputs, inputs); u.set(ir.terminal, terminals); f.set(ir.parameters, parameters);
+  u[H.LIGHT_COUNT] = 1; u[H.LIGHT_OFFSET] = light;
+  u[light + L.TYPE] = 1;
+  f.set([1,1,1], light + L.COLOR); f[light + L.INTENSITY] = 1; f[light + 5] = 1;
+  f.set([1,0,0,0,0,1,0,0,0,0,1,0,0,0,3,1], light + L.TRANSFORM);
+  const token = 4811;
+  try {
+    expect(new Uint32Array(retainedSceneParameters(scene, token).buffer)[0]).toBe(1);
+    f[light + L.INTENSITY] = 2;
+    expect(new Uint32Array(sceneLightListParameters(scene, token).buffer)[0]).toBe(VERSION.RESOURCE_WRITES);
+    u[light + L.TYPE] = 2;
+    expect(Array.from(new Uint32Array(sceneLightListParameters(scene, token).buffer))).toEqual([2,2,0,0]);
+    expect(new Uint32Array(retainedSceneParameters(scene, token).buffer)[0]).toBe(1);
+    expect(new Uint32Array(sceneLightListParameters(scene, token).buffer)[0]).toBe(VERSION.RESOURCE_WRITES);
+  } finally {releaseSceneParameters(token);}
 });

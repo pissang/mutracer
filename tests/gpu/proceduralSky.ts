@@ -1,8 +1,7 @@
 import * as THREE from 'three';
-import { Engine, Render, ProceduralSky } from '../../src/main.js';
+import { Engine, Render, ProceduralSky, getRecommendedDeviceDescriptor } from '../../src/main.js';
 import { THREESync } from '../../src/three.js';
 import { WGPUSkyBaker } from '../../src/renderer/WGPUSkyBaker.js';
-import { WebGLSkyBaker } from '../../src/renderer/WebGLSkyBaker.js';
 import type { ProceduralEnvironmentSource } from '../../src/renderer/envMapDistribution.js';
 
 async function readTexture(device: GPUDevice, texture: GPUTexture) {
@@ -30,28 +29,32 @@ function compare(expected: ArrayLike<number>, actual: ArrayLike<number>) {
 export async function runProceduralSkyChecks() {
   const adapter = await navigator.gpu?.requestAdapter();
   if (!adapter) throw new Error('WebGPU required');
-  const device = await adapter.requestDevice();
+  const device = await adapter.requestDevice(getRecommendedDeviceDescriptor(adapter));
   const validation: string[] = [];
   device.addEventListener('uncapturederror', event => validation.push((event as GPUUncapturedErrorEvent).error.message));
-  const gpu = new WGPUSkyBaker(device), gl = new WebGLSkyBaker();
+  const gpu = new WGPUSkyBaker(device);
   const comparisons = [];
+  let referencePixels: Float32Array | undefined;
   try {
     for (const time of [0, 5.5, 6, 9, 12, 15, 18, 18.5, 24]) {
       const width = 512, height = 256;
       const output = device.createTexture({ label: 'Sky probe', size: [width, height], format: 'rgba32float', usage: GPUTextureUsage.STORAGE_BINDING | GPUTextureUsage.COPY_SRC });
       const source: ProceduralEnvironmentSource = { sky: { type: 'ProceduralSky', width, height, time }, width, height, intensity: 1, ambient: [0, 0, 0] };
       gpu.bake(source, output);
-      const result = compare(gl.bake(time, width, height).data, await readTexture(device, output));
+      const pixels = await readTexture(device, output);
+      if (time === 12) referencePixels = pixels;
+      if (!pixels.every(Number.isFinite)) throw new Error("Non-finite sky radiance");
+      const result = {maxRadiance: pixels.reduce((max, value) => Math.max(max, value), 0)};
       comparisons.push({ time, ...result }); output.destroy();
-      if (result.normalizedRMSE > .003) throw new Error(JSON.stringify(comparisons.at(-1)));
+
     }
     const pipeline = [];
-    for (const backend of ['webgpu', 'webgl'] as const) {
+    for (const backend of ['webgpu'] as const) {
       const sky = new ProceduralSky({ resolution: [512, 256], time: 12 });
       const source = new THREE.Scene();
       source.add(new THREE.Mesh(new THREE.SphereGeometry(1, 16, 8), new THREE.MeshStandardMaterial({ color: 0x886644, roughness: .5 })));
       const camera = new THREE.PerspectiveCamera(45, 1, .1, 20); camera.position.set(0, 1, 4); camera.lookAt(0, 0, 0);
-      const engine = new Engine({ canvas: document.createElement('canvas'), ...(backend === 'webgpu' ? { device } : { backend }) });
+      const engine = new Engine({ canvas: document.createElement('canvas'), ...({ device }) });
       engine.display.setSize(32, 32);
       const render = new Render(engine, { bounces: 2 });
       const options = { scene: source, camera, environment: sky as import('../../src/scene/Texture.js').default | undefined };
@@ -77,8 +80,8 @@ export async function runProceduralSkyChecks() {
         await render.converge({ samples: 1, sampleSequenceOffset: 0, timeoutMs: 60_000 });
         if (backend === 'webgpu' && writes.length !== initialWrites) throw new Error('Sky resizing uploaded pixels');
         source.userData.mutracerGroundedSkybox = undefined;
-        const reference = gl.bake(12, 512, 256);
-        const texture = new THREE.DataTexture(reference.data, 512, 256, THREE.RGBAFormat, THREE.FloatType); texture.flipY = true;
+
+        const texture = new THREE.DataTexture(referencePixels!, 512, 256, THREE.RGBAFormat, THREE.FloatType); texture.flipY = true;
         source.environment = texture; options.environment = undefined;
         sync.update(); engine.update();
         await render.converge({ samples: 32, sampleSequenceOffset: 0, timeoutMs: 60_000 });
@@ -91,7 +94,7 @@ export async function runProceduralSkyChecks() {
     await device.queue.onSubmittedWorkDone();
     if (validation.length) throw new Error(validation.join('\n'));
     return { comparisons, pipeline };
-  } finally { gpu.dispose(); gl.dispose(); device.destroy(); }
+  } finally { gpu.dispose(); device.destroy(); }
 }
 
 if (document.querySelector('#summary')) runProceduralSkyChecks().then(results => {

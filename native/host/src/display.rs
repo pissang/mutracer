@@ -3,13 +3,19 @@ use crate::{GpuDevice, Result};
 mod bloom;
 mod effects;
 #[cfg(test)]
-mod effects_tests;
+pub(crate) mod effects_tests;
 pub(crate) mod jnlm;
 mod oidn;
+mod readback;
+mod reconstruction;
+pub(crate) use readback::{PendingReadback, queue_image, read_image};
+mod settings;
+pub use settings::Settings;
+pub(crate) use settings::normalize_agx_contrast;
 #[derive(Clone, Copy, Default)]
 pub(crate) struct Metadata {
     has_catcher: bool,
-    flat_background: [f32; 4],
+    pub(crate) flat_background: [f32; 4],
 }
 impl Metadata {
     pub(crate) fn opaque_background(self) -> bool {
@@ -42,52 +48,6 @@ impl Metadata {
     }
 }
 
-/// Display-only settings. Tone modes: AgX/ACES/Cineon/Reinhard/Linear (0–4).
-/// Output modes: final/normal/albedo/shadow/shadow-catcher (0–4). Shadow aliases
-/// final; shadow-catcher shows the raw mask. Exposure is a linear multiplier.
-#[derive(Clone, Copy, PartialEq)]
-pub struct Settings {
-    pub tone_mapping: u32,
-    pub exposure: f32,
-    pub contrast: f32,
-    pub saturation: f32,
-    pub temperature: f32,
-    pub tint: f32,
-    pub output: u32,
-    pub preserve_alpha: bool,
-    /// Vignette strength in 0..1. Default 0.
-    pub vignette: f32,
-    /// Nonnegative bloom intensity; 0 disables it. Default 0.
-    pub bloom_intensity: f32,
-    /// Nonnegative bloom luminance threshold. Default 1.
-    pub bloom_threshold: f32,
-    /// Bloom radius in 0..1. Default 0.6.
-    pub bloom_radius: f32,
-    /// Nonnegative linear RGB shadow-catcher color. Default black.
-    pub shadow_catcher_color: [f32; 3],
-    /// Shadow-catcher opacity in 0..1. Default 1.
-    pub shadow_catcher_alpha: f32,
-}
-impl Default for Settings {
-    fn default() -> Self {
-        Self {
-            tone_mapping: 0,
-            exposure: 1.,
-            contrast: 1.,
-            saturation: 1.,
-            temperature: 0.,
-            tint: 0.,
-            output: 0,
-            preserve_alpha: true,
-            vignette: 0.,
-            bloom_intensity: 0.,
-            bloom_threshold: 1.,
-            bloom_radius: 0.6,
-            shadow_catcher_color: [0.; 3],
-            shadow_catcher_alpha: 1.,
-        }
-    }
-}
 // Composition depends on coverage and catcher layers as well as filtered color.
 // Freeze them together so later captures cannot change a retained result.
 struct Denoised {
@@ -104,7 +64,8 @@ pub struct Display {
     pub(super) owner: u64,
     pub texture: wgpu::Texture,
     pub size: [u32; 2],
-    linear: wgpu::Buffer,
+    window: Option<crate::api::RenderWindow>,
+    pub(crate) linear: wgpu::Buffer,
     raw: wgpu::Buffer,
     normal: wgpu::Buffer,
     albedo: wgpu::Buffer,
@@ -117,7 +78,7 @@ pub struct Display {
     params: wgpu::Buffer,
     pipeline: wgpu::ComputePipeline,
     group: wgpu::BindGroup,
-    samples: u32,
+    pub(crate) samples: u32,
     hdr: Option<(wgpu::Texture, wgpu::ComputePipeline, wgpu::BindGroup)>,
     composed: Option<(wgpu::Texture, wgpu::BindGroup)>,
     composed_hdr: Option<wgpu::Texture>,
@@ -192,7 +153,7 @@ impl Display {
         });
         let params = device.create_buffer(&wgpu::BufferDescriptor {
             label: None,
-            size: 48,
+            size: 64,
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
@@ -249,10 +210,18 @@ impl Display {
             image_revision: 0,
             denoise_revision: 0,
             oidn: None,
+            window: None,
             jnlm_options: None,
             jnlm: Default::default(),
         }
     }
+    pub(crate) fn set_window(&mut self, window: Option<crate::api::RenderWindow>) {
+        if self.window != window {
+            self.window = window;
+            *self.effects.get_mut().unwrap_or_else(|e| e.into_inner()) = None;
+        }
+    }
+
     pub(super) fn capture(
         &mut self,
         source: &wgpu::Buffer,
@@ -442,17 +411,18 @@ impl Display {
         self.samples = self.original_samples;
         self.using_denoised = false;
     }
-    /// Compatibility helper for the original opaque Reinhard preview in EV.
-    pub fn compose(&self, exposure: f32) {
+    /// Updates the opaque Reinhard preview with exposure in EV.
+    pub fn compose(&self, exposure: f32) -> Result<()> {
         self.compose_with(&Settings {
             tone_mapping: 3,
             exposure: 2f32.powf(exposure),
             preserve_alpha: false,
             ..Settings::default()
-        });
+        })
     }
-    pub fn compose_with(&self, settings: &Settings) {
-        self.compose_inner(settings, true);
+    /// Updates the presentation texture using premultiplied alpha.
+    pub fn compose_with(&self, settings: &Settings) -> Result<()> {
+        self.compose_inner(settings, true)
     }
     // Metal exports match L1 CPU HDR readback exactly, including its f32 mean
     // and opaque-background rules. These are immutable captured GPU buffers.
@@ -526,7 +496,7 @@ impl Display {
         let (texture, pipeline, group) = self.hdr.as_ref().unwrap();
         let mut encoder = self.gpu.device.create_command_encoder(&Default::default());
         {
-            let mut pass = encoder.begin_compute_pass(&Default::default());
+            let mut pass = crate::profiling::viewer::present(&mut encoder);
             pass.set_pipeline(pipeline);
             pass.set_bind_group(0, group, &[]);
             pass.dispatch_workgroups(self.size[0].div_ceil(8), self.size[1].div_ceil(8), 1);
@@ -534,7 +504,7 @@ impl Display {
         self.gpu.queue.submit([encoder.finish()]);
         texture.clone()
     }
-    pub(crate) fn compose_straight(&mut self, settings: &Settings) -> wgpu::Texture {
+    pub(crate) fn compose_straight(&mut self, settings: &Settings) -> Result<wgpu::Texture> {
         if self.composed.is_none() {
             let texture = image(&self.gpu.device, self.size, wgpu::TextureFormat::Rgba8Unorm);
             let group = self
@@ -571,10 +541,10 @@ impl Display {
             self.composed = Some((texture, group));
         }
         let (texture, group) = self.composed.as_ref().unwrap();
-        self.compose_into(settings, false, group, texture);
-        texture.clone()
+        self.compose_into(settings, false, group, texture)?;
+        Ok(texture.clone())
     }
-    pub(crate) fn compose_hdr(&mut self, settings: &Settings) -> wgpu::Texture {
+    pub(crate) fn compose_hdr(&mut self, settings: &Settings) -> Result<wgpu::Texture> {
         if self.composed_hdr.is_none() {
             self.composed_hdr = Some(image(
                 &self.gpu.device,
@@ -584,7 +554,8 @@ impl Display {
         }
         let target = self.composed_hdr.as_ref().unwrap();
         let mut slot = self.effects.lock().unwrap_or_else(|e| e.into_inner());
-        let effects = slot.get_or_insert_with(|| effects::Effects::new(&self.gpu.device));
+        let effects =
+            effects::Effects::get_or_create(&mut slot, &self.gpu.device, self.window.is_some())?;
         if !self
             .oidn
             .as_ref()
@@ -600,13 +571,12 @@ impl Display {
                 }
                 slot.as_mut()
                     .unwrap()
-                    .compose(self, settings, false, effects, target)
-                    .expect("HDR JNLM guide capture");
+                    .compose(self, settings, false, effects, target)?;
             } else {
-                effects.compose(self, settings, false, target);
+                effects.compose(self, settings, false, target)?;
             }
         }
-        target.clone()
+        Ok(target.clone())
     }
     fn shown(&self, settings: &Settings) -> Option<&Denoised> {
         self.denoised
@@ -666,8 +636,8 @@ impl Display {
                 ],
             })
     }
-    fn compose_inner(&self, settings: &Settings, premultiply: bool) {
-        self.compose_into(settings, premultiply, &self.group, &self.texture);
+    fn compose_inner(&self, settings: &Settings, premultiply: bool) -> Result<()> {
+        self.compose_into(settings, premultiply, &self.group, &self.texture)
     }
     fn reset_effects(&mut self) {
         if let Some(effects) = self
@@ -685,16 +655,16 @@ impl Display {
         premultiply: bool,
         group: &wgpu::BindGroup,
         target: &wgpu::Texture,
-    ) {
+    ) -> Result<()> {
         if self.samples == 0 {
-            return;
+            return Ok(());
         }
         if self
             .oidn
             .as_ref()
             .is_some_and(|o| o.present(self, settings, premultiply, target))
         {
-            return;
+            return Ok(());
         }
         if let Some(options) = self
             .jnlm_options
@@ -708,12 +678,15 @@ impl Display {
                 *slot = Some(jnlm::Jnlm::new(&self.gpu, self.size, options));
             }
             let mut effects = self.effects.lock().unwrap_or_else(|e| e.into_inner());
-            let effects = effects.get_or_insert_with(|| effects::Effects::new(&self.gpu.device));
+            let effects = effects::Effects::get_or_create(
+                &mut effects,
+                &self.gpu.device,
+                self.window.is_some(),
+            )?;
             slot.as_mut()
                 .unwrap()
-                .compose(self, settings, premultiply, effects, target)
-                .expect("JNLM stable guide capture");
-            return;
+                .compose(self, settings, premultiply, effects, target)?;
+            return Ok(());
         }
         if settings.vignette != 0.
             || settings.bloom_intensity > 0.
@@ -722,9 +695,12 @@ impl Display {
             || settings.output >= 3
         {
             let mut slot = self.effects.lock().unwrap_or_else(|e| e.into_inner());
-            let effects = slot.get_or_insert_with(|| effects::Effects::new(&self.gpu.device));
-            effects.compose(self, settings, premultiply, target);
-            return;
+            let effects = effects::Effects::get_or_create(
+                &mut slot,
+                &self.gpu.device,
+                self.window.is_some(),
+            )?;
+            return effects.compose(self, settings, premultiply, target);
         }
         #[cfg(test)]
         effects_tests::record_order(if settings.output == 0 || settings.output == 3 {
@@ -736,6 +712,7 @@ impl Display {
             .shown(settings)
             .map(|_| self.shown_group(target, settings));
         let group = retained_group.as_ref().unwrap_or(group);
+        let agx = settings.agx_params();
         let bytes: Vec<_> = bytemuck::cast_slice(&[
             self.size[0],
             self.size[1],
@@ -749,43 +726,20 @@ impl Display {
             settings.saturation.to_bits(),
             settings.temperature.to_bits(),
             settings.tint.to_bits(),
+            agx[0].to_bits(),
+            agx[1].to_bits(),
         ])
         .to_vec();
-        self.gpu.queue.write_buffer(&self.params, 0, &bytes);
         let mut encoder = self.gpu.device.create_command_encoder(&Default::default());
+        self.gpu.stage_copy(&mut encoder, &self.params, 0, &bytes);
         {
-            let mut pass = encoder.begin_compute_pass(&Default::default());
+            let mut pass = crate::profiling::viewer::present(&mut encoder);
             pass.set_pipeline(&self.pipeline);
             pass.set_bind_group(0, group, &[]);
             pass.dispatch_workgroups(self.size[0].div_ceil(8), self.size[1].div_ceil(8), 1);
         }
         self.gpu.queue.submit([encoder.finish()]);
-    }
-    /// Export the same composition with straight PNG alpha, then restore the
-    /// premultiplied texture expected by egui. Call between presentation frames.
-    pub fn read_rgba(&self, settings: &Settings) -> Result<Vec<u8>> {
-        self.compose_inner(settings, false);
-        let result = self.read_texture();
-        self.compose_with(settings);
-        result
-    }
-    fn read_texture(&self) -> Result<Vec<u8>> {
-        self.read_image(&self.texture)
-    }
-    pub(crate) fn read_image(&self, texture: &wgpu::Texture) -> Result<Vec<u8>> {
-        read_image(&self.gpu, texture)
-    }
-
-    /// Explicit export/diagnostic readback; presentation never calls this.
-    pub fn read_linear(&self) -> Result<Vec<f32>> {
-        Ok(bytemuck::pod_collect_to_vec(&crate::read_average(
-            &self.gpu.device,
-            &self.gpu.queue,
-            &self.linear,
-            self.size[0],
-            self.size[1],
-            self.samples,
-        )?))
+        Ok(())
     }
 }
 
@@ -1061,7 +1015,7 @@ mod tests {
             })
             .collect();
         display.upload(&pixels).unwrap();
-        display.compose(0.5);
+        display.compose(0.5).unwrap();
         let read = gpu.device.create_buffer(&wgpu::BufferDescriptor {
             label: None,
             size: 512,
@@ -1117,55 +1071,6 @@ mod tests {
         }
         assert_eq!(display.read_linear().unwrap(), pixels);
     }
-}
-
-/// Straight RGBA8 readback, including auxiliary images with no beauty capture.
-pub(crate) fn read_image(gpu: &GpuDevice, texture: &wgpu::Texture) -> Result<Vec<u8>> {
-    let size = [texture.width(), texture.height()];
-    let pixel_bytes = texture
-        .format()
-        .block_copy_size(None)
-        .ok_or("Unsupported display readback format")?;
-    let stride = (size[0] * pixel_bytes).div_ceil(256) * 256;
-    let buffer = gpu.device.create_buffer(&wgpu::BufferDescriptor {
-        label: Some("Display export readback"),
-        size: stride as u64 * size[1] as u64,
-        usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
-        mapped_at_creation: false,
-    });
-    let mut encoder = gpu.device.create_command_encoder(&Default::default());
-    encoder.copy_texture_to_buffer(
-        texture.as_image_copy(),
-        wgpu::TexelCopyBufferInfo {
-            buffer: &buffer,
-            layout: wgpu::TexelCopyBufferLayout {
-                offset: 0,
-                bytes_per_row: Some(stride),
-                rows_per_image: None,
-            },
-        },
-        wgpu::Extent3d {
-            width: size[0],
-            height: size[1],
-            depth_or_array_layers: 1,
-        },
-    );
-    gpu.queue.submit([encoder.finish()]);
-    let (tx, rx) = std::sync::mpsc::channel();
-    buffer.map_async(wgpu::MapMode::Read, .., move |r| {
-        let _ = tx.send(r);
-    });
-    crate::GpuDevice::wait(&gpu.device)?;
-    rx.recv_timeout(std::time::Duration::from_secs(5))??;
-    let mapped = buffer.get_mapped_range(..)?;
-    Ok(mapped
-        .chunks_exact(stride as usize)
-        .flat_map(|row| {
-            row[..size[0] as usize * pixel_bytes as usize]
-                .iter()
-                .copied()
-        })
-        .collect())
 }
 
 // HDR surfaces consume display-linear pixels directly, preserving values above one.

@@ -76,7 +76,7 @@ it.each([false, true])('keeps static and per-mesh morph caches independent with 
   const position = geometry.getAttribute('position') as THREE.BufferAttribute;
   position.setX(0, position.getX(0) + 0.25); position.needsUpdate = true;
   sync.update();
-  expect(sync.scene.meshes[plainIndex].geometry).not.toBe(plainGeometry);
+  expect(sync.scene.meshes[plainIndex].geometry).toBe(plainGeometry);
   expect(sync.scene.meshes[aIndex].geometry).toBe(aGeometry);
   expect(sync.scene.meshes[bIndex].geometry).toBe(bGeometry);
   const expected = new THREE.Vector3();

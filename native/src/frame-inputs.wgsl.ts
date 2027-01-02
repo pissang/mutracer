@@ -1,33 +1,70 @@
-import {framePixelStruct} from './layout.js';
+import {FRAME_INPUT_BINDING, framePixelStruct, GROUP} from './layout.js';
 import type {RayTraceInputHooks} from '../../src/renderer/wgsl/rayTrace.compute.js';
-import {GROUP} from './layout.js';
+import type {WGPUShaderFeatures} from '../../src/renderer/wgpuShaderSource.js';
+
+/** The native frame shader uses the same viewport guide walk and AOV capture as WebGPU. */
+export function nativeFrameFeatures(features: WGPUShaderFeatures, hardware = false): WGPUShaderFeatures {
+  return {...features, opaqueReflectionGuides: true, displayAovStorage: true, previewJitter: true,
+    nativeHardwareIndices: hardware};
+}
+
+export const frameCorrespondence = /* wgsl */ `
+struct Correspondence {
+    currentViewProjection: mat4x4f,
+    previousViewProjection: mat4x4f,
+    previousEye: vec4f,
+    previousForward: vec4f,
+    previousJitter: vec4f,
+    enabled: vec4u,
+}
+`;
 
 // Internal diagnostic record. It contains resolved first-surface data rather
 // than reusing OIDN's possibly downstream guides. BaseColor and directional
 // reflectance are distinct fields; optical path branches remain separate.
 export function nativeFrameInputHooks(): RayTraceInputHooks {
   return {
-    uniformJitter: true,
+    // Non-viewport consumers supply a uniform subpixel position. A viewport
+    // paired with the main accumulation uses its indexed camera samples.
+    sampleJitterWhen: 'correspondence.enabled.z != 0u',
     begin: '  mtFrameBegin(idx);\n',
     primarySurface: '  mtFrameSurface(si, ma, ray);\n',
-    unclampedColor: '  mtFramePixels[mtFrameIndex].unclampedRadiance = vec4f(liAndAlpha.rgb, 1.0);\n',
-    end: '  mtFramePixels[mtFrameIndex].noisyColor = vec4f(liAndAlpha.rgb, 1.0);\n  mtFramePixels[mtFrameIndex].rngState = s0;\n  mtFramePixels[mtFrameIndex].rngDimensions = vec4u(hashedCounter, samplingBounce, pixelSampleIndex, rtUniform.sequenceSeed);\n',
+    unclampedColor: '  if (mtRecordSample) { mtFramePixels[mtFrameIndex].unclampedRadiance = vec4f(liAndAlpha.rgb, 1.0); }\n',
+    end: '  if (mtRecordSample) {\n    mtFramePixels[mtFrameIndex].noisyColor = liAndAlpha;\n    mtFramePixels[mtFrameIndex].rngState = s0;\n    mtFramePixels[mtFrameIndex].rngDimensions = vec4u(hashedCounter, samplingBounce, pixelSampleIndex, rtUniform.sequenceSeed);\n  }\n',
     declarations: /* wgsl */ `
 ${framePixelStruct('MtFramePixel')}
-@group(${GROUP.OUTPUT}) @binding(4) var<storage, read_write> mtFramePixels: array<MtFramePixel>;
+@group(${GROUP.OUTPUT}) @binding(${FRAME_INPUT_BINDING.PIXELS}) var<storage, read_write> mtFramePixels: array<MtFramePixel>;
+${frameCorrespondence}
+@group(${GROUP.OUTPUT}) @binding(${FRAME_INPUT_BINDING.BACKGROUND_MOTION}) var<storage, read_write> mtBackgroundMotion: array<vec4f>;
+@group(${GROUP.OUTPUT}) @binding(${FRAME_INPUT_BINDING.CORRESPONDENCE}) var<uniform> correspondence: Correspondence;
 var<private> mtFrameIndex: u32;
 var<private> mtFrameCaptured: bool;
+var<private> mtRecordSample: bool;
 
 fn mtFrameBegin(index: u32) {
   mtFrameIndex = index;
-  mtFrameCaptured = false;
+  mtRecordSample = outNormal[index].a == 0.0;
+  mtFrameCaptured = !mtRecordSample;
+  if (!mtRecordSample) { return; }
   mtFramePixels[index] = MtFramePixel();
   mtFramePixels[index].normalRoughness.w = 1.0;
 }
 fn mtFrameSurface(si: SurfaceInteraction, material: OpenPbrResolvedMaterial, ray: Ray) {
   if (mtFrameCaptured) { return; }
   mtFrameCaptured = true;
-  if (!si.hit) { return; }
+  if (!si.hit) {
+    if (correspondence.enabled.x == 0u) { return; }
+    let current = correspondence.currentViewProjection;
+    let clip = previousBackgroundClip(ray, vec2u(rtUniform.outputSize), current,
+      correspondence.previousViewProjection, cameraUniform.viewInv[3].xyz, correspondence.previousEye.xyz);
+    if (clip.z > 0.) {
+      // Both matrices are unjittered. Project the same sampled direction in each.
+      let here = current * vec4f(ray.d, 0.);
+      let delta = (clip.xy / clip.z - here.xy / here.w) * vec2f(.5, -.5) * rtUniform.outputSize;
+      mtBackgroundMotion[mtFrameIndex] = vec4f(delta, 0., 0.);
+    }
+    return;
+  }
   var face = si.faceNormal;
   var normal = si.normal;
   var faceCosine = -dot(face, ray.d);
@@ -43,7 +80,8 @@ fn mtFrameSurface(si: SurfaceInteraction, material: OpenPbrResolvedMaterial, ray
   let eye = cameraUniform.viewInv[3].xyz;
   let forward = -normalize(cameraUniform.viewInv[2].xyz);
   let depth = dot(si.position - eye, forward);
-  let outside = (cosine > 0.0) | material.thinWalled;
+  let entering = (cosine > 0.0) | opaqueSheet(si.materialIndex, material.transmissionWeight, material.subsurfaceWeight);
+  let outside = entering | material.thinWalled;
   let eta = openpbr_apply_specular_weight_to_ior(material.specularIor, material.specularWeight);
   var flags = 1u;
   // Surface data can be inspected even when complete temporal/RR inputs have
@@ -58,8 +96,8 @@ fn mtFrameSurface(si: SurfaceInteraction, material: OpenPbrResolvedMaterial, ray
     var resolved = material;
     // The same entering/exiting convention used by SampleMaterial. Do not
     // modify the production material or add draws to its random stream.
-    resolved.inside = (cosine <= 0.0) & !material.thinWalled;
-    resolved.relativeIor = select(material.specularIor, 1.0 / material.specularIor, cosine > 0.0);
+    resolved.inside = !outside;
+    resolved.relativeIor = select(material.specularIor, 1.0 / material.specularIor, entering);
     let prepared = openpbr_prepare(si.tangent, resolved, -ray.d, oriented);
     let reflectance = mtFrameReflectance(prepared);
     mtFramePixels[mtFrameIndex].diffuseAlbedo = vec4f(reflectance.diffuse, 0.0);

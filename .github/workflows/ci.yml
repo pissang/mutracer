@@ -63,6 +63,10 @@ jobs:
       run:
         shell: bash
     timeout-minutes: 120
+    env:
+      # Test binaries are never shipped. Keep release symbols for SDK packaging.
+      CARGO_PROFILE_TEST_DEBUG: '0'
+      CARGO_INCREMENTAL: '0'
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -72,21 +76,15 @@ jobs:
           cache-dependency-path: |
             package-lock.json
             native/toolchain/package-lock.json
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
       - uses: dtolnay/rust-toolchain@stable
         with:
           toolchain: ${{ runner.os == 'Windows' && 'stable-x86_64-pc-windows-msvc' || 'stable' }}
-      - uses: actions/cache/restore@v4
-        id: native_cache
-        with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-            ${{ runner.temp }}/mutracer-native/host-target
-            ${{ runner.temp }}/mutracer-native/viewer-target
-          key: native-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('native/host/Cargo.lock', 'native/webview-viewer/Cargo.lock') }}-${{ github.sha }}
-          restore-keys: |
-            native-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('native/host/Cargo.lock', 'native/webview-viewer/Cargo.lock') }}-
-            native-${{ runner.os }}-${{ runner.arch }}-
+      - name: Identify Rust toolchain
+        id: rust
+        run: echo "version=$(rustc -V | cut -d ' ' -f 2)" >> "$GITHUB_OUTPUT"
       - name: Set up MSVC and Windows SDK
         if: runner.os == 'Windows'
         uses: ilammy/msvc-dev-cmd@v1
@@ -99,7 +97,7 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y patchelf libxkbcommon-dev libxkbcommon-x11-0 libwayland-dev libx11-dev libxrandr-dev libxi-dev libxcursor-dev libvulkan1
+          sudo apt-get install -y patchelf libxkbcommon-dev libxkbcommon-x11-0 libwayland-dev libx11-dev libxrandr-dev libxi-dev libxcursor-dev libvulkan1 libgtk-3-dev libwebkit2gtk-4.1-dev
       - name: Select Xcode for native app icons
         if: runner.os == 'macOS'
         run: sudo xcode-select -s /Applications/Xcode_26.3.app/Contents/Developer
@@ -112,21 +110,83 @@ jobs:
       - name: Install pinned DX12 shader compiler
         if: runner.os == 'Windows'
         run: node native/scripts/fetch-dxc.mjs >> "$GITHUB_PATH"
+      - name: Fingerprint native inputs and toolchain
+        id: aot
+        run: |
+          node native/scripts/aot-cache.mjs --github >> "$GITHUB_OUTPUT"
+          node native/scripts/cargo-inputs.mjs >> "$GITHUB_OUTPUT"
+      - uses: actions/cache@v4
+        with:
+          path: .cache/native-aot
+          key: aot-v2-${{ matrix.platform }}-${{ steps.aot.outputs.key }}
+          restore-keys: aot-v2-${{ matrix.platform }}-
+      - uses: actions/cache@v4
+        with:
+          path: .cache/tinybvh
+          key: tinybvh-${{ runner.os }}-${{ hashFiles('src/tinybvh/upstream.json') }}
+      - name: Prepare verified TinyBVH headers
+        run: |
+          for delay in 0 3 10; do
+            sleep "$delay"
+            if npm run fetch:tinybvh; then exit 0; fi
+          done
+          exit 1
+      # Cargo checks local sources on restore. Save once per dependency graph,
+      # and only after the SDK, CLI and viewer have all built successfully.
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            ${{ runner.temp }}/mutracer-native/host-target
+            ${{ runner.temp }}/mutracer-native/viewer-target
+            ${{ runner.temp }}/mutracer-native/apps-target
+          key: native-v5-${{ matrix.platform }}-${{ steps.rust.outputs.version }}-${{ steps.aot.outputs.host }}-${{ steps.aot.outputs.core }}
+          restore-keys: |
+            native-v5-${{ matrix.platform }}-${{ steps.rust.outputs.version }}-
       - name: Build and validate CPU modules and static WGSL contracts
+        id: contracts
+        env:
+          MUTRACER_CARGO_SNAPSHOT: 1
         run: npm run native:ci
       - name: Package SDK with public exports and separate symbols
         env:
           CARGO_TARGET_DIR: ${{ runner.temp }}/mutracer-native/host-target
           MUTRACER_NATIVE_DIST: ${{ runner.temp }}/native-dist
         run: npm run native:sdk:package
-      - name: Build standalone native app
+      - name: Test and package CLI and build standalone native app
         env:
+          MUTRACER_NATIVE_DIST: ${{ runner.temp }}/native-dist
           MUTRACER_NATIVE_OUTPUT: ${{ runner.temp }}/mutracer-native/viewer
-          CARGO_TARGET_DIR: ${{ runner.temp }}/mutracer-native/viewer-target
+          CARGO_TARGET_DIR: ${{ runner.temp }}/mutracer-native/apps-target
+          MUTRACER_AOT_PREBUILT: ${{ steps.contracts.outputs.archive }}
+          MUTRACER_WEBVIEW_PREBUILT: ${{ steps.contracts.outputs.assets }}
         run: |
           set -o pipefail
           mkdir -p "$MUTRACER_NATIVE_OUTPUT"
-          npm run native:viewer:build 2>&1 | tee "$MUTRACER_NATIVE_OUTPUT/build.log"
+          npm run native:apps:build 2>&1 | tee "$MUTRACER_NATIVE_OUTPUT/build.log"
+      - name: Verify npm installation and select candidates
+        env:
+          CANDIDATES: ${{ runner.temp }}/mutracer-native/viewer/npm-candidates
+          SELECTED: ${{ runner.temp }}/node-candidates
+        run: |
+          python -B tests/scripts/check-node-packages.py "$CANDIDATES"
+          mkdir -p "$SELECTED"
+          target=$(node -p "process.platform+'-'+process.arch")
+          version=$(node -p "require('./cli/package.json').version")
+          cp "$CANDIDATES/meimu-mutracer-node-$target-$version.tgz" "$SELECTED/"
+          # Publish one JS wrapper for the entire matrix.
+          if [[ "$RUNNER_OS" == Linux ]]; then
+            cp "$CANDIDATES/meimu-mutracer-node-$version.tgz" "$SELECTED/"
+          fi
+      - uses: actions/upload-artifact@v4
+        with:
+          name: node-candidates-${{ matrix.platform }}
+          path: ${{ runner.temp }}/node-candidates/*.tgz
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 14
       - name: Package and verify relocated app and assets
         env:
           MUTRACER_NATIVE_OUTPUT: ${{ runner.temp }}/mutracer-native/viewer
@@ -159,15 +219,31 @@ jobs:
           path: ${{ runner.temp }}/mutracer-native/sdk-symbols/*
           if-no-files-found: error
           retention-days: 14
-      - uses: actions/cache/save@v4
-        if: ${{ always() && steps.native_cache.outputs.cache-hit != 'true' }}
+
+  node-packages:
+    needs: native
+    if: ${{ github.event_name == 'push' || inputs.native_platform == 'release' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-26, ubuntu-24.04, windows-2025]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
         with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-            ${{ runner.temp }}/mutracer-native/host-target
-            ${{ runner.temp }}/mutracer-native/viewer-target
-          key: ${{ steps.native_cache.outputs.cache-primary-key }}
+          node-version: '22'
+          cache: npm
+      - run: npm ci
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: node-candidates-*
+          merge-multiple: true
+          path: node-candidates
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -B tests/scripts/check-node-packages.py node-candidates --all
 
   native-release:
     if: ${{ github.event_name == 'push' && startsWith(github.ref, 'refs/tags/native-v') }}
@@ -186,11 +262,19 @@ jobs:
           path: native-dist
       - uses: actions/download-artifact@v4
         with:
+          name: native-windows-x64
+          path: native-dist
+      - uses: actions/download-artifact@v4
+        with:
           name: native-macos-arm64-symbols
           path: native-dist
       - uses: actions/download-artifact@v4
         with:
           name: native-linux-x64-symbols
+          path: native-dist
+      - uses: actions/download-artifact@v4
+        with:
+          name: native-windows-x64-symbols
           path: native-dist
       - name: Verify release assets
         working-directory: native-dist

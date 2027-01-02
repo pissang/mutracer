@@ -1,0 +1,22 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>MuTracer · Assembly</title>
+  <style>
+    body { margin: 4vh auto; max-width: 60rem; padding: 1rem; font: 16px system-ui; background: #161c22; color: #fafafa }
+    video { width: 100%; aspect-ratio: 16/9; background: #232c3a }
+    button, select { font: inherit; padding: .45em .8em; margin: .8em .3em .8em 0 }
+    a { color: #ffc591 }
+  </style>
+</head>
+<body>
+  <video controls muted loop></video>
+  <select aria-label="Quality"><option value="draft">Draft</option><option value="balanced">Balanced</option></select>
+  <button id="export">Render MP4</button><button id="cancel" disabled>Cancel</button>
+  <output></output>
+  <a hidden download="assembly.mp4">Download</a>
+  <script type="module" src="./video.js"></script>
+</body>
+</html>

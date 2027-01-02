@@ -1,0 +1,13 @@
+**/node_modules
+**/target
+.git
+.native-build
+.cache
+.wrangler
+.codex
+.vscode
+plans
+dist
+dist-*
+lib
+examples/assets/models/extra

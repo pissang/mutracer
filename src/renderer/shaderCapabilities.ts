@@ -1,10 +1,14 @@
-import {wgpuSceneFeatureFlags, WGPU_SCENE_FEATURE_BITS} from './WGPUSceneFeatures.js';
+import {ACTIVE_TRANSMISSION_BIT, wgpuSceneFeatureFlags, WGPU_SCENE_FEATURE_BITS} from './WGPUSceneFeatures.js';
 
-export const MATERIAL_SHADER_CAPABILITIES = {transmission: 1, metal: 2} as const;
+export const MATERIAL_SHADER_CAPABILITIES = {transmission: 1, metal: 2, thinWalled: 4} as const;
+// WebGPU can reuse an interactive queue for stills. Only the interactive
+// target requires receiver projection and viewport reflectance at each hit.
+export const QUEUED_VIEWPORT_GUIDES = 8;
 export const LIGHT_SHADER_CAPABILITIES = {
   SphereLight: 1, RectLight: 2, SpotLight: 4, DirectionalLight: 8, emissive: 16, DiskLight: 32, CylinderLight: 64
 } as const;
-export const ALL_MATERIAL_SHADER_CAPABILITIES = 3;
+export const ALL_MATERIAL_SHADER_CAPABILITIES = MATERIAL_SHADER_CAPABILITIES.transmission |
+  MATERIAL_SHADER_CAPABILITIES.metal | MATERIAL_SHADER_CAPABILITIES.thinWalled;
 export const ALL_LIGHT_SHADER_CAPABILITIES = 127;
 
 export function lightShaderCapabilities(types: readonly string[], emissiveCount: number) {
@@ -20,6 +24,20 @@ export function lightShaderCapabilities(types: readonly string[], emissiveCount:
     }
   }
   return mask;
+}
+
+// Use the current graph and materials for the wave budget and guide work.
+// Compiled capabilities may also cover lobes that are inactive this frame.
+export function materialDispatchState(constants: Record<string, boolean | number>) {
+  const mask = Number(constants.MATERIAL_CAPABILITIES);
+  const transmission = !!(mask & MATERIAL_SHADER_CAPABILITIES.transmission);
+  const flags = wgpuSceneFeatureFlags(constants) | (transmission ? ACTIVE_TRANSMISSION_BIT : 0);
+  // Cached editing shaders support cutouts even when the current scene
+  // has none. Only active coverage requires multiple layers per guide hit.
+  const alpha = !!constants.HAS_ALPHA;
+  const opaque = !alpha && !constants.HAS_SUBSURFACE && !transmission;
+  const replay = !!constants.HAS_VOLUMES && (!!constants.HAS_ALPHA || !!(mask & MATERIAL_SHADER_CAPABILITIES.metal));
+  return {flags, opaque, replay, transmission, alpha, layered: alpha || !!constants.HAS_SHADOW_CATCHER};
 }
 
 export function updateSceneShaderCapabilities(constants: Record<string, boolean | number>) {

@@ -1,7 +1,6 @@
 import {hostTextures} from './nativeResources';
 import {archiveGraph,graphImageName,rememberGraphImage,restoreGraph} from './materialxGraphArchive';
 import {summarizeMaterialGraph,withGraphInput} from './materialGraphSummary';
-import {materialSlotPlan} from '../../../src/renderer/materialGraph/slotTextures';
 import * as THREE from 'three';
 import { Texture, type MaterialGraph, type OpenPBRMaterial } from '@meimu/mutracer';
 import { useViewer } from '../store';
@@ -28,7 +27,10 @@ interface Entry {
   converted: Set<OpenPBRMaterial>;
   meshes: Set<string>;
   needsDisplacementProjection?: boolean;
+  /** The source state, before user edits. Kept current while there are edits. */
   initial?: MaterialPatch;
+  /** The user's edits, which stay applied when the source material changes. */
+  edits: MaterialPatch;
 }
 
 /** An undo step of one material. */
@@ -123,7 +125,11 @@ export class MaterialEditor {
     this.order.clear();
     this.pending = pending ?? new Map();
     discardHistory('material');
-    root?.traverse((object) => {
+    if (root) this.register(root);
+  }
+
+  register(root: THREE.Object3D) {
+    root.traverse((object) => {
       const mesh = object as THREE.Mesh;
       if (!mesh.isMesh) return;
       for (const material of Array.isArray(mesh.material) ? mesh.material : [mesh.material]) {
@@ -140,23 +146,46 @@ export class MaterialEditor {
   onConverted(source: THREE.Material, converted: OpenPBRMaterial | undefined, meshId: string, hasUVs = true) {
     let entry = this.entries.get(source.uuid);
     if (!entry) {
-      entry = { name: source.name || 'Material', index: this.order.get(source.uuid)?.index ?? -1, converted: new Set(), meshes: new Set() };
+      entry = { name: source.name || 'Material', index: this.order.get(source.uuid)?.index ?? -1, converted: new Set(), meshes: new Set(), edits: emptyPatch() };
       this.entries.set(source.uuid, entry);
     }
     entry.meshes.add(meshId);
     if (!hasUVs) entry.needsDisplacementProjection = true;
-    if (!converted || entry.converted.has(converted)) return;
-    const first = entry.converted.values().next().value as OpenPBRMaterial | undefined;
+    if (!converted) return;
+    if (entry.converted.has(converted)) return this.reassert(entry, converted);
     entry.converted.add(converted);
     if (!entry.initial) {
       entry.initial = readState(converted);
       const edit = this.pending.get(entry.index);
       this.pending.delete(entry.index);
-      if (edit && edit.name === (source.name || '')) this.apply(entry, this.fromPending(edit, converted), [converted]);
-    } else if (first) {
+      if (edit && edit.name === (source.name || '')) {
+        this.apply(entry, this.fromPending(edit, converted), [converted]);
+        this.settle(entry);
+      }
+    } else {
       // Variants (e.g. instance colors) get the edits made so far, not the full state.
-      this.apply(entry, diff(entry.initial, readState(first, entry.materialXHeights)), [converted]);
+      this.apply(entry, entry.edits, [converted]);
     }
+  }
+
+  /**
+   * Conversion copies every input of a changed source material, e.g. when a
+   * sketch script sets one, so the user's edits are written again on top.
+   */
+  private reassert(entry: Entry, material: OpenPBRMaterial) {
+    if (isEmpty(entry.edits)) return;
+    const state = readState(material, entry.materialXHeights);
+    const replaced = diff(state, entry.edits);
+    if (isEmpty(replaced)) return;
+    // Inputs that conversion did not replace keep their earlier source values.
+    entry.initial = merge(state, pick(entry.initial ?? state, without(entry.edits, replaced)));
+    this.apply(entry, entry.edits, [material]);
+  }
+
+  /** Records the edits as the difference between the current and the source state. */
+  private settle(entry: Entry) {
+    const material = entry.converted.values().next().value as OpenPBRMaterial | undefined;
+    if (entry.initial && material) entry.edits = diff(entry.initial, readState(material, entry.materialXHeights));
   }
 
   has(materialId: string) {
@@ -185,9 +214,7 @@ export class MaterialEditor {
 
   private describeGraph(material: OpenPBRMaterial) {
     const {inputs, images} = summarizeMaterialGraph(material.graph!, graphImageName);
-    return {inputs, images: images.map(({texture, ...image}) => ({...image, thumb: texture ? this.thumbnail(texture) : ''})),
-      // WebGL 2 renders graphs that reduce to texture slots and the constant fallback otherwise.
-      webgl: !!materialSlotPlan(material)};
+    return {inputs, images: images.map(({texture, ...image}) => ({...image, thumb: texture ? this.thumbnail(texture) : ''}))};
   }
 
   graph(materialId: string) {
@@ -318,8 +345,8 @@ export class MaterialEditor {
   }
 
   reset(materialId: string) {
-    const initial = this.entries.get(materialId)?.initial;
-    if (initial) this.commit(materialId, initial, 'Reset material');
+    const entry = this.entries.get(materialId);
+    if (entry?.initial && !isEmpty(entry.edits)) this.commit(materialId, pick(entry.initial, entry.edits), 'Reset material');
   }
 
   /** Resets every material, including stored edits of materials not converted yet. */
@@ -340,7 +367,7 @@ export class MaterialEditor {
 
   private replay = (materialId: string, patch: MaterialPatch) => {
     const entry = this.entries.get(materialId);
-    if (entry) this.apply(entry, patch);
+    if (entry) { this.apply(entry, patch); this.settle(entry); }
     this.changed(materialId);
     this.onHistoryApplied(materialId);
   };
@@ -353,7 +380,10 @@ export class MaterialEditor {
     const after = diff(current, patch);
     if (isEmpty(after)) return;
     const before = pick(current, after);
+    // Without edits the current state is the source state, which a sketch may have changed.
+    if (isEmpty(entry.edits)) entry.initial = current;
     this.apply(entry, after);
+    this.settle(entry);
     pushHistory(new MaterialEdit(this.replay, materialId, label, before, after, mergeKey, mergeMs));
     this.changed(materialId);
   }
@@ -426,7 +456,7 @@ export class MaterialEditor {
     for (const [materialId, entry] of this.entries) {
       const material = entry.converted.values().next().value as OpenPBRMaterial | undefined;
       if (!entry.initial || !material || entry.index < 0) continue;
-      const changes = diff(entry.initial, readState(material, entry.materialXHeights));
+      const changes = entry.edits;
       if (isEmpty(changes)) continue;
       const textures: StoredEdit['textures'] = [];
       for (const [slot, texture] of Object.entries(changes.textures) as [TextureKey, Texture | null][]) {
@@ -481,6 +511,20 @@ function readState(material: OpenPBRMaterial, materialXHeights = NO_HEIGHTS): Ma
   const textures: MaterialPatch['textures'] = {};
   for (const key of TEXTURE_KEYS) textures[key] = record[key] ?? null;
   return { values: readMaterial(material), textures, graph:material.graph??null, materialXHeights };
+}
+
+function emptyPatch(): MaterialPatch {
+  return { values: {}, textures: {} };
+}
+
+/** The keys of `patch` that `keys` does not have. */
+function without(patch: MaterialPatch, keys: MaterialPatch): MaterialPatch {
+  const out = emptyPatch();
+  for (const [key, value] of Object.entries(patch.values)) if (!(key in keys.values)) (out.values as Record<string, unknown>)[key] = value;
+  for (const [key, value] of Object.entries(patch.textures)) if (!(key in keys.textures)) (out.textures as Record<string, unknown>)[key] = value;
+  if ('graph' in patch && !('graph' in keys)) out.graph = patch.graph;
+  if (patch.materialXHeights !== undefined && keys.materialXHeights === undefined) out.materialXHeights = patch.materialXHeights;
+  return out;
 }
 
 /** The parts of `next` that differ from `base`. */

@@ -4,27 +4,34 @@ import type { ModelCamera } from './modelCamera';
 import type { PresetStage, PresetRenderSettings } from '../presetSettings';
 import { PUBLIC_MODEL_PRESETS } from './publicModelPresets';
 import { RESEARCH_MODEL_PRESETS } from './researchModelPresets';
+import type { ExampleFeature, ExampleKind } from './exampleTags';
 
-// Material swatches and the thumbnails of scenes built in code stay local.
-const THUMBNAILS = import.meta.glob<string>(['../assets/thumbnails/material-*.webp', '../assets/thumbnails/materialx-*.webp', '../assets/thumbnails/model-*.webp'], { eager: true, query: '?url', import: 'default' });
+// Material swatches are bundled for offline use.
+const THUMBNAILS = import.meta.glob<string>(['../assets/thumbnails/material-*.webp', '../assets/thumbnails/materialx-*.webp'], { eager: true, query: '?url', import: 'default' });
 export const thumbnailUrl = (name: string): string | undefined => THUMBNAILS[`../assets/thumbnails/${name}.webp`];
 
 export interface ModelPreset {
+  format?: 'sketch';
   id: string;
   name: string;
-  /** What the model is good for showing. */
-  tag: string;
+  /** What the example shows: its subject. */
+  kind: ExampleKind;
+  /** Rendering features the example is good for showing. */
+  tags: ExampleFeature[];
   /** `null` builds the scene in code. */
   url: string | null;
   thumbnail?: string;
   license: 'CC0' | 'CC-BY 3.0' | 'CC-BY 4.0' | 'CC-BY-NC 4.0' | 'CC-BY-NC-SA 4.0' | 'Mixed (see source)';
   licenseUrl?: string;
   attributionUrl?: string;
+  originalSceneUrl?: string;
   nonCommercial?: boolean;
-  /** Author attribution shown in the viewport for assets requiring credit. */
+  /** Author attribution for the example. */
   credit: string;
   sourceUrl: string;
   sizeMB?: number;
+  /** Sketches with first-person walking enabled on entry. */
+  walk?: { camera?: string };
   /** Default preview view in grounded model coordinates. */
   camera?: ModelCamera;
   /** Default stage and lighting, applied the first time the example opens. */
@@ -32,10 +39,11 @@ export interface ModelPreset {
   /** Render choices applied on a fresh load or Reset all. */
   renderSettings?: Partial<PresetRenderSettings>;
   category?: 'research';
+  /** Builds through a browser-only runtime; the native viewer leaves it out. */
+  webOnly?: boolean;
 }
 
-export const MODEL_PRESETS: ModelPreset[] = [...PUBLIC_MODEL_PRESETS, ...RESEARCH_MODEL_PRESETS]
-  .map((preset) => ({ ...preset, thumbnail: preset.thumbnail ?? thumbnailUrl(`model-${preset.id}`) }));
+export const MODEL_PRESETS: ModelPreset[] = [...PUBLIC_MODEL_PRESETS, ...RESEARCH_MODEL_PRESETS];
 
 export interface EnvironmentPreset {
   id: string;

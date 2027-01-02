@@ -22,6 +22,9 @@ const loop = new RenderLoop(engine, {sync});
 loop.start();
 ```
 
+To export MP4 or PNG frames, pass the Three.js scene and camera directly to
+[`renderVideo` or `renderFrames`](./animation.md#web-editor).
+
 ## Keeping scenes in sync
 
 Edit Three.js transforms, membership, lights, backgrounds and materials directly.
@@ -184,7 +187,7 @@ is the batch transform. Each world matrix remains `source.matrixWorld * instance
 
 - **Matrices**: set `instanceMatrix.needsUpdate = true` after edits. The converter
   checks values and notifies changed batches; unchanged batches retain their
-  matrix arrays and versions. Both backends refit the instance hierarchy.
+  matrix arrays and versions. MuTracer refits the instance hierarchy.
 - **Count**: the surviving source prefix retains its transforms and batch
   identities. Shrinking removes the tail; increasing reads it again from the
   source buffer. Membership changes rebuild the top-level BVH and reuse vertices
@@ -202,12 +205,67 @@ Unsupported instanced deformation keeps the ordinary-mesh fallback described
 above. [Native instancing](./updates.md#instanced-meshes) uses the same primitive
 without Three.js.
 
+## Volumes
+
+Set `material.userData.mutracerVolume` on any material to turn a visible mesh
+into a medium. `fromTHREEScene` and `THREESync` add the mesh to `scene.volumes`
+and do not render its surface. The material only previews the bounds in
+Three.js, so a translucent box works with both `WebGLRenderer` and
+`WebGPURenderer`.
+
+```ts
+import type { THREEVolumeOverride } from '@meimu/mutracer/three';
+
+const material = new THREE.MeshBasicMaterial({
+  color: 0xffddbb, transparent: true, opacity: 0.15, depthWrite: false
+});
+const medium: THREEVolumeOverride = {
+  density: 0.01, color: [0.9, 0.8, 0.7], anisotropy: 0.25
+};
+material.userData.mutracerVolume = medium;
+scene.add(new THREE.Mesh(new THREE.BoxGeometry(10, 8, 10), material));
+```
+
+The mesh supplies the shape and world transform. `BoxGeometry` gives a box and
+a complete `SphereGeometry` gives an ellipsoid inscribed in its bounding box.
+Meshes that share a material share its medium.
+
+`THREEVolumeOverride` accepts the [SceneVolume fields](./api.md#scenevolume)
+except `shape`, `bounds` and `transform`. MuTracer reads only these settings,
+not the material's color, opacity or shader nodes. A `VolumeNodeMaterial` can
+serve as a WebGPU preview but still needs `mutracerVolume`. Noise stays in world
+space when the mesh moves.
+
+To define volumes without meshes, assign an array of
+[SceneVolume descriptors](api.md#scenevolume) to `scene.userData.mutracerVolumes`.
+`THREESync` replaces `engine.scene.volumes` on every update. Without a Three.js
+scene, set `engine.scene.volumes` directly.
+
+To approximate `scene.fog`, set `scene.userData.mutracerFogBounds = {min, max}`
+in world coordinates. The fog color becomes the scattering albedo. `Fog`
+matches half transmission at the midpoint of near and far. `FogExp2` uses
+its density directly. Without bounds, browser conversion ignores `scene.fog`.
+
+Scene descriptors, volume meshes and bounded fog share a limit of eight
+volumes. Overlapping volumes add together, so describe each medium once.
+
+Conversion throws for `shape`, `bounds` or `transform` in a material override, for
+`mutracerVolume` on `mesh.userData`, and for a material that also sets
+`mutracerShadowCatcher`. `engine.update()` rejects out-of-range values.
+Conversion warns once and skips a `VolumeNodeMaterial` without
+`mutracerVolume`, a volume mesh with a material array, instancing, skinning,
+batching, other geometry or a partial sphere, and `scene.fogNode`. The [Node CLI](../cli/README.md#fog-and-smoke) treats
+these warnings as errors.
+
 ## `userData` keys
 
 Renderer-specific settings without a Three.js equivalent:
 
 | Key | On | Description |
 | --- | --- | --- |
+| `mutracerVolumes` | scene | [Volumes](#volumes) defined without meshes |
+| `mutracerFogBounds` | scene | World-space bounds for [Three.js fog](#volumes) |
+| `mutracerVolume` | material | Turns the mesh into a volume. See [`THREEVolumeOverride`](#volumes) for fields. |
 | `mutracerShadowCatcher: true` | material | Shadow-catcher ground |
 | `mutracerOpenPBR: { ... }` | material | OpenPBR inputs without a Three.js equivalent: `baseWeight`, `baseDiffuseRoughness`, `specularWeight`, `specularColor`, `coat*`, `fuzz*`, `thinFilm*`, `thinWalled`, `subsurface*`, `transmissionScatter*`, `transmissionDispersion*` |
 | `mutracerBevelSize` | material | Shader bevel radius |
@@ -301,8 +359,15 @@ The environment texture follows the built-in conversion and is not a
 THREESync updates world/bone matrices and retains unchanged meshes, materials,
 textures, lights, backgrounds and membership arrays. MuTracer transforms use
 Three.js matrixWorld, preserving double precision. Skinning and morphs run on the
-CPU, updating retained geometry in place. Other changed buffers replace geometry
-and require a [full mesh update](./updates.md#full-mesh-updates).
+CPU, updating retained geometry in place.
+
+For fixed-topology soft bodies, edit the existing `position` attribute in place.
+Set `position.needsUpdate = true` (or `position.data.needsUpdate = true` for
+interleaved data). Update any supplied normals, for example with
+`geometry.computeVertexNormals()`, before calling `sync.update()` each frame.
+Keep vertex order, indices, attribute objects, arrays and layouts stable to
+preserve per-vertex motion. Index edits, buffer replacements and layout
+changes reset geometry history and require a [full mesh update](./updates.md#full-mesh-updates).
 
 `sync.dispose()` removes control subscriptions and conversion caches; it leaves
 the last converted scene usable. Updating a disposed sync throws. RenderLoop does

@@ -217,8 +217,10 @@ impl Engine {
         let raw = unsafe { Retained::retain(device.cast::<ProtocolObject<dyn MTLDevice>>()) }
             .ok_or_else(|| invalid("Null Metal device"))?;
         let native_queue = if queue.is_null() {
-            raw.newCommandQueueWithMaxCommandBufferCount(4096)
-                .ok_or_else(unavailable)?
+            raw.newCommandQueueWithMaxCommandBufferCount(
+                crate::native_completion::METAL_COMMAND_BUFFER_CAPACITY,
+            )
+            .ok_or_else(unavailable)?
         } else {
             unsafe { Retained::retain(queue.cast::<ProtocolObject<dyn MTLCommandQueue>>()) }
                 .ok_or_else(|| invalid("Null Metal queue"))?
@@ -239,7 +241,8 @@ impl Engine {
         let supported = adapter.features();
         let mut features = crate::oidn_webgpu::required_features()
             | crate::oidn_webgpu::recommended_features(&adapter)
-            | (supported & wgpu::Features::TIMESTAMP_QUERY);
+            | (supported & wgpu::Features::TIMESTAMP_QUERY)
+            | (supported & wgpu::Features::MAPPABLE_PRIMARY_BUFFERS);
         if supported.contains(crate::INDEPENDENT_TEXTURE_FEATURES) {
             features |= crate::INDEPENDENT_TEXTURE_FEATURES;
         }

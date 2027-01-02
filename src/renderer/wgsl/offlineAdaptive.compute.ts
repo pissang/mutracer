@@ -1,3 +1,5 @@
+import {SHADOW_CATCHER_ACCUMULATION_BYTES} from './chunks/shadowCatcherAccumulation.wgsl.js';
+
 /** Builds per-tile variance history and per-pixel final sample targets on GPU. */
 export const offlineAdaptiveCompute = /* wgsl */ `
 struct OfflineAdaptiveParams {
@@ -12,7 +14,7 @@ struct OfflineAdaptiveParams {
   absoluteError: f32,
   relativeError: f32,
   confidence: f32,
-  _padding: f32,
+  pilotSamples: f32,
 }
 
 @group(0) @binding(0) var<uniform> params: OfflineAdaptiveParams;
@@ -41,6 +43,7 @@ fn main(@builtin(global_invocation_id) invocation: vec3u) {
   let endX = min(startX + params.tileSize, params.width);
   let endY = min(startY + params.tileSize, params.height);
   var meanSum = 0.0;
+  var varianceSum = 0.0;
   var maximumVariance = 0.0;
   var count = 0u;
 
@@ -48,7 +51,16 @@ fn main(@builtin(global_invocation_id) invocation: vec3u) {
     for (var x = startX; x < endX; x++) {
       let pixel = y * params.width + x;
       let offset = pixel * 4u;
-      let samples = pilotMoments[offset + 3u];
+      var samples = params.pilotSamples;
+      var moment: f32;
+      if (samples > 0.0) {
+        // Regular accumulation already stores luminance moments alongside
+        // the shadow mask, so pilot normals remain usable for OIDN.
+        moment = pilotMoments[pixel * ${SHADOW_CATCHER_ACCUMULATION_BYTES / Float32Array.BYTES_PER_ELEMENT}u + 9u];
+      } else {
+        samples = pilotMoments[offset + 3u];
+        moment = pilotMoments[offset];
+      }
       if (samples <= 0.0) {
         continue;
       }
@@ -60,13 +72,14 @@ fn main(@builtin(global_invocation_id) invocation: vec3u) {
         ),
         LUMINANCE
       ) / samples;
-      let secondMoment = pilotMoments[offset] / samples;
+      let secondMoment = moment / samples;
       let biasedVariance = max(secondMoment - mean * mean, 0.0);
       var variance = biasedVariance;
       if (samples > 1.0) {
         variance = biasedVariance * samples / (samples - 1.0);
       }
       meanSum += mean;
+      varianceSum += variance;
       maximumVariance = max(maximumVariance, variance);
       count += 1u;
     }
@@ -91,9 +104,11 @@ fn main(@builtin(global_invocation_id) invocation: vec3u) {
   tileMeans[tile] = mean;
   // Persist only the current pilot's raw variance. The preceding frame can
   // raise this frame's budget without poisoning every later frame.
-  tileVariances[tile] = maximumVariance;
+  tileVariances[tile] = select(maximumVariance, varianceSum / f32(max(count, 1u)), params.pilotSamples > 0.0);
   tileTargets[tile] = targetSamples;
 
+  // The fixed-budget planner normalizes all tiles together after readback.
+  if (params.pilotSamples > 0.0) { return; }
   for (var y = startY; y < endY; y++) {
     for (var x = startX; x < endX; x++) {
       textureStore(

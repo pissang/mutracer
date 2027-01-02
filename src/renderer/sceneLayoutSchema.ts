@@ -1,4 +1,10 @@
-import {makeRayTraceUniform} from './wgpuSceneUniform.js';
+import {MAX_VOLUMES} from '../scene/SceneVolume.js';
+import {makeRayTraceUniform, makeVolumeTraceUniform} from './wgpuSceneUniform.js';
+import {AOV_LAYOUT, AOV_VIEWPORT_GUIDES_BIT, VIEWPORT_AOVS, aovMask} from './aov.js';
+import {viewportGuideRule, viewportRecordVectors} from './guideLayout.js';
+import {DEFAULT_VOLUME_LIGHT_SAMPLES, MAX_VOLUME_LIGHT_SAMPLES} from './renderingLimits.js';
+import {VOLUME_SAMPLES_MASK, VOLUME_SAMPLES_SHIFT} from './WGPUSceneFeatures.js';
+import {PREVIEW_JITTER_BIT, SINGLE_SAMPLE_PREVIEW_BIT} from './previewJitter.js';
 
 type Field = readonly [string, number];
 const field = (name: string, words = 1): Field => [name, words];
@@ -13,13 +19,27 @@ function record(fields: Field[]): Record<string, number> {
 // One source for native wire records, resource identities and shared WebGPU
 // bindings. Descriptor offsets are u32 words; uniform offsets are bytes.
 export const WORD_BYTES = 4;
-export const protocolVersions = {SCENE: 8, RESOURCE_PACKET: 1, RESOURCE_WRITES: 3,TARGET_PACKET:4, GEOMETRY_KERNELS: 1};
-export function sceneRecords() { return {
+export const viewportLayout = {CAPTURE_VARIANT: 32, GUIDE_RULE: viewportGuideRule, RECORD_VECTORS: viewportRecordVectors,
+  AOV_MASK: aovMask(VIEWPORT_AOVS) | AOV_VIEWPORT_GUIDES_BIT, CENTER_BYTES: AOV_LAYOUT.centerBytes,
+  PRIMARY_BYTES: AOV_LAYOUT.primaryBytes, JITTER_BIT: PREVIEW_JITTER_BIT, SINGLE_SAMPLE_BIT: SINGLE_SAMPLE_PREVIEW_BIT};
+export const volumeShapes = {BOX: 0, ELLIPSOID: 1};
+export const protocolVersions = {SCENE: 9, RESOURCE_PACKET: 1, RESOURCE_WRITES: 3,TARGET_PACKET:4, GEOMETRY_KERNELS: 1};
+export function sceneRecords() {
+  const volumeFields = record([field('MIN', 3), field('MAX', 3), field('COLOR', 3), field('DENSITY'), field('ANISOTROPY'),
+    field('SHAPE'), field('HAS_TRANSFORM'), field('TRANSFORM', 16),
+    field('HEIGHT_FALLOFF'), field('HAS_BASE_HEIGHT'), field('BASE_HEIGHT'), field('EDGE_FADE'),
+    field('HAS_NOISE'), field('SIZE', 3), field('OCTAVES'), field('COVERAGE'), field('SOFTNESS'), field('OFFSET', 3), field('WARP'),
+    field('RESERVED', 4)]);
+  return {
   HEADER: record([field('VERSION'), field('LENGTH'), field('WIDTH'), field('HEIGHT'),
     field('GEOMETRY_COUNT'), field('MESH_COUNT'), field('MATERIAL_COUNT'), field('LIGHT_COUNT'), field('TEXTURE_COUNT'),
     field('GEOMETRY_OFFSET'), field('MESH_OFFSET'), field('MATERIAL_OFFSET'), field('LIGHT_OFFSET'), field('TEXTURE_OFFSET'),
     field('CAMERA_OFFSET'), field('RESERVED'), field('BACKGROUND_COLOR', 4), field('ENVIRONMENT_TEXTURE'),
-    field('BACKGROUND_TEXTURE'), field('QUALITY_FLAGS'), field('BATCH_OFFSET'), field('MESH_AOV_IDS'), field('MATERIAL_AOV_IDS'), field('ENVIRONMENT_SETTINGS'), field('GROUNDED_BACKGROUND'), field('RESERVED_END', 4)]),
+    field('BACKGROUND_TEXTURE'), field('QUALITY_FLAGS'), field('BATCH_OFFSET'), field('MESH_AOV_IDS'), field('MATERIAL_AOV_IDS'), field('ENVIRONMENT_SETTINGS'), field('GROUNDED_BACKGROUND'), field('VOLUMES'), field('ENVIRONMENT_GRAPH'), field('CAMERA_GRAPH'), field('RESERVED_END')]),
+  VOLUME_LIGHT: {DEFAULT: DEFAULT_VOLUME_LIGHT_SAMPLES, MAX: MAX_VOLUME_LIGHT_SAMPLES,
+    SHIFT: VOLUME_SAMPLES_SHIFT, MASK: VOLUME_SAMPLES_MASK},
+  VOLUME: volumeFields,
+  VOLUME_TABLE: record([field('COUNT'), field('DATA', MAX_VOLUMES * volumeFields.WORDS)]),
   GEOMETRY: record([field('VERTEX_COUNT'), field('INDEX_COUNT'), field('POSITION'), field('INDICES'), field('NORMAL'),
     field('UV'), field('UV1'), field('COLOR'), field('TANGENT'), field('MATERIAL_INDEX'), field('RESERVED', 2)]),
   MESH: record([field('GEOMETRY'), field('MATERIAL'), field('MATERIAL_TABLE'), field('MATERIAL_COUNT'), field('TRANSFORM', 16), field('FLAGS')]),
@@ -57,7 +77,7 @@ export const resourceIds = {
   BACKGROUND: 23, LIGHT_SAMPLING: 24, ENERGY_LUT: 25, DISPLACEMENT: 26, SOFTWARE_SHADER: 30, METADATA: 31,
   HWRT_SHADER: 33, HIT_SHADER: 34, INDICES: 35, SOFTWARE_PATH_SHADER: 36, HWRT_PATH_SHADER: 37,
   DISPLACEMENT_BOUNDS: 38, SOFTWARE_HIT_SHADER: 39, PRIMITIVE_IDS: 40, AS_POSITIONS: 41, AS_INDICES: 42,
-  PATH_EVENTS: 50, PATH_PARAMETERS: 51, QUERY_COUNTS: 52,
+  PATH_EVENTS: 50, PATH_PARAMETERS: 51, QUERY_COUNTS: 52, // Reserved for Rust source compatibility.
   SOFTWARE_FRAME_SHADER: 54, HWRT_FRAME_SHADER: 55, MATERIAL_TEXTURE_BASE: 1000
 };
 export const packetKinds = {BUFFER: 0, TEXTURE: 1, WGSL: 2, METADATA: 3};
@@ -85,19 +105,24 @@ export const bindGroups = [
   {name: 'FRAME', label: 'Uniforms', bindings: [buffer('CAMERA', resourceIds.CAMERA, 0, 'uniform'), buffer('TRACE_UNIFORM', resourceIds.TRACE_UNIFORM, 1, 'uniform'), buffer('LIGHT_UNIFORM', resourceIds.LIGHT_UNIFORM, 2, 'read-only-storage')]},
   {name: 'OUTPUT', label: 'Ray Trace Out Buffers', bindings: [buffer('COLOR', resourceIds.COLOR, 0, 'storage'), buffer('NORMAL', resourceIds.NORMAL, 1, 'storage'), buffer('ALBEDO', resourceIds.ALBEDO, 2, 'storage'), buffer('SHADOW_CATCHER', resourceIds.SHADOW_CATCHER, 3, 'storage')]}
 ];
-export const hwrtBindings = {ACCELERATION: 4, INDICES: 5, DIAGNOSTIC: 7, PATH_PARAMETERS: 8};
+export const hwrtBindings = {ACCELERATION: 4, INDICES: 5, PROBE: 4, MISS: 10, DIAGNOSTIC: 7, PATH_PARAMETERS: 8};
 export function rayTraceBindGroupLayouts(): GPUBindGroupLayoutDescriptor[] {
   return bindGroups.map(group => ({label: group.label, entries: group.bindings.map(binding => binding.layout)}));
 }
 
 export function rayTraceUniformOffsets() {
-const uniform = makeRayTraceUniform();
+const uniform = makeVolumeTraceUniform();
 const rayTraceUniform = Object.fromEntries(Object.entries(uniform.views).map(([name, view]) =>
   [name.replace(/([a-z0-9])([A-Z])/g, '$1_$2').replace(/([A-Z])([A-Z][a-z])/g, '$1_$2').toUpperCase(), view.byteOffset]));
-rayTraceUniform.BYTES = uniform.buffer.byteLength;
+rayTraceUniform.BYTES = makeRayTraceUniform().buffer.byteLength;
+rayTraceUniform.VOLUME_BYTES = uniform.buffer.byteLength;
+rayTraceUniform.TRACKING_BYTES = makeVolumeTraceUniform(true).buffer.byteLength;
 return rayTraceUniform;
 }
 export const uniformSizes = {CAMERA_BYTES: 144, LIGHT_BYTES: 0};
+
+// Additional OUTPUT bindings for the native one-sample trace.
+export const frameInputBindings = {PIXELS: 4, BACKGROUND_MOTION: 5, CORRESPONDENCE: 6};
 
 // The primary-surface ABI, shared by the trace hook, resolve shader and Rust.
 export const framePixelFields = [

@@ -4,6 +4,7 @@ mod compact_kernel;
 mod geometry_kernels;
 mod geometry_validation;
 pub(crate) mod material_graph;
+mod target;
 use crate::layout::{
     WORD_BYTES, batch as b, camera as cam, extension as ext, geometry as g, header as h, kind,
     light as l, material as mat, mesh as m, packet_entry as pe, packet_header as ph,
@@ -234,6 +235,10 @@ pub(crate) fn invertible_affine(matrix: &[f32; 16]) -> bool {
         && a.dot(b.cross(c)).abs() / scale >= 1e-12
         && glam::Mat4::from_cols_array(matrix).inverse().is_finite()
 }
+pub(crate) fn valid_trace_size(size: usize) -> bool {
+    use crate::layout::ray_uniform::{BYTES, TRACKING_BYTES, VOLUME_BYTES};
+    matches!(size, BYTES | TRACKING_BYTES | VOLUME_BYTES)
+}
 struct Words<'a>(&'a [u8]);
 impl Words<'_> {
     fn len(&self) -> usize {
@@ -252,10 +257,30 @@ impl Words<'_> {
         Ok(())
     }
     fn finite(&self, off: usize, count: usize) -> Result<()> {
+        let bytes = &self.0[off * 4..(off + count) * 4];
+        #[cfg(target_endian = "little")]
+        if let Ok(floats) = bytemuck::try_cast_slice::<u8, f32>(bytes) {
+            if !floats.iter().all(|v| v.is_finite()) {
+                return Err("Scene contains non-finite values".into());
+            }
+            return Ok(());
+        }
         if !(off..off + count).all(|i| self.f(i).is_finite()) {
             return Err("Scene contains non-finite values".into());
         }
         Ok(())
+    }
+    fn indices_in_range(&self, off: usize, count: usize, limit: usize) -> bool {
+        let bytes = &self.0[off * 4..(off + count) * 4];
+        #[cfg(target_endian = "little")]
+        if let Ok(indices) = bytemuck::try_cast_slice::<u8, u32>(bytes) {
+            return indices
+                .iter()
+                .copied()
+                .max()
+                .is_none_or(|m| (m as usize) < limit);
+        }
+        (0..count).all(|k| self.u(off + k) < limit)
     }
     fn affine(&self, off: usize) -> Result<()> {
         self.finite(off, 16)?;
@@ -322,7 +347,17 @@ pub(super) fn validate_changed(bytes: &[u8], unchanged: &[u8]) -> Result<()> {
     )?;
     w.reserved(h::RESERVED, 1)?;
 
-    w.reserved(h::RESERVED_END, h::WORDS - h::RESERVED_END)?;
+    let volumes = w.u(h::VOLUMES);
+    if volumes != 0 {
+        if version < 9 {
+            return Err("Volumes require descriptor v9. Re-encode the scene.".into());
+        }
+        let count = crate::layout::volume_table::WORDS;
+        w.span(volumes, count)?;
+        crate::scene_api::volumes::validate_table(&bytes[volumes * 4..(volumes + count) * 4])
+            .map_err(|e| e.to_string())?;
+    }
+    material_graph::validate_environment(&w)?;
     if w.u(h::GROUNDED_BACKGROUND) != 0 {
         let at = w.u(h::GROUNDED_BACKGROUND);
         w.span(at, 6)?;
@@ -801,32 +836,24 @@ impl Drop for PreparedData {
         });
     }
 }
-/// Target-owned uniforms; `shader` is a pattern/bevel-sample variant of the scene shader.
-pub(super) struct TargetPacket {
-    pub camera: Vec<u8>,
-    pub trace: Vec<u8>,
-    /// Prepared before GPU publication so it never waits for AOT under REGISTRY.
-    pub frames: Vec<[u8; 16]>,
-    pub shader: Option<String>,
-    pub caustics: Option<crate::caustics::Packet>,
-}
+pub(super) use target::{TargetInputs, TargetPacket};
 // Buffer records have zero dimensions; texture records carry their exact extent.
 #[derive(Clone)]
 pub(super) struct LightingUpdates {
-    resources: Vec<(usize, u64, u32, u32, Vec<u8>)>,
+    resources: Vec<(usize, u64, u32, u32, Arc<Vec<u8>>)>,
     pub native_layout: Option<hardware::NativeLayout>,
-    pub hardware_writes: Vec<(usize, u64, Vec<u8>)>,
+    pub hardware_writes: Vec<(usize, u64, Arc<Vec<u8>>)>,
     pub changed_blases: Option<Vec<usize>>,
 }
 impl std::ops::Deref for LightingUpdates {
-    type Target = [(usize, u64, u32, u32, Vec<u8>)];
+    type Target = [(usize, u64, u32, u32, Arc<Vec<u8>>)];
     fn deref(&self) -> &Self::Target {
         &self.resources
     }
 }
 impl<'a> IntoIterator for &'a LightingUpdates {
-    type Item = &'a (usize, u64, u32, u32, Vec<u8>);
-    type IntoIter = std::slice::Iter<'a, (usize, u64, u32, u32, Vec<u8>)>;
+    type Item = &'a (usize, u64, u32, u32, Arc<Vec<u8>>);
+    type IntoIter = std::slice::Iter<'a, (usize, u64, u32, u32, Arc<Vec<u8>>)>;
     fn into_iter(self) -> Self::IntoIter {
         self.resources.iter()
     }
@@ -1018,7 +1045,20 @@ impl PreparedState {
             None
         };
         let started = std::time::Instant::now();
-        let mut requests = native_step(begin, bytes, self.token)?;
+        // Consume final writes while the AOT arena is borrowed. Only intermediate
+        // TinyBVH jobs need to survive until the next call into the runtime.
+        enum Response {
+            Writes(LightingUpdates),
+            Jobs(Vec<u8>),
+        }
+        let read = |packet: &[u8]| -> Result<_> {
+            if Words(packet).u(ph::VERSION) == crate::layout::version::RESOURCE_WRITES {
+                lighting_packet(packet, ids).map(Response::Writes)
+            } else {
+                Ok(Response::Jobs(packet.to_vec()))
+            }
+        };
+        let mut response = with_native_step(begin, bytes, self.token, read)?;
         let mut geometry_jobs = !self.indexed && Words(bytes).u(0) == 5;
         if crate::profiling::enabled() {
             native_log!(
@@ -1027,35 +1067,20 @@ impl PreparedState {
             );
         }
         for phase in 0..4 {
-            let version = Words(&requests).u(ph::VERSION);
-            if version == crate::layout::version::RESOURCE_WRITES || version == 2 {
-                return lighting_packet(&requests, ids);
-            }
+            let requests = match response {
+                Response::Writes(writes) => return Ok(writes),
+                Response::Jobs(jobs) => jobs,
+            };
             let started = std::time::Instant::now();
             let instances = !geometry_jobs;
             let tlas = if self.indexed {
-                requests.clone()
+                requests
             } else {
                 geometry_jobs = false;
                 tinybvh::jobs(&requests, instances)?
             };
             let built = started.elapsed();
-            let mut pointer = std::ptr::null();
-            let mut size = 0;
-            unsafe {
-                finish(
-                    tlas.as_ptr(),
-                    tlas.len(),
-                    self.token,
-                    &mut pointer,
-                    &mut size,
-                );
-            }
-            requests = unsafe {
-                let result = copy_core_result(pointer, size, size);
-                mt_core_collect();
-                result?
-            };
+            response = with_native_step(finish, &tlas, self.token, read)?;
             if crate::profiling::enabled() {
                 native_log!(
                     "{}",
@@ -1142,7 +1167,7 @@ impl PreparedState {
     ) -> Result<(hardware::Capture, Assets)> {
         let mut assets: HashMap<_, _> = updates
             .iter()
-            .map(|(id, _, _, _, data)| (AssetId::Packet(*id), data.clone()))
+            .map(|(id, _, _, _, data)| (AssetId::Packet(*id), data.as_ref().clone()))
             .collect();
         assets.insert(AssetId::Packet(33), self.authoritative_shader.clone());
         let layout = updates
@@ -1482,131 +1507,6 @@ impl PreparedState {
             _ => Err("Invalid surface identity result".into()),
         }
     }
-    /// Camera and trace uniforms of a render target on this scene, plus the
-    /// production shader when the target's sampling pattern or bevel samples differ.
-    pub(crate) fn aov_metadata(&self, camera: &[u8], size: [u32; 2]) -> Result<Vec<u32>> {
-        let mut input: Vec<u8> = bytemuck::cast_slice(&size).to_vec();
-        input.extend_from_slice(camera);
-        let state = self.clone();
-        let packet = runtime::call(move || native_step(mt_core_scene_aov, &input, state.token))?;
-        if packet.len() < 80 || packet.len() % 4 != 0 {
-            return Err("Invalid AOV metadata".into());
-        }
-        Ok(bytemuck::pod_collect_to_vec::<u8, u32>(&packet[16..]))
-    }
-    pub(super) fn target(
-        &self,
-        settings: &settings::RenderSettings,
-        size: [u32; 2],
-        quality: u32,
-        alpha_blend_strategy: u32,
-        hardware: bool,
-        camera: &[u8],
-        loss: &crate::device_loss::DeviceLossNotifier,
-        frame_inputs: bool,
-    ) -> Result<TargetPacket> {
-        if camera.len() != cam::WORDS * WORD_BYTES {
-            return Err("Camera descriptor must contain exactly 128 bytes".into());
-        }
-        validate_camera(&Words(camera), 0)?;
-        // The descriptor limits of a scene of this size.
-        if !crate::image_limits::valid(size) || quality > 3 || alpha_blend_strategy > 1 {
-            return Err(fail(
-                Status::InvalidArgument,
-                "Invalid render target size, quality or alpha strategy",
-            ));
-        }
-        let mut input = settings.wire(if frame_inputs { 31 } else { 15 })?;
-        let shader = if hardware {
-            res::HWRT_SHADER
-        } else {
-            res::SOFTWARE_SHADER
-        } as u32;
-        input.extend_from_slice(bytemuck::cast_slice(&[
-            size[0],
-            size[1],
-            quality,
-            shader,
-            1,
-            alpha_blend_strategy,
-            0,
-            0,
-        ]));
-        input.extend_from_slice(camera);
-        let state = self.clone();
-        let packet = runtime::call_with_loss(loss, move || {
-            native_step(mt_core_scene_target, &input, state.token)
-        })?;
-        if packet.len() < 16 {
-            return Err("Invalid native render target header".into());
-        }
-        let w = Words(&packet);
-        let (shader, camera, trace) = (w.u(1), w.u(2), w.u(3));
-        let extended = w.u(0) == crate::layout::version::TARGET_PACKET;
-        let header = if extended { 32 } else { 16 };
-        if packet.len() < header {
-            return Err("Invalid native render target header".into());
-        }
-        let extra = if extended {
-            w.u(4) + w.u(5) + w.u(6) + w.u(7)
-        } else {
-            0
-        };
-        if camera != 144
-            || trace != crate::layout::ray_uniform::BYTES
-            || packet.len() != header + camera + trace + shader + extra
-        {
-            return Err("Invalid native render target packet".into());
-        }
-        let caustics = if extended {
-            let base = header + camera + trace + shader;
-            let meta = w.u(4);
-            let distribution = w.u(5);
-            let lighting = w.u(6);
-            let uniform = w.u(7);
-            let metadata: crate::caustics::Metadata =
-                serde_json::from_slice(&packet[base..base + meta])?;
-            if ![1, 2, 4, 8].contains(&metadata.workgroup_size) {
-                return Err("Invalid caustic workgroup size".into());
-            }
-            Some(crate::caustics::Packet {
-                metadata,
-                distribution: packet[base + meta..base + meta + distribution].to_vec(),
-                lighting: packet[base + meta + distribution..base + meta + distribution + lighting]
-                    .to_vec(),
-                uniform: packet[base + meta + distribution + lighting
-                    ..base + meta + distribution + lighting + uniform]
-                    .to_vec(),
-            })
-        } else {
-            None
-        };
-        let camera_bytes = packet[header..header + camera].to_vec();
-        if !camera_bytes
-            .chunks_exact(4)
-            .all(|b| f32::from_le_bytes(b.try_into().unwrap()).is_finite())
-        {
-            return Err("Camera produces non-finite GPU parameters".into());
-        }
-        let trace_bytes = packet[header + camera..header + camera + trace].to_vec();
-        let word = |at: usize| -> [u8; 4] { trace_bytes[at..at + 4].try_into().unwrap() };
-        let seed = u32::from_le_bytes(word(layout::ray_uniform::SEQUENCE_SEED));
-        let bounces = i32::from_le_bytes(word(layout::ray_uniform::BOUNCES)) as f32;
-        let frames = runtime::frames_with_loss(loss, bounces, seed)?;
-        Ok(TargetPacket {
-            caustics,
-            camera: camera_bytes,
-            trace: trace_bytes,
-            frames,
-            shader: (shader > 0)
-                .then(|| {
-                    String::from_utf8(
-                        packet[header + camera + trace..header + camera + trace + shader].to_vec(),
-                    )
-                })
-                .transpose()?,
-        })
-    }
     pub(super) fn accept_lighting(&self) -> Result<()> {
         let state = self.clone();
         runtime::call(move || state.accept_lighting_inner())
@@ -1743,15 +1643,13 @@ fn exception_packet(packet: &[u8]) -> Result<()> {
 }
 
 fn lighting_result(pointer: *const u8, size: usize, ids: &[usize]) -> Result<LightingUpdates> {
+    let _output = NativeOutput;
     if pointer.is_null() || size < 16 || size > MAX_PREPARED_BYTES || size % 4 != 0 {
         return Err("Invalid AOT scene write command".into());
     }
-    let packet = unsafe {
-        let result = copy_core_result(pointer, size, size);
-        mt_core_collect();
-        result?
-    };
-    lighting_packet(&packet, ids)
+    // The caller just obtained this output on the runtime thread. Parse
+    // directly into the owned resources before releasing the arena.
+    lighting_packet(unsafe { std::slice::from_raw_parts(pointer, size) }, ids)
 }
 fn lighting_packet(packet: &[u8], ids: &[usize]) -> Result<LightingUpdates> {
     use crate::layout::write_entry as we;
@@ -1825,20 +1723,14 @@ fn lighting_packet(packet: &[u8], ids: &[usize]) -> Result<LightingUpdates> {
             );
             continue;
         }
-        if id == 38 {
-            w.finite(offset / WORD_BYTES, length / WORD_BYTES)?;
+        if id == 38 || id == 35 {
+            if id == 38 {
+                w.finite(offset / WORD_BYTES, length / WORD_BYTES)?;
+            }
             hardware_writes.push((
                 id,
                 destination as u64,
-                packet[offset..offset + length].to_vec(),
-            ));
-            continue;
-        }
-        if id == 35 {
-            hardware_writes.push((
-                id,
-                destination as u64,
-                packet[offset..offset + length].to_vec(),
+                Arc::new(packet[offset..offset + length].to_vec()),
             ));
             continue;
         }
@@ -1862,19 +1754,17 @@ fn lighting_packet(packet: &[u8], ids: &[usize]) -> Result<LightingUpdates> {
                 w.finite(at + 3, 37)?;
             }
         }
+        // The AS build and shading consume the very same compact attributes.
+        let data = Arc::new(packet[offset..offset + length].to_vec());
         if id == 3 {
-            hardware_writes.push((
-                id,
-                destination as u64,
-                packet[offset..offset + length].to_vec(),
-            ));
+            hardware_writes.push((id, destination as u64, data.clone()));
         }
         updates.push((
             id,
             destination as u64,
             w.u(o + we::WIDTH) as u32,
             w.u(o + we::HEIGHT) as u32,
-            packet[offset..offset + length].to_vec(),
+            data,
         ));
     }
     // Full replacements still validate the TLAS graph. Dirty refits preserve its
@@ -2089,6 +1979,15 @@ pub(super) fn prepare_frame_inputs(
     prepare_impl(bytes, 0, false, false, settings, 17)
 }
 type NativeStep = unsafe extern "C" fn(*const u8, usize, u32, *mut *const u8, *mut usize);
+struct NativeOutput;
+impl Drop for NativeOutput {
+    fn drop(&mut self) {
+        unsafe {
+            mt_core_reset();
+            mt_core_collect();
+        }
+    }
+}
 // The callback runs on the sole runtime owner, before any further AOT call.
 // Only Rust-owned results may leave it. Reset/collection also runs on errors.
 fn with_native_step<T>(
@@ -2097,21 +1996,13 @@ fn with_native_step<T>(
     token: u32,
     read: impl FnOnce(&[u8]) -> Result<T>,
 ) -> Result<T> {
-    struct Output;
-    impl Drop for Output {
-        fn drop(&mut self) {
-            unsafe {
-                mt_core_reset();
-                mt_core_collect();
-            }
-        }
-    }
     let mut pointer = std::ptr::null();
     let mut size = 0;
+    let step_started = crate::profiling::enabled().then(Instant::now);
     unsafe {
         step(bytes.as_ptr(), bytes.len(), token, &mut pointer, &mut size);
     }
-    let _output = Output;
+    let _output = NativeOutput;
     if pointer.is_null() || size < 16 || size > MAX_PREPARED_BYTES {
         return Err("Invalid native scene construction result".into());
     }
@@ -2120,6 +2011,7 @@ fn with_native_step<T>(
     let w = Words(packet);
     if w.u(0) != 1
         && w.u(0) != crate::layout::version::RESOURCE_WRITES
+        && w.u(0) != crate::layout::continuation::TARGET_PACKET
         && w.u(0) != crate::layout::version::TARGET_PACKET
     {
         return Err(match w.u(1) {
@@ -2129,13 +2021,15 @@ fn with_native_step<T>(
         }
         .into());
     }
-    let started = crate::profiling::enabled().then(Instant::now);
+    let started = step_started.map(|_| Instant::now());
     let result = read(packet);
-    if let Some(started) = started {
+    if let (Some(step), Some(started)) = (step_started, started) {
+        let done = Instant::now();
+        drop(_output);
         native_log!(
             "{}",
-            json!({"nativeCoreReadProfile":{"bytes":size,
-            "readMs":started.elapsed().as_secs_f64()*1000.,
+            json!({"nativeCoreReadProfile":{"bytes":size,"stepMs":(started-step).as_secs_f64()*1000.,
+            "readMs":(done-started).as_secs_f64()*1000., "releaseMs":done.elapsed().as_secs_f64()*1000.,
             "epochMs":std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs_f64()*1000.}})
         );
     }
@@ -2215,7 +2109,7 @@ fn prepare_impl_with_kernels_inner(
     init_core();
     let configured = native_step(
         mt_core_scene_configure,
-        &settings.wire_with_textures(variants, texture_limits)?,
+        &settings.wire_with_textures(settings::scene_variants(variants), texture_limits)?,
         token,
     )?;
     if configured[..4] != 1u32.to_le_bytes() {
@@ -2265,12 +2159,9 @@ fn prepare_impl_with_kernels_inner(
     }
     let work = (|| -> Result<(Scene, Assets)> {
         if hardware {
-            let result = with_native_step(
-                mt_core_native_hardware_scene,
-                bytes,
-                token,
-                unpack_scene_packet,
-            )?;
+            let result = with_native_step(mt_core_native_hardware_scene, bytes, token, |packet| {
+                unpack_scene_packet(packet, texture_limits[1] as usize)
+            })?;
             if profile {
                 native_log!(
                     "{}",
@@ -2290,12 +2181,9 @@ fn prepare_impl_with_kernels_inner(
         let packed = Instant::now();
         let tlas = tinybvh::jobs(&instances, true)?;
         let top = Instant::now();
-        let result = with_native_step(
-            mt_core_native_scene_finish,
-            &tlas,
-            token,
-            unpack_scene_packet,
-        )?;
+        let result = with_native_step(mt_core_native_scene_finish, &tlas, token, |packet| {
+            unpack_scene_packet(packet, texture_limits[1] as usize)
+        })?;
         if profile {
             native_log!(
                 "{}",
@@ -2329,7 +2217,22 @@ fn prepare_impl_with_kernels_inner(
     }
     work
 }
-fn unpack_scene_packet(packet: &[u8]) -> Result<(Scene, Assets)> {
+fn texture_array_bucket(count: usize, max_bindings: usize) -> usize {
+    let bucket = match count {
+        0 => 0,
+        1..=16 => 16,
+        17..=64 => 64,
+        65..=256 => 256,
+        257..=1024 => 1024,
+        _ => count.next_power_of_two(),
+    };
+    if max_bindings > 0 {
+        bucket.min(max_bindings).max(count)
+    } else {
+        count
+    }
+}
+fn unpack_scene_packet(packet: &[u8], max_independent_textures: usize) -> Result<(Scene, Assets)> {
     let w = Words(packet);
     if w.u(ph::VERSION) == 2 {
         return Err("Native scene preparation rejected the scene".into());
@@ -2462,6 +2365,7 @@ fn unpack_scene_packet(packet: &[u8]) -> Result<(Scene, Assets)> {
         .filter(|t| t.id >= res::MATERIAL_TEXTURE_BASE)
         .count();
     if independent > 0 {
+        let bucket = texture_array_bucket(independent, max_independent_textures);
         let group = &mut groups[crate::layout::group::TEXTURES];
         let map = group.layout.iter_mut().find(|e| e.binding == 1).unwrap();
         map.ty = wgpu::BindingType::Texture {
@@ -2469,10 +2373,10 @@ fn unpack_scene_packet(packet: &[u8]) -> Result<(Scene, Assets)> {
             view_dimension: wgpu::TextureViewDimension::D2,
             multisampled: false,
         };
-        map.count = std::num::NonZeroU32::new(independent as u32);
+        map.count = std::num::NonZeroU32::new(bucket as u32);
         *group.layout.iter_mut().find(|e| e.binding == 3).unwrap() = crate::storage_layout(3, true);
         let map = group.entries.iter_mut().find(|e| e.binding == 1).unwrap();
-        map.kind = BindingKind::TextureArray(independent);
+        map.kind = BindingKind::TextureArray(bucket);
         map.id = res::MATERIAL_TEXTURE_BASE;
         buffers
             .iter_mut()
@@ -2914,6 +2818,66 @@ pub(crate) mod tests {
         bytes
     }
     #[test]
+    fn auto_candidates_follow_accepted_light_edits_and_per_target_settings() {
+        let _test = crate::abi_test_lock();
+        let _entry = crate::entry_lock();
+        runtime::init();
+        let one = light_scene(1, 6);
+        let sun = light_scene(1, 5);
+        let sun = change(&sun, Words(&sun).u(h::LIGHT_OFFSET) as usize + l::TYPE, 2);
+        let many = light_scene(16, 6);
+        let auto = settings::RenderSettings {
+            caustic_flags: settings::AUTO_DIRECT_LIGHT_CANDIDATES,
+            ..Default::default()
+        };
+        let fixed = settings::RenderSettings {
+            direct_light_candidates: 0,
+            ..Default::default()
+        };
+        let count = |trace: &[u8]| {
+            let offset = layout::ray_uniform::DIRECT_LIGHT_CANDIDATES;
+            u32::from_le_bytes(trace[offset..offset + 4].try_into().unwrap())
+        };
+        for (base, expected) in [(auto, 1), (settings::RenderSettings::default(), 2)] {
+            let (_, assets, scene) = prepare_retained_with_settings(&sun, false, 0, &base).unwrap();
+            assert_eq!(
+                count(&assets[&AssetId::Packet(res::TRACE_UNIFORM)]),
+                expected
+            );
+            let camera = Words(&sun).u(h::CAMERA_OFFSET) as usize * 4;
+            let target = |settings: &settings::RenderSettings| {
+                count(
+                    &scene
+                        .target(
+                            settings,
+                            [8, 8],
+                            0,
+                            0,
+                            false,
+                            &sun[camera..camera + 128],
+                            &Default::default(),
+                            false,
+                        )
+                        .unwrap()
+                        .trace,
+                )
+            };
+            for (edit, before, after) in [(&many, 1, 8), (&one, 8, 4), (&sun, 4, 1)] {
+                let updates = scene.light_list(edit).unwrap();
+                let uniform = updates.iter().find(|u| u.0 == res::TRACE_UNIFORM).unwrap();
+                assert_eq!(
+                    count(&uniform.4),
+                    if base.caustic_flags == 0 { 2 } else { after }
+                );
+                assert_eq!(target(&auto), before);
+                scene.accept_lighting().unwrap();
+                assert_eq!(target(&auto), after);
+                assert_eq!(target(&fixed), 1);
+            }
+        }
+    }
+
+    #[test]
     fn scene_v5_light_records_remain_readable_and_v6_allows_1024_lights() {
         assert!(validate(&light_scene(1, 5)).is_ok());
         assert!(validate(&light_scene(1024, 6)).is_ok());
@@ -3253,27 +3217,7 @@ pub(crate) mod tests {
 }
 
 #[cfg(test)]
-mod affine_scale_tests {
-    #[test]
-    fn invertibility_is_independent_of_uniform_units_and_rejects_degeneracy() {
-        for scale in [0.00001, 0.0001, 0.001, 1., 1000., 1e10] {
-            let matrix = glam::Mat4::from_scale_rotation_translation(
-                glam::Vec3::splat(scale),
-                glam::Quat::from_rotation_y(0.7),
-                glam::Vec3::new(1., 2., 3.),
-            );
-            assert!(super::invertible_affine(&matrix.to_cols_array()), "{scale}");
-        }
-        for scale in [glam::Vec3::ZERO, glam::Vec3::new(1., 0., 1.)] {
-            assert!(!super::invertible_affine(
-                &glam::Mat4::from_scale(scale).to_cols_array()
-            ));
-        }
-        let mut matrix = glam::Mat4::IDENTITY.to_cols_array();
-        matrix[3] = 0.1;
-        assert!(!super::invertible_affine(&matrix));
-    }
-}
+mod affine_scale_tests;
 
 /// Serialized AOT call used by CPU material importers; no device is created.
 pub(crate) fn fold_material_graph(bytes: Vec<u8>) -> Result<Vec<u8>> {

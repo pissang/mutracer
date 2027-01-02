@@ -6,17 +6,16 @@ import {createMaterialBufferWgsl} from '../../src/renderer/wgsl/chunks/materialB
 import {WGPUBindlessTextures} from '../../src/renderer/WGPUBindlessTextures.js';
 import {bindlessShaderSource} from '../../src/renderer/wgpuBindlessSource.js';
 import {resourceTableFeature, setResourceTable} from '../../src/renderer/wgpuBindless.js';
-import {constants} from '../../src/renderer/webgl.js';
 
 /** Isolate filter precision from path changes caused by perturbed normals/rays. */
 export async function compareBindlessSampling(device: GPUDevice, textures: Texture[]) {
   const support=resourceTableFeature(device.features);if(!support) return undefined;
   const table=new MaterialTable(textures.map(map=>new Material({map})),[]);
-  const maps=table.texture!, floatStorage=maps.storageType===constants.HALF_FLOAT;
+  const maps=table.texture!, floatStorage=maps.format==='rgba16float';
   const gpu=device.createTexture({format:floatStorage?'rgba16float':'rgba8unorm',size:[maps.width,maps.height,Math.max(2,maps.source!.length)],usage:GPUTextureUsage.TEXTURE_BINDING|GPUTextureUsage.COPY_DST|GPUTextureUsage.RENDER_ATTACHMENT});
   const independent=new WGPUBindlessTextures(device), allocated:GPUBuffer[]=[];
   try {
-    maps.source!.forEach((image: HTMLCanvasElement, layer: number)=>{
+    maps.source!.forEach((image, layer: number)=>{
       if(isTextureDataSource(image)) device.queue.writeTexture({texture:gpu,origin:[0,0,layer]},image.data,{bytesPerRow:image.width*(floatStorage?8:4)},[image.width,image.height]);
       else device.queue.copyExternalImageToTexture({source:image as HTMLCanvasElement},{texture:gpu,origin:[0,0,layer]},[maps.width,maps.height]);
     });

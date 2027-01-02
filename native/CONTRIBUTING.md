@@ -32,9 +32,10 @@ export MUTRACER_SCRIPTC="$(node native/toolchain/compiler.mjs)"
 export MUTRACER_NATIVE_OUTPUT=/absolute/evidence/directory
 ```
 
-- Use scriptc 0.4.4, Rust with locked dependencies and a C++20 compiler. Root
-  Web dependencies do not include the compiler; `toolchain/compiler.mjs`
-  resolves the platform package and restores its executable permissions.
+- Use Rust with locked dependencies and a C++20 compiler. Install scriptc
+  0.4.4 on every platform with the toolchain command above. Rerun it after
+  switching compiler versions. The resolver restores executable permissions
+  on macOS and Linux.
 - Keep `MUTRACER_NATIVE_OUTPUT` outside the checkout.
 - For direct Cargo builds, run `npm run fetch:tinybvh` to
   [prepare the headers](../src/tinybvh/CONTRIBUTING.md#preparing-headers) and
@@ -72,7 +73,7 @@ instruction limits. Keep the SDK's `dxcompiler.dll` and `dxil.dll` beside the
 executable, together with the other packaged runtime DLLs. This is a process
 environment setting; the SDK does not change the system compiler configuration.
 
-The scriptc 0.4.4 runtime pack still imports several GNU-compatible interfaces.
+The Windows bridge handles GNU-compatible imports from scriptc runtime objects.
 `windows-msvc-archive.mjs` edits only MuTracer's generated COFF archives: it
 maps constructor sections to `.CRT$XCU`, uses MSVC's stack probe, and prefixes
 runtime compatibility imports to avoid collisions with the independently linked
@@ -152,6 +153,32 @@ inspect fixed-sample images separately.
 
 ### Iteration
 
+With the pinned compiler, native CI, scene and viewer builds reuse successful
+AOT archives and coverage reports in `.cache/native-aot/`. Module and storage
+checks reuse compilation but still run their C and JavaScript comparisons.
+Each entry tracks its imported sources and declarations. Changing a shared
+dependency invalidates the entries that use it. Changes to the compiler,
+lowering passes, TypeScript configuration or dependency locks invalidate all
+entries. Set `MUTRACER_AOT_CACHE` to a trusted cache directory or `0` to bypass
+reads and writes, for example after local edits to external tools.
+
+On GitHub-hosted runners, the Cargo cache includes the host input timestamps.
+Only identical sources, headers, fixtures, weights, AOT archive and build
+environment qualify for timestamp restoration. Cargo still checks freshness
+and all test suites run. Local builds leave checkout timestamps alone.
+
+By default `native:ci` writes reports to a fresh temporary directory and keeps
+the render-core archive and Cargo targets in `.cache/native-ci/`. Set
+`MUTRACER_NATIVE_OUTPUT` to keep all three together and reuse the directory
+across runs. `CARGO_TARGET_DIR` overrides the host target. Both default caches
+can be deleted between builds to reclaim space.
+
+For explicit reuse, `native:viewer:build` accepts `MUTRACER_AOT_PREBUILT`
+pointing to `render-core.lib.a` (`render-core.lib` on Windows) and
+`MUTRACER_WEBVIEW_PREBUILT` pointing to the run's `viewer-ui/ui` directory.
+Each override skips freshness checks for that input. Unset it when its
+sources or toolchain change.
+
 With `MUTRACER_AOT_ARCHIVE` set to a current built archive and separate persistent
 host/viewer Cargo targets, run the affected Rust tests directly:
 
@@ -174,7 +201,11 @@ Filtered Rust tests do not replace the final AOT, C consumer or GPU validation.
 
 ### Focused regression runs
 
-Run `npm run test:parity` for browser WebGPU/WebGL and native display images,
+Run `node native/scripts/generate-cli-materialx-fixtures.mjs --check` after
+changing the browser MaterialX compiler or viewer MaterialX assets. Run the
+same command without `--check` to regenerate the native CLI IR fixtures.
+
+Run `npm run test:parity` for browser WebGPU and native display images,
 execution traces and schedule events. Set `MUTRACER_PARITY_OUTPUT` outside the
 checkout and `MUTRACER_OIDN_DISPLAY_INPUT` to the frozen HDR/guide directory to
 include the frozen highlight comparison; without it, the command explicitly
@@ -188,11 +219,12 @@ step names; `--gpu-tests` selects ignored host tests by regular expression.
 Batch mode shares a process and is intended for focused tests. Subset reports
 always leave `validated` false. Run the complete gate once at final review.
 
-`node scripts/reference-capture.mjs capture COMMIT` caches fixed inputs and
+`node tests/scripts/reference-capture.mjs capture COMMIT` caches fixed inputs and
 browser/native outputs by commit; `compare COMMIT` captures the current checkout
-and reports byte and float differences. Set `MUTRACER_REFERENCE_CACHE` outside the
+and reports byte and float differences. Comparisons skip WebGL outputs in older
+reference archives. Set `MUTRACER_REFERENCE_CACHE` outside the
 checkout and `MUTRACER_OIDN_DISPLAY_INPUT` to the frozen HDR/guide directory.
-`node scripts/reference-performance.mjs COMMIT` measures active CPU frames and
+`node tests/scripts/reference-performance.mjs COMMIT` measures active CPU frames and
 live JS heap after forced GC. It expands from one to three rounds when active
 CPU frame time increases by both more than 3% and more than 0.05 ms/frame, or
 when live JS heap increases by more than 3%. Submillisecond CPU frame times are
@@ -203,19 +235,19 @@ regressions.
 
 | Variable | Purpose |
 | --- | --- |
-| `MUTRACER_SCRIPTC` | scriptc 0.4.4 executable |
-| `MUTRACER_DX` | dx 0.7.10 executable for [UI hot reload](#ui-hot-reload) |
+| `MUTRACER_SCRIPTC` | scriptc executable matching the version in [Setup](#setup) |
 | `MUTRACER_NATIVE_OUTPUT` | Output and evidence directory |
 | `MUTRACER_AOT_ARCHIVE` | Archive for direct Cargo builds |
 | `MUTRACER_NATIVE_SAMPLES` | Fixture sample count; byte comparisons across stages need the same count and seed |
 | `MT_LOOP_ITERATIONS`, `MT_LOOP_BATCHED`, `MT_LOOP_L0`, `MT_LOOP_REAL_CAP` | [HWRT loop test](#metal-hwrt-sample-miss) |
-| `MUTRACER_TEST_CAPTURE` | Saves mismatching AOVs, descriptors and per-pixel audits |
+| `MUTRACER_TEST_CAPTURE` | Saves mismatching AOVs, scene descriptors and render settings |
 | `MUTRACER_TEST_ADAPTER` | Explicit adapter index for `scene-api-render.mjs` and Rust AOV GPU tests; enumerate with the `adapter-validation` host example |
 | `MUTRACER_VULKAN_INCLUDE` | Vulkan SDK include directory for `vulkan-render.mjs`; otherwise uses `VULKAN_SDK/Include` |
 | `MUTRACER_OIDN_LIBRARY` | Optional external OIDN for Rust SDK tests |
 | `MUTRACER_TEST_OIDN_CUDA`, `_HIP`, `_NO_GPU` | [OIDN backend requirements](#oidn) |
 | `MUTRACER_KERNEL_FIXTURES` | [Native kernel](#shared-source-and-typed-resources) byte comparisons |
 | `MUTRACER_NATIVE_PROFILE=1` | [Preparation profile](#performance) on stderr |
+| `MUTRACER_NATIVE_GPU_TIMESTAMPS=1` | [Per-frame GPU timings and CPU waits](#cli-frame-timings) in CLI video exports |
 | `MUTRACER_GLTF_EVIDENCE` | glTF material fixture and native values for `validation/gltf-material-reference.mjs` |
 | `MUTRACER_ANIMATION_EVIDENCE` | Animation test fixtures, poses, images and report |
 | `MUTRACER_TEST_VULKAN_LIBRARY` | Optional Vulkan driver/loader library for the interop GPU test |
@@ -236,8 +268,12 @@ HDR negotiation and lifecycle smoke, and the packaged render/AOV and
 window-startup checks. Software or unknown adapters and missing ray-query
 support are errors. GitHub-hosted CI does not run it.
 
-- Each ignored host test runs in its own process. Other failures stop CI after
-  all ignored tests finish.
+- Each ignored host test runs in its own process. Failed tests are listed when
+  the ignored tests finish; the remaining GPU steps still run, and CI fails at
+  the end.
+- `frozen_offline_replay` and `render_offline_sequence` replay captured inputs.
+  CI skips them unless their `MUTRACER_TEMPORAL_*` input and output variables
+  are set, and lists them under `manual` in `host-gpu-tests/summary.json`.
 - On hardware Metal, the known image mismatches in
   `hardware_renders_match_fresh_l0_contexts`,
   `hardware_shared_scene_renders_match_fresh_l0_contexts` and
@@ -266,13 +302,32 @@ build the SDK and viewer for the selected platforms.
 - Manual dispatch builds all three platforms by default (`release`);
   `native_platform` selects one for diagnosis and never publishes a release.
 - Pushing a `native-v*` tag (for example `native-v0.1.0`) runs the same checks
-  and, after the Web and native jobs pass, publishes the macOS and Linux
-  app, SDK and separate symbol archives and checksums to that tag's GitHub
-  Release. Tags with a suffix such as `-rc.1` create prereleases. Native
+  and, after the Web checks and the macOS, Linux and Windows native jobs pass, publishes
+  their app, SDK, video CLI archive and wheel, separate symbol archives and
+  checksums to that tag's GitHub Release. Tags with a suffix such as `-rc.1` create prereleases. Native
   releases never become the repository's latest release, and rerunning a tag
   replaces matching assets. Publishing uses
   `GITHUB_TOKEN` with `contents: write`.
-- The macOS app is ad-hoc signed and not notarized.
+- CI signs macOS archives ad hoc and holds no signing keys. Before announcing a
+  release, sign and notarize them on a Mac that has the Developer ID
+  certificate in its login keychain:
+
+  ```sh
+  xcrun notarytool store-credentials mutracer-notary --key AuthKey_KEYID.p8 --key-id KEYID --issuer ISSUER_ID
+  MUTRACER_MACOS_SIGN_IDENTITY="Developer ID Application: NAME (TEAMID)" npm run native:release:sign -- native-v0.1.0 --upload
+  ```
+
+  The first command stores the App Store Connect API key in the keychain once.
+  The second downloads the macOS app, SDK and CLI archives from the release,
+  signs the app, `libmutracer.dylib` and `mutracer` with the hardened runtime,
+  notarizes them, staples the app, checks Gatekeeper, and replaces the archives
+  and checksums on the release. Without `--upload` it leaves them in
+  `.native-build/macos-release-sign/`; `--from DIRECTORY` signs a downloaded CI
+  artifact instead of a release. Notarization can take hours, the first
+  submission of a team most of all; a rerun reuses every archive it already
+  finished from the same source. `MUTRACER_NOTARY_PROFILE` overrides the
+  profile name. The macOS wheel keeps its ad-hoc signature; pip does not mark
+  installed files as quarantined.
 
 ### SDK release artifacts
 
@@ -283,7 +338,7 @@ For `native:scene:static` outputs, the default `.../cargo-target` applies.
 and shared/static libraries plus a relocatable CMake config; debug symbols are
 archived separately in `sdk-symbols/`. Change the native version only in
 `host/Cargo.toml`, then run `node native/scripts/generate-sdk-version.mjs` and
-refresh the host and viewer Cargo lockfiles. The build rejects a stale C version
+refresh both `native/host/Cargo.lock` and `native/Cargo.lock`. The build rejects a stale C version
 header. macOS builds through the native scripts set `MACOSX_DEPLOYMENT_TARGET=14.0`
 for Rust, C and Objective-C dependencies; set the same variable for direct Cargo
 builds. Hydra defaults `CMAKE_OSX_DEPLOYMENT_TARGET` to 14.0. Packaging excludes
@@ -294,6 +349,80 @@ hides the staged SDK, and configures, builds and runs CMake consumers of both
 targets with Node, npm, scriptc and Rust tools removed from `PATH`. These CPU
 consumers check the ABI and scene creation/destruction. Rendering still requires
 `native:ci:gpu` validation.
+
+## Combined CLI and viewer build
+
+Run `npm run native:apps:build` to test and package the CLI and build the standalone
+viewer together. Run `npm run native:viewer:package` afterwards to archive the app.
+Both commands default to `.native-build/viewer` for output. The combined build
+uses `apps-target` under that directory. If overriding `CARGO_TARGET_DIR`, keep
+separate directories for combined, CLI-only, viewer-only and SDK builds because
+their host dependencies can have different features.
+
+## Video CLI packages
+
+Build the SDK on the target platform and point `MUTRACER_AOT_ARCHIVE` to the
+core archive.
+
+```sh
+npm run native:cli:package
+```
+
+In this combined build, the CLI, Python wheel and Node package use the SDK version in `host/Cargo.toml`.
+The command runs the Rust CLI tests, builds the executable and Node wrapper,
+then runs `native/cli/pack.py`. Set `MUTRACER_CLI_TARGET` to choose the Cargo
+target directory.
+
+- `MUTRACER_NATIVE_DIST` receives the standalone archive, Python wheel and
+  checksums. The command also verifies the extracted executable.
+- `MUTRACER_NATIVE_OUTPUT/npm-candidates/` receives the tarballs for
+  `@meimu/mutracer-node` and the matching `@meimu/mutracer-node-<os>-<arch>`.
+
+Test the extracted CLI and installed wheel on each target. For local development
+with unpublished archives, install both tarballs in one command, for example
+`npm install ./meimu-mutracer-node-0.1.0.tgz ./meimu-mutracer-node-darwin-arm64-0.1.0.tgz three@0.185`.
+Use the version and platform from the build.
+
+### Node Alpha releases
+
+Use the **Node Alpha** workflow in `.github/workflows/node-release.yml`.
+It builds the render core and CLI for macOS arm64, Linux x64 and Windows x64.
+It skips the SDK, viewer, Python wheel, standalone archives and container images.
+The workflow sets the wrapper, optional dependencies and worker to the same
+`X.Y.Z-alpha.N` version in a disposable checkout. Leave SDK versions unchanged.
+
+1. To rehearse without uploading to npm, push a branch named
+   `node-check/X.Y.Z-alpha.N` or use the workflow's manual version input.
+   For a release, push a new `node-vX.Y.Z-alpha.N` tag at the reviewed commit.
+   Both paths test the Rust CLI and install the same four tarballs on all
+   platforms. Linux supplies the wrapper and runs npm publish in dry-run mode.
+2. Before approving the tag run, download that run's three artifacts into
+   one empty directory. Review notices and hashes. In a disposable checkout
+   of the tag, run `npm ci`, then `npm pkg set --prefix cli version=X.Y.Z-alpha.N`.
+   Run the native GPU gate and `MUTRACER_BIN=/path/to/mutracer npm --prefix cli test`
+   with the matching worker. Check skipped tests. Run
+   `python3 -B tests/scripts/check-node-packages.py DIR --all --gpu` on clean
+   target hosts with Python 3.11+ and Node 22+. Review traversal, PNG and MP4
+   output and retain logs. Verify macOS deployment target and signing, Linux
+   glibc, Vulkan and ffmpeg, and Windows D3D12 without developer tools or DXC on PATH.
+3. Approve the `npm-node` environment only for the reviewed tag and artifacts.
+   Each package trusts GitHub Actions in `pissang/mutracer` with workflow
+   `node-release.yml` and environment `npm-node`. Only the publish job requests
+   an OIDC token. It publishes with `--tag alpha`, checks anonymous downloads
+   of all three platform packages before uploading the wrapper, and verifies
+   that `latest` stays unchanged. If interrupted, rerun failed jobs with the
+   original artifacts. An existing version with different bytes blocks publication.
+4. The public installation jobs check all four downloads and repeat the empty
+   project tests on each platform. Repeat the GPU check with `--published all --gpu`
+   in place of `--all --gpu`. If a consumer installed before a platform package
+   became available, run `npm install --include=optional` to refresh its lockfile.
+
+For a local Node-only build, prepare the pinned compiler, TinyBVH headers and
+`MUTRACER_NATIVE_OUTPUT` as in the workflow. Run
+`node native/scripts/ci.mjs --only compiler-version,windows-msvc-runtime,aot-build`,
+then `npm run native:cli:package -- --node-only`. Check the local pair with
+`python3 -B tests/scripts/check-node-packages.py "$MUTRACER_NATIVE_OUTPUT/npm-candidates" --gpu`.
+Only foreign platform metadata is simulated in this mode.
 
 ## Architecture
 
@@ -335,8 +464,8 @@ updated.
 
 ### Shared source and typed resources
 
-Production rendering accepts only version-5 raw descriptors. The
-validation-only Web oracle records writes through
+For accepted raw descriptors see [the scene format](docs/scene-format.md#header).
+The validation-only Web oracle records writes through
 `validation/resource-recorder.mjs`; production never reads those captures.
 
 Shared TypeScript owns scene decoding and assembly, material, light and
@@ -408,6 +537,13 @@ filtering of the same inputs.
 
 ### Incremental preparation
 
+The viewer and scene-module CLI share `native/src/scene-descriptor.ts` for
+change detection, descriptor packing and snapshot acceptance, and
+`native/src/descriptor-transport.ts` for word-span packets. Keep client
+adapters responsible only for transport and reconnect handling. Native
+descriptor hydration, when needed, precedes shared validation and publication
+in `native/host/src/scene_api/descriptor_transport.rs`.
+
 The staged TS adapters reuse the original camera math, material repacking,
 environment distributions, light PMFs and emissive caches. Acknowledge candidate
 state only after layout validation and GPU upload or reset. Transform and vertex
@@ -428,15 +564,19 @@ candidate inputs and AS storage. `MUTRACER_NATIVE_METAL_REFIT=0` retains the wgp
 rebuild path for A/B diagnostics. Preserve the HAL thread and owning-handle
 lifetime assumptions.
 
-Metal matrix edits keep a separate descriptor buffer and upload changed ranges.
-TLASes refit through half the active instances and rebuild above that count;
-both remain incremental scene commits. `MUTRACER_NATIVE_TLAS_BUILD=refit|rebuild`
-forces either AS strategy for A/B evidence; `MUTRACER_NATIVE_METAL_TLAS=0` uses
-wgpu's full instance upload/build path. Raw TLAS encoders complete before input
-buffers can be overwritten. Stable matrix edits preserve the dependency list
-from the tracked wgpu TLAS build; raw build registration would erase that list
-and Metal residency.
-Membership changes use a tracked build to register newly referenced BLASes.
+Metal matrix edits with stable membership retain their instance descriptors
+and upload changed ranges. The TLAS refits through half the active instances
+and rebuilds for larger edits. The retained command buffer declares every
+referenced BLAS resident and completes successfully before publication or
+reuse of its inputs. Subsequent trace passes use the dependencies from the
+tracked wgpu build.
+
+Membership changes use a tracked rebuild to register their BLAS dependencies.
+While masked slots remain after a shrink, further matrix edits also use a
+tracked rebuild so the instance counts used by a build and its refit agree.
+Camera-only updates skip TLAS work. For A/B runs, use
+`MUTRACER_NATIVE_TLAS_BUILD=refit|rebuild` to select the retained operation
+or `MUTRACER_NATIVE_METAL_TLAS=0` to use wgpu's tracked rebuild for all edits.
 Geometry candidates reconstruct instance metadata from retained state plus
 destination spans, never by treating one dirty span as a complete instance array.
 
@@ -500,7 +640,7 @@ the repository.
 
 ### GPU output
 
-Compare fixed-seed HDR, normal and albedo on real GPUs for both browser backends.
+Compare fixed-seed HDR, normal and albedo on real WebGPU devices.
 Use the independent high-sample Software reference for image statistics. When
 statistics exceed the gate, find the first differing hit and path event; report
 edge and tie cases and reject unexplained differences. Displacement random
@@ -592,6 +732,89 @@ Validation reports the first error in descriptor order, and each bounds reductio
 retains its vertex order. `MUTRACER_NATIVE_GEOMETRY_SCANS=serial` selects the serial
 path for same-binary performance comparisons.
 
+### CLI frame timings
+
+Set `MUTRACER_NATIVE_GPU_TIMESTAMPS=1` on a video export and read
+`timing.profile` on each JSONL `frame` event. This covers ordinary, spatial
+OIDN and OIDN 3 Temporal exports. The older offline temporal filter has no
+per-output profile. Exclude frames containing warmup from steady-state
+comparisons. Run throughput measurements separately with timestamps off.
+
+- Check `status` before comparing frames. Unavailable GPU readings are
+  `null`, for example when timestamp queries are unsupported or the frame
+  exceeds the query limit. A zero stage time means no separate work was
+  recorded for that stage. `passes` counts timestamp intervals, with ordinary
+  sampling batches counted separately in `samplingBatches`.
+- `gpuRenderMs` measures beauty tracing, including any guides produced in
+  the same pass. `gpuAovMs` covers separate guide and AOV passes. When
+  `aovMerged` is true, sampling and AOV timing can overlap.
+- `gpuDenoiseMs` measures filtering. `gpuTemporalMs` covers OIDN 3 input,
+  detail and output processing. `gpuDisplayMs` covers display passes.
+  These intervals omit work such as uploads and image readback.
+- `cpuWaitMs` counts explicit waits on the submitting thread. Its `cpuWait`
+  breakdown separates completion and pacing, filter polling, scene preparation
+  and AOT replies. A worker can be computing while this thread waits.
+- For asynchronous PNGs, `timing.gpuWaitMs` covers worker wait and pixel
+  readback. `pngJoinMs` measures how long the caller spent waiting
+  for the PNG job. `profileWaitMs` measures collecting timestamp results.
+
+`timing.submitMs` spans the native call through PNG job creation, including
+synchronous waits and query submission. GPU execution and background readback
+can overlap this interval and later frames. Adding these durations would
+double-count work.
+
+### Metal HWRT path continuation
+
+For Metal HWRT RGB Sobol beauty and viewport targets,
+`MUTRACER_NATIVE_VOLUME_CONTINUATION` defaults to `auto` on both the
+default fragment path and the compute fallback (`MUTRACER_METAL_FRAGMENT_HWRT=0`).
+Set overrides before startup. CLI workers inherit them.
+Automatic and forced modes support surface paths with at least six bounces,
+without deterministic alpha blending or unified editing queries. Ordinary
+targets also support six-bounce fog with a single uniform axis-aligned box
+or an active volume with noise or edge fade.
+
+- `auto` surveys the first sample of a new view when the raster can meet
+  the minimum savings threshold. A later target or convergence restart can
+  compact after depth 2. Reusing a target during progressive accumulation
+  never switches its pipeline. The fragment path skips compaction when
+  at least one third of surveyed lanes would enter the queue. It resumes
+  compacted paths with an indirect draw. An empty queue draws no instances.
+  The survey uses two 32 KiB buffers. The survey and first compact
+  frame can each incur pipeline compilation.
+- `on` requests compaction immediately, with a 64 MiB default. `fixed` requires
+  an explicit tier. Set `MUTRACER_NATIVE_CONTINUATION_MIB` to 64, 128, 256 or
+  512 for a fixed tier. In `auto`, this variable caps each target's queue.
+  The default ceiling is 512 MiB for volume compaction and 2048 MiB for
+  material graphs. Graph queues use the active record size and target dimensions.
+  Smaller queues split the work into tiles. If allocation fails, the renderer
+  retries with a smaller graph queue down to 64 MiB.
+  A replacement may briefly coexist with
+  the old allocation. Device and memory limits can reduce capacity or prevent
+  compaction. Overflow paths continue in place. Rejected modes and invalid
+  budgets are reported through the native log callback.
+- For comparisons, `box` specializes the single fog box without compaction,
+  `compact` and `surface` request only their respective integrators, and
+  `count` enables fog queue diagnostics. Compare equal seeds, cameras and
+  sample ranges in one process and include the survey and switch in sequence
+  timings.
+
+A scene remembers up to four recent views. A new size or distant camera
+needs its own survey. Structural edits clear all observations. Auto checks
+eligibility and budget on every target. A target counts toward refresh only
+once its first sampling batch completes successfully. Reconfiguration before
+sampling and additional batches do not advance the interval.
+
+Every 16 rendered targets, Auto retries a disabled view or checks queue demand
+asynchronously while continuing to compact. The latter uses a 32-byte readback
+of the first batch's last sample. Viewports and fragment targets above
+262,144 pixels repeat the full survey because each strip resets the header.
+A failed check or a change of more than 20% from the surveyed demand calls
+for a new survey. Queue counts alone cannot
+measure the benefit of compaction, so Auto repeats the full survey after at
+most three header checks. Animated parameters can make predictions stale in
+the meantime. While a measurement is pending, another context can take over
+after 15 matching target configurations.
 
 ### glTF import profiling
 
@@ -623,35 +846,41 @@ suite, and run performance comparisons separately from builds and other checks.
 
 ## Metal HWRT sample miss
 
-A Metal HWRT sample can occasionally see an empty scene or fail to accumulate
-without an error. On an Apple M4 Max with macOS 27.0.1 it has been seen at 8×8
-and 96×64 while other GPU users, including ordinary background apps, are
-active; about 620,000 dispatches at 1920×1080 over three hours, mostly under
-extra GPU load, showed none, which does not rule it out elsewhere. It predates
-incremental commits and also reproduces in a standalone wgpu program with two
-live BLAS/TLAS pairs and alternating bindings. A persistent residency set and
-the BLAS wait before TLAS construction have not fixed it. Keep such probes
-outside the repository and distinguish resource lifetime changes from
-residency.
+Metal ray queries can miss every intersection for part of a dispatch or
+across consecutive dispatches while the command buffers report success.
+This has also occurred in a standalone Metal test with a single static
+triangle on an M4 Max. The cause is unknown.
 
-Run the interleaved geometry and full-commit diagnostic with the linked archive:
+The Metal sampling kernels probe an independent triangle before and after
+tracing. Compute uses one lane per workgroup with barriers. Fragment uses
+a 128×128 pixel grid starting at the origin of each draw, without barriers.
+Beauty, caustic emission and surface AOVs share a sticky flag per target.
+A short miss between probes can escape detection. Picking and independent
+frame guides do not run this probe.
 
-```sh
-cargo test --manifest-path native/host/Cargo.toml --lib \
-  changed_blas_and_tlas_are_ready_after_interleaved_retained_edits -- --nocapture
-```
+Check the flag before crediting the batch. On observed queues, copy the
+committed sums at submission so a prepared batch cannot snapshot an unfinished
+one. Restore these sums and retry through normal sampling with the original
+frame records.
+Run `a_missed_workgroup_retries_only_the_failed_batch_once` to exercise
+the normal and caustic paths with a temporarily hidden probe triangle.
+Run `metal_fragment_hwrt_matches_compute_pixel_by_pixel` for a same-device
+comparison of both paths at even and odd sizes, including strip boundaries.
 
-It prints AOV and primary-hit coverage classifications and reports a mismatch
-separately from the other checks.
+Run `changed_blas_and_tlas_are_ready_after_interleaved_retained_edits` to
+compare HDR, normal and albedo after each edit with a fresh scene. The test
+uses the production shaders and fails on the first difference or nonfinite value.
 
 For native Metal command-buffer status, set
-`MUTRACER_NATIVE_COMMAND_STATUS=1`. SDK-created devices and `Engine::from_metal`
+`MUTRACER_NATIVE_COMMAND_STATUS=1`. SDK-created devices and `Engine::on_metal`
 record status, NSError domain/code/description and the context/job/flight range
 for sampling submissions; retained raw TLAS updates are also checked. Status 4
-means Completed and 5 means Error. The option enables JSON status records;
-unrecoverable execution errors are returned regardless. This adds no GPU markers
-or readback, but logging and retaining buffers can perturb timing. It does not
-prove every pixel's correctness. `Engine::on_device` retains observation for
+means Completed and 5 means Error. The JSON field `gpuInterval` gives
+the Metal start and end times in seconds when available. Merge overlapping
+intervals before totaling trace time. Execution checks run regardless of
+logging. This adds no GPU markers or readback, but logging and retaining
+buffers can perturb timing. A successful status cannot verify every pixel.
+`Engine::on_device` retains observation for
 queues created by `viewer_support::request_device`; other host-owned wgpu queues
 report unavailable coverage.
 
@@ -661,41 +890,17 @@ includes wgpu's upload/barrier buffers without changing encoding or queue
 ordering. Do not call `CommandEncoder::as_hal_mut` after wgpu encoding: wgpu 30
 rejects mixed encoding APIs even for a read-only inspection.
 
-Ordinary Metal HWRT targets encode up to four sampling dispatches per command
-buffer within the existing flight. Other backends and caustics keep one sample
-per buffer. Each dispatch reads a separate aligned uniform range; target-uniform
+Each sampling dispatch reads a separate aligned uniform range; target-uniform
 updates refresh the cached template, and buffers/bindings are reused between
-batches. This changes no sample order, flight budget or display scheduling and
-adds no ordinary polling wait. Timestamp pairs cover groups of dispatches while
-sample-time denominators retain the actual sample count.
+batches. Batching changes no sample order or display scheduling. Timestamp
+pairs cover groups of dispatches while sample-time denominators retain the
+actual sample count. Other backends and caustics keep one sample per buffer.
 
-Ordinary sampling flights automatically repair retryable Metal execution errors
-before crediting their samples. Missing pixels are replayed with the original
-sample records; a SubmissionsIgnored error replaces only the observed queue's
-underlying Metal queue on the same device. Repair blocks the polling/converge
-caller for up to a 10-second wait/backoff budget and allows at most 12 retries
-across the flight. A repaired flight contributes no GPU timing; previous valid
-flight timings are retained. `nativeFlightRecovery` log records include the
-flight range, retries, queue replacement, elapsed time and original error.
-
-Caustics targets, device loss, unobserved host-owned queues and other Metal
-error codes retain the existing failure path. Failed repair marks the context
-failed without crediting the flight; create a new render or recommit to recover.
-Independent frame-input producers, surface AOV/depth/picking passes and hit
-diagnostics are outside sampling repair coverage. Pixel output stores are not
-atomic across buffers, so exact partial-invocation recovery after a real driver
-reset is not guaranteed; keep
-real-hang image comparisons separate from deterministic missing-row injection.
-
-For `api::Render` command-buffer diagnostics, set
-`MUTRACER_NATIVE_DISPATCH_AUDIT=1` when running a `cfg(test)` GPU test. Each
-sampling dispatch then appends a one-thread GPU marker in the same command
-buffer; after its completion callback, the test logs the marker count beside
-the flight range and CPU sample credits. The marker supports sample indices
-`0..16384` (at most 16,384 samples per target reset). A count of one proves the
-buffer reached that marker, not that every path-tracing invocation or pixel
-finished. The extra tail dispatch and readback can perturb timing. The option is
-absent from non-test builds and unset by default.
+Only retired tracing commands, their scratch clears and dedicated sample
+uploads can use the same retry after a Metal timeout or collateral discard.
+Reject failed checkpoints, shared uploads and history copies. Run `probe_tests`
+and `metal_hangs` for upload isolation, temporal output and retry limits.
+See [error handling and restarting](docs/context.md#jobs).
 
 To reproduce repeated full-preparation failures, run the ignored loop with the
 archive and a separate host Cargo target:
@@ -706,18 +911,14 @@ MT_LOOP_ITERATIONS=2000 MT_LOOP_BATCHED=1 cargo test \
   hardware_loop_against_fresh_l0_contexts -- --ignored --nocapture
 ```
 
-- It fails on HDR, normal or albedo mismatches and records each sample's primary
-  hits, missing writes and sequence counts on both sides, reading the history
-  after each render without changing the batch's GPU submissions.
-- `MT_LOOP_ITERATIONS` must be a positive safe integer (CI uses 200).
+- The loop compares HDR, normal and albedo against a fresh hardware context.
+  `MT_LOOP_ITERATIONS` must be a positive safe integer (CI uses 200).
   `MT_LOOP_L0=1 MT_LOOP_REAL_CAP=1` selects a direct L0 control with one sample
   per job poll and the real Sobol cap.
-- `MUTRACER_TEST_CAPTURE` saves mismatching AOVs, descriptors and per-pixel
-  audit records to a directory outside the checkout.
-- Use independent processes and keep hit classifications and per-sample query
-  parameters. A stop-at-first-failure count is not a failure rate, and a
-  zero-failure run does not establish a fix. Revisions from before incremental
-  commits reject the later padded transform packet; record any adaptation.
+- Set `MUTRACER_TEST_CAPTURE` to a directory outside the checkout to save
+  mismatching images, scene descriptors and settings.
+- Repeat runs in independent processes. A clean run cannot rule out intermittent
+  faults.
 
 For Hydra failures, set `MUTRACER_HYDRA_CAPTURE_SCENE=/absolute/scene.bin` to
 capture the resolved scene with the current camera and render dimensions. The
@@ -739,14 +940,17 @@ miss described above.
 
 ### oidn-webgpu release integration
 
-The Rust adapter uses only the crate's documented Model, Denoiser,
-PreparedDenoise and wgpu APIs. Build with the ordinary host/viewer Cargo locks;
-Cargo handles the bundled core. To exercise the native GPU path with the linked
-AOT archive and host Cargo target configured:
+The Rust adapter uses the crate's documented Model, Denoiser,
+PreparedDenoise, ViewportModel, PreparedViewport and wgpu APIs. The pinned
+Native OIDN 3 alpha includes the compiled core for supported targets.
+For the native GPU checks, configure the MuTracer AOT archive and host Cargo
+target:
 
 ```sh
 cargo test --release --locked --manifest-path native/host/Cargo.toml --lib \
   oidn_webgpu -- --include-ignored --nocapture
+cargo test --release --locked --manifest-path native/host/Cargo.toml --lib \
+  oidn3_temporal_native_gpu -- --ignored --nocapture
 ```
 
 These checks compare accumulated GPU inputs with CPU HDR normalization followed
@@ -759,7 +963,7 @@ CPU CI excludes the optional image oracles even when WARP/llvmpipe is available;
 `native:ci:gpu` runs them and requires a hardware adapter.
 
 For the browser release, serve `tests/gpu/oidnNativeIntegration.html` and run
-`captureOIDNRelease()` in its console, then repeat with `?webgl`. It exercises
+`captureOIDNRelease()` in its console. It exercises
 Small, Standard and Clean Aux Large with local weights, checks GPU errors and
 confirms that filtering leaves fixed-seed raw HDR unchanged. It does not replace
 same-input output comparisons between runtimes.
@@ -827,6 +1031,67 @@ direct rerun, set `CARGO_TARGET_DIR` to the built host target and
 uses the fixture from `gltf_browser_reference_fixture` to check glTF C import and
 picking together. Rust picking tests additionally compare 500 rays with an
 independent double-precision brute-force oracle over transformed triangles.
+
+## Offline temporal artifact scan
+
+Build the native worker and run `npm run build --prefix cli`. Set
+`MUTRACER_BIN` to the worker and `MUTRACER_OIDN_WEIGHTS` to the three
+[cleanAuxLarge weights](docs/denoising.md). The scan uses Python 3.10 or later,
+NumPy, SciPy, Pillow and FFmpeg with libx264. Set `MUTRACER_SCAN_FFMPEG` if
+FFmpeg is outside your PATH.
+
+```sh
+python3 native/validation/temporal-artifact-scan.py run native/validation/temporal-promo.shot.mjs \
+  --frames 0-399 --spp 3 --size 1280x720 -o /tmp/promo-scan
+```
+
+Use a zero-based inclusive frame range. The scan uses hardware traversal and
+the shot's display and temporal settings. Use `--gpu-lock PATH` for a shared
+GPU and `--history-radius`, `--post-radius`, `--reflection-motion` or
+`--sample-stride` for paired trials. `--fine` renders up to three short
+reference intervals by default. Use repeated `--fine-frames A-B` to choose
+intervals, including quiet footage. The reference defaults to 256 spp.
+`--fine-spp 64` and `--fine-spp 128` trade reference quality for render time.
+
+- `issues.md` and `issues.json` show grouped flicker and trails with object
+  and material names, ranked by severity. `--max-issues` defaults to 40
+  per section. A limited report prioritizes distinct surfaces and gives
+  the full group count. A fine report prioritizes repeated reference support
+  when limiting the list. Use `--max-issues 0` for every group. JSON includes
+  the per-frame bounds, original IDs, window weights, accepted-tap changes
+  and any identified prior foreground object.
+- `heatmaps.mp4` shows flicker on the left and trail evidence on the right.
+- Fine reports show how often the reference supports each issue in measured
+  frames. `calibration.json` reports frame-tile precision, recall and a
+  threshold sweep. Use `--thresholds FILE` for JSON overrides such as
+  `flicker`, `oidn_ratio`, `ghost`, `reference_flicker` and `reference_ghost`.
+
+For existing paired captures, use `analyze TEMPORAL OIDN` with repeated
+`--reference DIR` options. Add `--calibration-only` to score reference
+intervals without rebuilding the issue list or heatmap. Captures in each
+low-spp pair must share a seed. Use an independent fixed-seed reference to
+compare several pairs against the same target.
+
+Provide mesh and material names in the shot for readable reports. A shot
+can export `artifactEvents` with entries like
+`{label: 'Screen changes color', first: 30, last: 32, objects: ['screen']}`.
+An entry can include a top-left, half-open pixel `box: [x0, y0, x1, y1]`.
+Without a spatial selector, the event applies to the whole frame. Include
+receivers of known lighting changes when they matter to the review.
+
+Quick scan costs two low-spp captures plus readback and analysis. At 720p,
+allow roughly 85 MiB of temporary storage per saved frame before PNGs. Use
+`--scratch DIR` to choose the volume. The command removes temporary captures
+on exit. A reference render adds the selected sample count and OIDN per frame,
+plus up to four context frames per interval. Reports give measured seconds
+per saved frame for each stage.
+
+Quick results need visual review on reflective and transparent surfaces.
+Center motion can follow a different trajectory from reflected or refracted
+detail. Newly visible surfaces need five consecutive observations, and small
+regions or brief glitches can be missed. Reference support covers only the
+measured frames. See the
+[measurement method](../docs/technical/temporal-denoising.md#offline-artifact-scan).
 
 ## AOV integration checks
 

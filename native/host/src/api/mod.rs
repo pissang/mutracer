@@ -15,7 +15,34 @@
 //! uniforms and accumulation, so changing its size or settings, a converge
 //! camera or sequence offset never prepares the scene again.
 pub(crate) mod abi;
+#[cfg(any(test, feature = "viewer-support"))]
+pub(crate) fn profile_device(engine: &Engine) -> &crate::GpuDevice {
+    &engine.inner.gpu
+}
+mod aov_render;
 mod custom_denoise;
+mod interactive_preview;
+mod oidn3_temporal;
+pub use oidn3_temporal::{Oidn3TemporalDenoiser, Oidn3TemporalOptions, Oidn3Upscale};
+mod offline;
+#[doc(hidden)]
+pub use offline::TemporalWindows;
+pub use offline::{
+    DEFAULT_TEMPORAL_STRENGTH, HistoryInvalidation, HistoryRadius, MotionBlur, OfflineFrame,
+    OfflineSpatialFilter, REFLECTION_MOTION_ROUGHNESS, ReflectionMotionRequest, SupplementNeed,
+    TemporalDenoiser, TemporalOptions, TemporalPlan, TemporalRequest, TemporalSpatial,
+};
+#[doc(hidden)]
+pub struct OfflineGeometry {
+    pub records: Vec<u8>,
+    pub material: Vec<f32>,
+    pub scene_key: u64,
+    pub size: [u32; 2],
+    pub eye: [f32; 3],
+    pub direction: Option<[f32; 3]>,
+    pub focal_length: f32,
+    pub aperture_radius: f32,
+}
 pub(crate) mod custom_gpu;
 #[cfg(test)]
 mod custom_gpu_failure_tests;
@@ -29,46 +56,54 @@ pub use custom_gpu::{
     DenoiseAcceptance, DenoiseFrameId, DenoiseFrameStatus, DenoiseInputMode, GpuDenoiseInput,
     GpuDenoiseOutput,
 };
+#[cfg(target_os = "windows")]
+pub mod d3d12_export;
 mod depth;
-mod display;
+pub(crate) mod display;
+mod exposure;
+mod selection;
+pub use exposure::{AutoExposure, Metering};
 mod easu;
 mod engine;
 #[cfg(target_os = "macos")]
 pub mod metal;
-#[cfg(any(target_os = "windows", target_os = "linux", feature = "vulkan-interop"))]
-pub mod vulkan_export;
-#[cfg(target_os = "windows")]
-pub mod d3d12_export;
 mod post_process;
 mod render;
+#[cfg(any(target_os = "windows", target_os = "linux", feature = "vulkan-interop"))]
+pub mod vulkan_export;
+pub(crate) use render::RenderWindow;
+mod loop_sync;
 mod render_loop;
 mod surface;
+mod temporal_handoff;
 
 pub use crate::device_loss::DeviceLossNotifier;
 pub use crate::display::jnlm::Options as JnlmOptions;
 pub use crate::status::{Status, StatusError as Error};
 pub use depth::{DEPTH_SAMPLE_COUNT, DEPTH_SAMPLE_GRID, DepthSampleArea, SurfaceHit, SurfacePick};
 pub use display::{
-    AovDisplayOptions, AovIdComponent, Channel, Display, DisplaySettings, Presented, ToneMapping,
+    AovDisplayOptions, AovIdComponent, Channel, Display, DisplaySettings, PngCompression, PngEncoding, PngResult, Presented, ToneMapping,
 };
 pub use easu::{EasuOptions, EasuPass};
 pub use engine::{
     Backend, Camera, Diagnostics, Engine, EngineEvent, EngineInfo, EngineOptions,
     MaterialGraphDiagnostic, ProgressStage, RenderDiagnostics, Subscription,
 };
+pub use loop_sync::{LoopSync, SharedSync, SyncActivity};
 pub use post_process::{
     OutputKind, PostProcessContext, PostProcessOptions, PostProcessSubscription,
 };
 pub use render::{
     AdaptiveResolution, AlphaBlendStrategy, AovResolution, CancelToken, CausticSettings,
     CommitKind, ConvergeOptions, ConvergeProgress, ConvergeResult, ConvergeStage,
-    DENOISE_OIDN_WEBGPU, DISPLAY_AOV_SAMPLE_CAP, DenoiseReport, DenoiseSchedule, DenoiserOptions,
-    Image, OIDN_WEBGPU_AVAILABLE, PixelKind, RefineOptions, Render, RenderSettings, RenderSize,
-    RenderStatus, SampleEvent, SamplingPattern,
+    DEFAULT_OIDN3_WARMUP_FRAMES, DENOISE_OIDN3_TEMPORAL, DENOISE_OIDN_WEBGPU, DISPLAY_AOV_SAMPLE_CAP, DenoiseReport,
+    DenoiseSchedule, DenoiserOptions, Image, OIDN_WEBGPU_AVAILABLE, PixelKind, RefineOptions,
+    Oidn3Sequence, Render, RenderRegion, RenderSettings, RenderSize, RenderStatus, SampleEvent,
+    SamplingPattern, TemporalSequence,
 };
 pub use render_loop::{
-    LoopRender, LoopSubscription, LoopSync, RenderLoop, RenderLoopOptions, RenderLoopStatus,
-    SelectInfo, Selection, SharedSync, SyncActivity, select_default,
+    LoopRender, LoopSubscription, RenderLoop, RenderLoopOptions, RenderLoopStatus, SelectInfo,
+    Selection, select_default,
 };
 pub use surface::{SurfaceInfo, SurfaceOptions, SurfaceStatus};
 
@@ -90,6 +125,21 @@ fn context_result<T>(result: crate::Result<T>) -> Result<T> {
         )
     })
 }
+/// Verify only submissions on this thread, excluding nested sampling recordings.
+fn checked_gpu<T, E: From<Error>>(
+    gpu: &crate::GpuDevice,
+    stage: &'static str,
+    operation: impl FnOnce() -> std::result::Result<T, E>,
+) -> std::result::Result<T, E> {
+    if !gpu.queue.observed.available() {
+        return operation();
+    }
+    let recording = crate::native_completion::Recording::new();
+    let value = operation()?;
+    context_result(recording.finish().verify_stage(gpu, stage))?;
+    Ok(value)
+}
+
 /// Blocking callers retry the same registry Busy result as the C boundary.
 fn context_blocking<T>(operation: impl FnMut() -> crate::Result<T>) -> Result<T> {
     context_result(crate::context::blocking(operation))
@@ -134,9 +184,13 @@ pub use temporal::{
 
 #[cfg(test)]
 mod aov_display_tests;
+#[cfg(test)]
+mod aov_perf_tests;
 
 #[cfg(test)]
 mod caustics_tests;
+#[cfg(all(test, target_os = "macos"))]
+mod probe_tests;
 
 #[cfg(test)]
 mod upscale_tests;

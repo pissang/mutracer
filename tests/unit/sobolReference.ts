@@ -59,5 +59,5 @@ export function referenceSample(
     s = seed(seed(dim,sequenceSeed),seed(px >>> 8,py >>> 8));
     s = seed(s,block);
   }
-  return sobol2D(index,s).map(x => 0.0005 + (1-0.001)*x);
+  return sobol2D(index, s);
 }

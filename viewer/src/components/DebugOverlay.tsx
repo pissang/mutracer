@@ -1,9 +1,10 @@
 import { useEffect, useRef, useState } from 'react';
 import { Bug, ChevronDown } from 'lucide-react';
-import type { EngineDiagnostics, SampleEvent } from '@meimu/mutracer';
-import { VIEWER_AOVS, setSettings, setUi, useViewer } from '../store';
+import type { EngineDiagnostics } from '@meimu/mutracer';
+import { OIDN3_PREVIEW_AVAILABLE, VIEWER_AOVS, setSettings, setUi, useViewer } from '../store';
 import { getEngine, type ViewerEngine } from '../engine/ViewerEngine';
-import { Field, Hint, Scrub, Select, Switch } from './ui/controls';
+import type { ViewerFrame, ViewerFrameTiming } from '../engine/frameTiming';
+import { Field, Hint, Scrub, Select } from './ui/controls';
 
 const AOV_LABELS: Record<(typeof VIEWER_AOVS)[number], string> = {
   centerNormal: 'Center normal', centerDepth: 'Center depth', centerPosition: 'Center position',
@@ -11,7 +12,7 @@ const AOV_LABELS: Record<(typeof VIEWER_AOVS)[number], string> = {
   specularAlbedo: 'Specular reflectance', diffuseColor: 'Diffuse color', specularColor: 'Specular color', id: 'ID', motion: 'Motion'
 };
 
-/** Viewport debug card. Collapsed, it shows only the sample time graph. */
+/** Viewport debug card. Collapsed, it shows only the frame graph. */
 export function DebugOverlay() {
   const open = useViewer((s) => s.ui.debug);
   return (
@@ -31,7 +32,7 @@ export function DebugOverlay() {
 const GRAPH_SAMPLES = 40;
 const GRAPH_BAR_WIDTH = 1.5;
 
-/** Time per sample of the preview and final renders, drawn like stats.js. */
+/** Time between successive canvas submissions. */
 function FrameGraph() {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const valueRef = useRef<HTMLSpanElement>(null);
@@ -42,8 +43,9 @@ function FrameGraph() {
     let engine: ViewerEngine | null = null;
     let unsubscribe: (() => void)[] = [];
     let dirty = true;
-    const push = (event: SampleEvent) => {
-      times.push(event.frameTimeMs);
+    const push = ({intervalMs}: ViewerFrame) => {
+      if (intervalMs === undefined) times.length = 0;
+      else times.push(intervalMs);
       if (times.length > GRAPH_SAMPLES) times.shift();
       dirty = true;
     };
@@ -54,7 +56,9 @@ function FrameGraph() {
       if (current !== engine) {
         unsubscribe.forEach((off) => off());
         engine = current;
-        unsubscribe = engine ? [engine.on('sample', push)] : [];
+        times.length = 0;
+        dirty = true;
+        unsubscribe = engine ? [engine.on('frame', push)] : [];
       }
       const dpr = devicePixelRatio;
       const width = Math.round(canvas.clientWidth * dpr);
@@ -88,7 +92,7 @@ function FrameGraph() {
     };
   }, []);
   return (
-    <span className="frame-graph">
+    <span className="frame-graph" title="Presented frame interval">
       <span ref={valueRef} className="mono">– ms</span>
       <canvas ref={canvasRef} aria-hidden="true" />
     </span>
@@ -97,8 +101,10 @@ function FrameGraph() {
 
 function DebugControls() {
   const s = useViewer((state) => state.settings);
-  const webgl = useViewer((state) => state.backend.name === 'WebGL 2');
-  const jnlm = webgl || s.denoiseModel === 'jnlm';
+
+  const jnlm = s.denoiseModel === 'jnlm';
+  const webgpu = useViewer((state) => state.backend.name === 'WebGPU');
+  const temporal = OIDN3_PREVIEW_AVAILABLE && webgpu && s.output === 'final';
   return (
     <div className="debug-overlay__body">
       <Field label="Output">
@@ -117,16 +123,7 @@ function DebugControls() {
       {s.output === 'position' && <Scrub label="Position scale" value={s.aovPositionScale} min={0.001} max={10000} log onChange={(v) => setSettings({aovPositionScale: v})} />}
       {s.output === 'motion' && <Scrub label="Motion scale" value={s.aovMotionScale} min={0.01} max={1000} log onChange={(v) => setSettings({aovMotionScale: v})} />}
       {s.output === 'id' && <Field label="ID component"><Select label="ID component" value={s.aovIdComponent} options={(['object', 'instance', 'material', 'primitive'] as const).map(value => ({value, label: value}))} onChange={(v) => setSettings({aovIdComponent: v})} /></Field>}
-      {!webgl && <Switch label="Display upscale" checked={s.displayUpscale} onChange={(v) => setSettings({displayUpscale: v})}>
-        <span className="field-label">Display upscale</span>
-      </Switch>}
-      <Switch label="Interactive preview" checked={s.previewEnabled} onChange={(v) => setSettings({ previewEnabled: v })}>
-        <span className="field-label">Interactive preview</span>
-      </Switch>
-      {s.previewEnabled && (
-        <Scrub label="Max preview scale" title="Preview scale relative to the full viewport, independent of final resolution" value={s.previewMaxResolutionScale} min={0.25} max={1} onChange={(v) => setSettings({ previewMaxResolutionScale: v })} />
-      )}
-      {s.denoise && s.denoiseWhileConverging && <Hint>Live denoise also runs while interacting{jnlm ? '.' : ', using the small preview model.'}</Hint>}
+      {s.denoise && s.denoiseWhileConverging && !temporal && <Hint>Live denoise also runs while interacting{jnlm ? '.' : ', using the small preview model.'}</Hint>}
       <Diagnostics />
     </div>
   );
@@ -144,17 +141,50 @@ function Diagnostics() {
   const shader = diagnostics.shaderCompilation;
   const graphs = diagnostics.materialGraphs;
   const rows: [string, string][] = [
-    ['Backend', `${diagnostics.backend === 'webgpu' ? 'WebGPU' : 'WebGL 2'} · ${diagnostics.adapterName || 'unknown'}`],
+    ['Backend', `WebGPU · ${diagnostics.adapterName || 'unknown'}`],
     ['Drawing buffer', `${diagnostics.width} × ${diagnostics.height}`],
     ['Shader compile', shader ? `${Math.round(shader.totalTimeMs ?? 0)} ms · ${shader.sourceLines ?? '?'} lines` : '–'],
     ...(graphs && graphs.status !== 'idle' ? [['Material graphs', `${graphs.status} · ${graphs.topologyCount} structures`] as [string,string], ...graphs.diagnostics.map(d=>[`${d.materialId??''} ${d.node??''}${d.port?'.'+d.port:''}`,d.message] as [string,string])] : []),
-    ['Trace time', diagnostics.gpuTraceTiming ? `${diagnostics.gpuTraceTiming.estimatedFullFrameTimeMs?.toFixed(1)} ms / frame` : '–'],
     ['Texture atlas', diagnostics.textureAtlas ? `${diagnostics.textureAtlas.textureCount} textures · ${(diagnostics.textureAtlas.estimatedBytes / 2 ** 20).toFixed(1)} MiB` : '–'],
     ['Emissive triangles', String(diagnostics.lightSampling?.emissiveTriangles ?? 0)]
   ];
   return (
     <dl className="diagnostics">
+      <TimingDiagnostics />
       {rows.map(([k, v]) => (<div key={k}><dt>{k}</dt><dd className="mono">{v}</dd></div>))}
     </dl>
   );
+}
+
+function TimingDiagnostics() {
+  const [timing, setTiming] = useState<ViewerFrameTiming>();
+  const [preview, setPreview] = useState('–');
+  const [reconstruction, setReconstruction] = useState<string>();
+  useEffect(() => {
+    const read = () => {
+      const engine = getEngine();
+      setTiming(engine?.getFrameTiming());
+      const size = engine?.previewResolution;
+      setReconstruction(size?.output ? `${size.output.width} × ${size.output.height}` : undefined);
+      setPreview(size ? `${Math.round(size.scale * 1000) / 10}% · ${size.width} × ${size.height}` : '–');
+    };
+    read();
+    const timer = setInterval(read, 200);
+    return () => clearInterval(timer);
+  }, []);
+  const gpu = timing?.gpu;
+  const temporal = timing?.source === 'temporal';
+  const rows: [string, number | undefined][] = [
+    ['GPU frame passes', gpu?.totalMs],
+    temporal ? ['GPU path trace', gpu?.pathTraceMs] : ['GPU trace / sample', timing?.traceSampleMs],
+  ];
+  if (temporal) rows.push(['GPU temporal window', gpu?.temporalMs], ['GPU denoiser', gpu?.denoiseMs], ['GPU presentation', gpu?.presentMs]);
+  return <>{rows.map(([label, ms]) => (
+    <div key={label}><dt>{label}</dt><dd className="mono">{ms === undefined ? '–' : `${ms.toFixed(1)} ms`}</dd></div>
+  ))}
+    <div title="Preview resolution relative to the full drawing buffer">
+      <dt>Preview trace</dt><dd className="mono">{preview}</dd>
+    </div>
+    {reconstruction && <div><dt>OIDN output</dt><dd className="mono">{reconstruction}</dd></div>}
+  </>;
 }

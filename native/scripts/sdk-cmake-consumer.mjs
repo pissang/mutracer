@@ -53,10 +53,28 @@ export function checkCmakeConsumer({archive, name, work, env, run, abi, version}
   else run(nativeTar, ['-xf', archive, '-C', extracted]);
   const prefix = resolve(extracted, name), source = resolve(directory, 'consumer');
   mkdirSync(source);
+  // Compile separately from the current inline wrapper to require the old symbol
+  // in both installed libraries, independently of the producer's export list.
+  writeFileSync(resolve(source, 'legacy.c'), `#include <stdint.h>
+struct mt_render_options {
+  uint32_t struct_size, max_samples;
+  uint64_t remaining[15];
+};
+extern int32_t mt_render_options_default(struct mt_render_options *);
+int check_legacy_defaults(void) {
+  struct { struct mt_render_options options; uint64_t guard; } record;
+  record.guard = UINT64_MAX;
+  return mt_render_options_default(&record.options) == 0 &&
+    record.options.struct_size == sizeof record.options &&
+    record.options.max_samples > 0 && record.guard == UINT64_MAX;
+}
+`);
   writeFileSync(resolve(source, 'main.c'), `#include "mutracer-scene-api.h"
 #include <stdio.h>
 #include <string.h>
+int check_legacy_defaults(void);
 int main(void) {
+  if (!check_legacy_defaults()) return 5;
   if (strcmp(MT_SDK_VERSION, "${version}") != 0) return 4;
   char error[1024] = {0};
   mt_scene scene = 0;
@@ -79,7 +97,7 @@ find_package(MuTracer CONFIG REQUIRED)
 if(NOT MuTracer_ABI_VERSION EQUAL ${abi})
   message(FATAL_ERROR "Wrong package ABI: \${MuTracer_ABI_VERSION}")
 endif()
-add_executable(consumer main.c)
+add_executable(consumer main.c legacy.c)
 target_link_libraries(consumer PRIVATE MuTracer::\${SDK_TARGET})
 set_property(TARGET consumer PROPERTY MSVC_RUNTIME_LIBRARY MultiThreadedDLL)
 set_target_properties(consumer PROPERTIES RUNTIME_OUTPUT_DIRECTORY "\${CMAKE_BINARY_DIR}/bin"

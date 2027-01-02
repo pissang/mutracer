@@ -4,10 +4,23 @@ vi.mock('../../src/renderer/oidnNetwork', () => ({loadOIDNNetwork}));
 import Render from '../../src/Render';
 import { renderFixture } from '../helpers/renderPipeline';
 const settle = () => new Promise(resolve => setTimeout(resolve, 0));
-function filter() { return {tileExecute: vi.fn(), dispose: vi.fn(), prepareForImage: vi.fn(async () => {})}; }
+function filter() { return {denoise: vi.fn(), dispose: vi.fn(), prepareForImage: vi.fn(async () => {})}; }
 afterEach(() => { loadOIDNNetwork.mockReset(); vi.restoreAllMocks(); });
 
 describe('per-render denoising', () => {
+  it.each([
+    ['progressive', {}, 'responsive'],
+    ['every-sample', {}, 'throughput'],
+    ['every-sample', {priority: 'responsive'}, 'responsive'],
+  ] as const)('prepares %s OIDN with the requested priority %j', async (schedule, options, expected) => {
+    const {engine} = renderFixture();
+    const network = filter();
+    loadOIDNNetwork.mockResolvedValue(network);
+    try {
+      const render = new Render(engine, {denoiser: {type: 'oidn', schedule, ...options}});
+      await vi.waitFor(() => expect(network.prepareForImage).toHaveBeenCalledWith(render.width, render.height, {priority: expected}));
+    } finally { engine.dispose(); }
+  });
   it('shares identical networks, preserving the other render when one replaces its filter', async () => {
     const {engine} = renderFixture(); const standard = filter(), small = filter();
     loadOIDNNetwork.mockResolvedValueOnce(standard).mockResolvedValueOnce(small);
@@ -40,7 +53,12 @@ describe('per-render denoising', () => {
   });
   it.each(['converged', 'progressive', 'every-sample'] as const)('schedules %s on each independent target', async schedule => {
     const {engine, targets} = renderFixture(); const render = new Render(engine, {maxSamples: 8, denoiser: {type: 'jnlm', schedule}});
-    for (let i = 0; i < 8; i++) {render.refine(); await settle();}
+    for (let i = 0; i < 8; i++) {
+      render.refine();
+      expect(targets[0].setRenderFinished).not.toHaveBeenCalledWith(true);
+      await settle();
+    }
+    expect(targets[0].setRenderFinished).toHaveBeenCalledWith(true);
     expect(render.samples).toBe(8);
     // Progressive filters sample 1, then the final budget within its 500 ms floor.
     expect(targets[0].performDenoise).toHaveBeenCalledTimes(schedule === 'converged' ? 1 : schedule === 'progressive' ? 2 : 8); engine.dispose();
@@ -92,12 +110,7 @@ describe('per-render denoising', () => {
     gpuDone(); await rejection; expect(await next).toBe(7);
     engine.dispose();
   });
-  it('fails soft for OIDN on WebGL', async () => {
-    const {engine} = renderFixture({backend: 'webgl'}); const error = vi.fn(); engine.on('error', error);
-    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
-    try {const render = new Render(engine, {maxSamples: 1, denoiser: {type: 'oidn'}}); await settle(); expect(render.refine()).toBe('finished'); expect(error).not.toHaveBeenCalled(); expect(loadOIDNNetwork).not.toHaveBeenCalled(); expect(warn).toHaveBeenCalledOnce();}
-    finally {engine.dispose(); warn.mockRestore();}
-  });
+
 });
 
 it('composes an invisible render with current display settings before convergence denoising', async () => {
@@ -181,11 +194,12 @@ it('waits for active shared inference before prewarming the same network for ano
 
 
 describe('progressive denoiser schedule', () => {
-  function setup(denoiseMs = 0, maxSamples = 10000, sampleMs = 10) {
+  function setup(denoiseMs = 0, maxSamples = 10000, sampleMs = 10, minDenoisedSamples = 1) {
     let clock = 0;
     vi.spyOn(performance, 'now').mockImplementation(() => clock);
     const {engine, targets} = renderFixture();
     const render = new Render(engine, {maxSamples, denoiser: {type: 'jnlm', schedule: 'progressive'}});
+    render._setProgressiveDenoiseMinSamples(minDenoisedSamples);
     render.refine();
     const target = targets[0], trace = vi.mocked(target.trace).getMockImplementation()!;
     vi.mocked(target.trace).mockImplementation((camera, cap) => { clock += sampleMs; return trace(camera, cap); });
@@ -211,6 +225,12 @@ describe('progressive denoiser schedule', () => {
     const updates = [];
     for (let i = 0; i < 6; i++) updates.push(await nextUpdate());
     expect(updates).toEqual([1, 4, 8, 16, 32, 64]); engine.dispose();
+  });
+  it.each([[4, 100, 4], [8, 100, 8], [8, 3, 3]])('filters at the handoff threshold even for fast samples (%i, cap %i)', async (threshold, cap, expected) => {
+    const {engine, render, nextUpdate} = setup(0, cap, 10, threshold);
+    expect(await nextUpdate()).toBe(expected);
+    render._setProgressiveDenoiseMinSamples(1);
+    engine.dispose();
   });
   it('keeps intermediate updates 500 ms apart when samples arrive quickly', async () => {
     const {engine, nextUpdate} = setup();
@@ -323,7 +343,8 @@ it.each([
   {type: 'oidn', weightsUrl: '/custom.tza', model: 'standard'},
   {type: 'oidn', weightsUrl: '/custom.tza', weightsBaseUrl: '/weights/'},
   {type: 'oidn', aux: false}, {type: 'oidn', hdrTransfer: 'log'},
-  {type: 'oidn', engine: 'bad'}, {type: 'oidn', dynamicTile: {bad: 1}}
+  {type: 'oidn', tiling: 'none'}, {type: 'oidn', priority: 'fast'}, {type: 'oidn', targetSubmitMs: -1},
+  {type: 'oidn', experimental: {engine: 'bad'}}, {type: 'oidn', engine: 'bad'}, {type: 'oidn', dynamicTile: {bad: 1}}
 ])('rejects incompatible OIDN options %j synchronously', options => {
   const {engine} = renderFixture(); const render = new Render(engine, {denoiser: {type: 'jnlm'}}); const before = render.denoiser;
   expect(() => {render.setDenoiser(options as unknown as import('../../src/main').DenoiserOptions);}).toThrow();
@@ -331,13 +352,15 @@ it.each([
 });
 
 it.each([
-  {engine: 'wgsl'}, {precision: 'fp32'}, {dynamicTile: false}, {maxTileSize: 1024},
+  {priority: 'throughput'}, {targetSubmitMs: 8}, {experimental: {engine: 'webnn'}},
+  {engine: 'wgsl'}, {precision: 'fp32'}, {dynamicTile: {targetTileTimeMs: 11}},
   {aux: false}, {hdr: false}, {hdrTransfer: 'log'}, {auxiliaryModelUrls: {albedo: '/a.tza', normal: '/n.tza'}}
 ] as const)('keys the network by implementation option %j', async change => {
   const {engine} = renderFixture(); loadOIDNNetwork.mockImplementation(async () => filter());
-  new Render(engine, {denoiser: {type: 'oidn', weightsUrl: '/custom.tza'}});
-  new Render(engine, {denoiser: {type: 'oidn', weightsUrl: '/custom.tza', ...change}});
-  await settle(); expect(loadOIDNNetwork).toHaveBeenCalledTimes(2); engine.dispose();
+  const a = new Render(engine), b = new Render(engine);
+  await Promise.all([a.setDenoiser({type: 'oidn', weightsUrl: '/custom.tza'}),
+    b.setDenoiser({type: 'oidn', weightsUrl: '/custom.tza', ...change})]);
+  expect(loadOIDNNetwork).toHaveBeenCalledTimes(2); engine.dispose();
 });
 
 it('snapshots mutable URL and nested options and normalizes property order/defaults', async () => {

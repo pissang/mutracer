@@ -28,7 +28,8 @@ fn main() {
             let name = name.strip_suffix(".gz").unwrap();
             let mime = match Path::new(name).extension().and_then(|s| s.to_str()) {
                 Some("html") => "text/html; charset=utf-8",
-                Some("js") => "text/javascript",
+                Some("js" | "mjs") => "text/javascript",
+                Some("wasm") => "application/wasm",
                 Some("css") => "text/css",
                 Some("svg") => "image/svg+xml",
                 Some("webp") => "image/webp",

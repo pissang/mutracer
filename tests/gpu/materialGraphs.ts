@@ -1,3 +1,4 @@
+import {checkMaterialGraphNoise} from './materialGraphNoise.js';
 import {upgradeMaterialXNormalmap} from '../../src/renderer/materialGraph/surface.js';
 import { Engine, Render, Camera, Mesh, OpenPBRMaterial, MaterialGraph, Texture, UdimTexture, createPlaneGeometry } from '../../src/main.js';
 import type { MaterialGraphNode as Node, MaterialGraphInput as Input, MaterialGraphType as Type } from '../../src/main.js';
@@ -38,6 +39,14 @@ export function materialGraphCases() {
             if(!category.startsWith('cell')&&!category.startsWith('worley'))graph.setInput('node','pivot',f(0.5));
             if(category==='fractal3d')graph.setNode({...graph.nodes.find(n=>n.id==='node')!,inputs:{position:edge('pos','vector3'),octaves:{type:'integer',value:3}}});
             rows.push({name:category+'-'+type,graph});
+            // The color conversion drops W. Check the shifted noise sample separately.
+            if (type === 'vector4') {
+                const alpha = new MaterialGraph({nodes: graph.nodes, terminal: graph.terminal});
+                alpha.setNode({id: 'alpha', category: 'extract', type: 'float',
+                    inputs: {in: edge('node', type), index: {type: 'integer', value: 3}}});
+                alpha.setInput('out', 'in', edge('alpha'));
+                rows.push({name: category + '-alpha', graph: alpha});
+            }
         }
     }
     add('dot','dot',{in:dynamic,note:{type:'string',value:'annotation'}});
@@ -127,6 +136,7 @@ export function materialGraphCases() {
     return rows;
 }
 async function run() {
+    await checkMaterialGraphNoise();
     const backend = 'webgpu', engine = new Engine({ backend, canvas: document.createElement('canvas') });
     engine.display.setSize(24, 24);
     const material = new OpenPBRMaterial({ unlit: true, emissionColor: [0.2, 0.4, 0.6], emissionLuminance: 1 });

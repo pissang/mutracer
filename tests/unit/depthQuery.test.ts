@@ -1,7 +1,6 @@
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { renderFixture } from '../helpers/renderPipeline';
 import { packDepthSampleArea, unpackDepthSamples } from '../../src/renderer/depthQuery';
-import { readFloatPixelsAsync } from '../../src/renderer/WebGLReadback';
 
 describe('GPU depth query contract', () => {
   it('maps top-left viewport coordinates to a square bottom-left UV area', () => {
@@ -52,53 +51,5 @@ describe('GPU depth query contract', () => {
     await expect(renderer.readDepthSamples(area)).rejects.toThrow('device lost');
     expect(await renderer.readDepthSamples(area)).toHaveLength(49);
     expect(read).toHaveBeenCalledTimes(2);
-  });
-});
-
-describe('WebGL asynchronous depth readback', () => {
-  afterEach(() => { vi.useRealTimers(); });
-  function context() {
-    const gl = {
-      PIXEL_PACK_BUFFER: 1, PIXEL_PACK_BUFFER_BINDING: 2, STREAM_READ: 3,
-      RGBA: 4, FLOAT: 5, SYNC_GPU_COMMANDS_COMPLETE: 6,
-      WAIT_FAILED: 7, ALREADY_SIGNALED: 8, CONDITION_SATISFIED: 9, TIMEOUT_EXPIRED: 10,
-      createBuffer: vi.fn(() => ({})), getParameter: vi.fn(() => null),
-      bindBuffer: vi.fn(), bufferData: vi.fn(), readPixels: vi.fn(),
-      fenceSync: vi.fn(() => ({})), flush: vi.fn(),
-      clientWaitSync: vi.fn(() => 8), isContextLost: vi.fn(() => false),
-      getBufferSubData: vi.fn((_target: number, _offset: number, data: Float32Array) => data.fill(3)),
-      deleteSync: vi.fn(), deleteBuffer: vi.fn()
-    };
-    return gl;
-  }
-
-  it('does not read CPU data until the fence signals, then releases the PBO', async () => {
-    vi.useFakeTimers();
-    const gl = context();
-    gl.clientWaitSync.mockReturnValueOnce(gl.TIMEOUT_EXPIRED);
-    const promise = readFloatPixelsAsync(gl as unknown as WebGL2RenderingContext, 7, 7, new AbortController().signal);
-    expect(gl.readPixels).toHaveBeenCalledWith(0, 0, 7, 7, gl.RGBA, gl.FLOAT, 0);
-    expect(gl.getBufferSubData).not.toHaveBeenCalled();
-    await vi.advanceTimersByTimeAsync(1);
-    expect(gl.getBufferSubData).not.toHaveBeenCalled();
-    await vi.advanceTimersByTimeAsync(16);
-    expect(await promise).toEqual(new Float32Array(196).fill(3));
-    expect(gl.clientWaitSync).toHaveBeenCalledWith(expect.anything(), 0, 0);
-    expect(gl.deleteSync).toHaveBeenCalledOnce();
-    expect(gl.deleteBuffer).toHaveBeenCalledOnce();
-  });
-
-  it('cancels pending readbacks without reading or leaving a polling timer', async () => {
-    vi.useFakeTimers();
-    const gl = context();
-    const controller = new AbortController();
-    const promise = readFloatPixelsAsync(gl as unknown as WebGL2RenderingContext, 7, 7, controller.signal);
-    const rejected = expect(promise).rejects.toThrow('cancelled');
-    controller.abort();
-    await rejected;
-    expect(gl.getBufferSubData).not.toHaveBeenCalled();
-    expect(gl.deleteSync).toHaveBeenCalledOnce();
-    expect(gl.deleteBuffer).toHaveBeenCalledOnce();
-    expect(vi.getTimerCount()).toBe(0);
   });
 });

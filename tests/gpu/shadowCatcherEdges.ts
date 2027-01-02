@@ -1,11 +1,11 @@
-// Open on a real GPU; ?webgl checks the fallback backend.
+// Open on a real GPU.
 import {Camera, Engine, Mesh, OpenPBRMaterial, Render, createCubeGeometry, createPlaneGeometry} from '../../src/main.js';
 import {checkShadowCatcherLayers} from './shadowCatcherLayers.js';
 
 async function capture() {
   const canvas = document.createElement('canvas');
   document.body.append(canvas);
-  const engine = new Engine({canvas, backend: location.search.includes('webgl') ? 'webgl' : 'webgpu'});
+  const engine = new Engine({canvas, backend: 'webgpu'});
   const render = new Render(engine, {width: 96, height: 80, bounces: 2, bevel: false});
   const plane = new Mesh(createPlaneGeometry(), new OpenPBRMaterial({shadowCatcher: true}));
   const cube = new Mesh(createCubeGeometry(), new OpenPBRMaterial({unlit: true, baseColor: [.18, .3, .6]}));
@@ -26,10 +26,10 @@ async function capture() {
       {name: 'white object', background: [1, 1, 1, 1], object: true},
       {name: 'colored object', background: [.18, .4, .7, 1], object: true},
       {name: 'bloom', background: [1, 1, 1, 1], object: true, bloom: .2},
-      ...(engine.backend === 'webgpu' ? [
+      ...([
         {name: 'HDR', background: [1, 1, 1, 1], hdr: true},
         {name: 'OIDN', background: [1, 1, 1, 1], denoise: true}
-      ] : [])
+      ])
     ];
     for (const entry of cases) {
       Object.assign(engine.display, {toneMappingExposure: entry.exposure ?? 1, bloomIntensity: entry.bloom ?? 0, hdrOutputEnabled: entry.hdr ?? false});

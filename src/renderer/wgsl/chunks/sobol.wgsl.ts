@@ -1,5 +1,5 @@
 import { zSobolPackedPermutations, sobolD1Steps } from '../../sampling.js';
-export default /* wgsl */ `
+export const sobolWgsl = (pixelStride = "u32(rtUniform.outputSize.x)", directSobol = false) => /* wgsl */ `
 const CAMERA_PIXEL = 0u;
 const CAMERA_LENS = 1u;
 const CAMERA_WAVELENGTH = 2u;
@@ -13,6 +13,7 @@ const MEDIUM_DISTANCE = 5u;
 const PHASE_DIRECTION = 6u;
 const RUSSIAN_ROULETTE = 7u;
 const BOUNCE_STRIDE = 64u;
+const ONE_MINUS_EPS = 1.0 - 1.0 / 16777216.0;
 
 // Burley 2020, Practical Hash-based Owen Scrambling, JCGT 9(4).
 // ZSobol digit walk adapted from pbrt-v4 samplers.h (Apache-2.0).
@@ -95,7 +96,14 @@ fn lightDim(candidate: u32, slot: u32) -> u32 {
   }
   return bounceDim(9u + (candidate - 1u) * 3u + slot);
 }
-// Last-domain cache shares the index shuffle and x between scalar/pair reads.
+${directSobol ? /* wgsl */ `// The paired walk can read different dimensions from the beauty path.
+// Evaluate Sobol directly so no last-domain cache spans either traversal.
+fn sample2D(dim: u32) -> vec2f {
+  let pixelID = samplingPixel.x + samplingPixel.y * ${pixelStride};
+  return sobol2D(pixelSampleIndex, sampleSeed(sampleSeed(pixelID, dim), rtUniform.sequenceSeed));
+}
+fn sample1D(dim: u32) -> f32 { return sample2D(dim).x; }
+` : /* wgsl */ `// Last-domain cache shares the index shuffle and x between scalar/pair reads.
 // Its keys also cover test shaders that change pixel/index within an invocation.
 var<private> cachedSampleKey: vec4u;
 var<private> cachedSampleLog: u32;
@@ -106,7 +114,7 @@ var<private> cachedSampleSeed: u32;
 var<private> cachedSample: vec2f;
 fn prepareStructuredSample(dim: u32) {
 
-  let pixelID = samplingPixel.x + samplingPixel.y * u32(rtUniform.outputSize.x);
+  let pixelID = samplingPixel.x + samplingPixel.y * ${pixelStride};
   let key = vec4u(dim, pixelSampleIndex, pixelID, rtUniform.sequenceSeed);
   if (cachedSampleValid && all(cachedSampleKey == key) && cachedSampleLog == rtUniform.zSobolLogSPP) { return; }
   cachedSampleKey = key; cachedSampleLog = rtUniform.zSobolLogSPP;
@@ -140,12 +148,12 @@ fn structuredSample(dim: u32) -> vec2f {
     cachedSample.y = f32(y >> 8u) * (1.0 / 16777216.0);
     cachedSampleYValid = true;
   }
-  return EPS + (1.0 - 2.0*EPS) * cachedSample;
+  return cachedSample;
 }
 fn sample1D(dim: u32) -> f32 {
-  if (SAMPLING_PATTERN == 2) { return EPS + (1.0 - 2.0*EPS)*rand(); }
+  if (SAMPLING_PATTERN == 2) { return min(rand(), ONE_MINUS_EPS); }
   prepareStructuredSample(dim);
-  return EPS + (1.0 - 2.0*EPS) * cachedSample.x;
+  return cachedSample.x;
 }
 fn sample2D(dim: u32) -> vec2f {
   if (SAMPLING_PATTERN == 2) {
@@ -154,16 +162,18 @@ fn sample2D(dim: u32) -> vec2f {
   }
   return structuredSample(dim);
 }
-// Variable traversal counts cannot move any of the structured dimensions.
+`}// Variable traversal counts cannot move any of the structured dimensions.
 fn hashedSample(slot: u32) -> f32 {
   let dim = sampleSeed(sampleSeed(samplingBounce, slot), hashedCounter) | 0x80000000u;
   hashedCounter += 1u;
-  if (SAMPLING_PATTERN == 2) { return EPS + (1.0 - 2.0*EPS)*rand(); }
+  if (SAMPLING_PATTERN == 2) { return min(rand(), ONE_MINUS_EPS); }
   // Variable-count traversal has no spatial ZSobol ordering to preserve.
-  let pixelID = samplingPixel.x + samplingPixel.y * u32(rtUniform.outputSize.x);
+  let pixelID = samplingPixel.x + samplingPixel.y * ${pixelStride};
   let seed = sampleSeed(sampleSeed(pixelID, dim), rtUniform.sequenceSeed);
   let i = owen(pixelSampleIndex, sampleSeed(seed, 0u));
   let x = reverseBits(lkPermute(i, sampleSeed(seed, 1u)));
-  return EPS + (1.0 - 2.0*EPS) * (f32(x >> 8u) * (1.0 / 16777216.0));
+  return f32(x >> 8u) * (1.0 / 16777216.0);
 }
 `;
+
+export default sobolWgsl();

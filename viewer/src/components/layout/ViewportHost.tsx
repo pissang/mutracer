@@ -1,5 +1,6 @@
 import { useLayoutEffect, useRef } from 'react';
 import { createPortal } from 'react-dom';
+import { notifyNativeViewportLayout } from '../../engine/nativeCapabilities';
 import { Viewport } from '../Viewport';
 
 // The viewport renders into one element that moves between layouts (desktop workspace, mobile,
@@ -16,6 +17,7 @@ export function ViewportSlot() {
   useLayoutEffect(() => {
     const element = slot.current!;
     element.appendChild(host);
+    notifyNativeViewportLayout();
     return () => { if (host.parentNode === element) element.removeChild(host); };
   }, []);
   return <div ref={slot} className="viewport-slot" />;

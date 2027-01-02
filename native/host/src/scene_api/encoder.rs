@@ -479,9 +479,7 @@ pub fn material_values(material: &Material) -> serde_json::Map<String, serde_jso
     values
 }
 fn write_floats(w: &mut [u32], at: usize, v: &[f32]) {
-    for (k, v) in v.iter().enumerate() {
-        w[at + k] = v.to_bits();
-    }
+    w[at..at + v.len()].copy_from_slice(bytemuck::cast_slice(v));
 }
 /// Whether geometry `index` keeps its counts and attribute presence, so its
 /// payload can be rewritten in place.
@@ -649,15 +647,33 @@ impl Wire {
     }
     fn append_floats(&mut self, v: &[f32]) -> u32 {
         let o = self.0.len() as u32;
-        self.0.extend(v.iter().map(|v| v.to_bits()));
+        self.0.extend_from_slice(bytemuck::cast_slice(v));
         o
     }
     fn append_bytes(&mut self, v: &[u8]) -> u32 {
         let o = self.0.len() as u32;
-        for b in v.chunks(4) {
-            let mut word = [0; 4];
-            word[..b.len()].copy_from_slice(b);
-            self.0.push(u32::from_le_bytes(word));
+        #[cfg(target_endian = "little")]
+        if let Ok(aligned) = bytemuck::try_cast_slice::<u8, u32>(v) {
+            self.0.extend_from_slice(aligned);
+            return o;
+        }
+        let words = v.len().div_ceil(4);
+        if words > 0 {
+            let start = self.0.len();
+            self.0.resize(start + words, 0);
+            #[cfg(target_endian = "little")]
+            {
+                let dst: &mut [u8] = bytemuck::cast_slice_mut(&mut self.0[start..]);
+                dst[..v.len()].copy_from_slice(v);
+            }
+            #[cfg(not(target_endian = "little"))]
+            {
+                for (dst, b) in self.0[start..].iter_mut().zip(v.chunks(4)) {
+                    let mut word = [0; 4];
+                    word[..b.len()].copy_from_slice(b);
+                    *dst = u32::from_le_bytes(word);
+                }
+            }
         }
         o
     }

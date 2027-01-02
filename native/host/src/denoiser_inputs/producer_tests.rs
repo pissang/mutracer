@@ -133,7 +133,7 @@ pub(super) fn camera_metadata(camera: &[u8], ortho: bool) -> CameraSnapshot {
         } else {
             Projection::Perspective
         },
-        aperture_radius: 0.0,
+        aperture_radius: f[32],
     }
 }
 pub(super) use crate::test_support::read_texture;
@@ -605,6 +605,133 @@ fn real_frame_inputs_match_plane_oracle_and_preserve_path_rng() {
                     "first surface thin={thin}, orthographic={ortho}, normalMapped={normal_mapped}, pattern={pattern}: {hits} oracle hits, identical path RNG/accumulation, color rounding={color_error}"
                 );
             }
+        }
+    }
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+#[ignore = "requires a real Metal GPU"]
+fn metal_first_surface_splits_independent_trace_without_losing_tail_rows() {
+    let _lock = crate::abi_test_lock();
+    let gpu = test_gpu(wgpu::Backends::METAL).unwrap();
+    let size = [520, 515];
+    let mut input = plane(false, true, false);
+    set(&mut input, layout::header::WIDTH, size[0]);
+    set(&mut input, layout::header::HEIGHT, size[1]);
+    let (description, assets) =
+        scene::prepare_frame_inputs(&input, &settings::RenderSettings::default()).unwrap();
+    let source = String::from_utf8(
+        assets[&AssetId::Packet(layout::resource::SOFTWARE_FRAME_SHADER)].clone(),
+    )
+    .unwrap();
+    let camera = &assets[&AssetId::Packet(layout::resource::CAMERA)];
+    let trace = &assets[&AssetId::Packet(layout::resource::TRACE_UNIFORM)];
+    let (scene, _) =
+        GpuScene::new(description, &RenderOptions::default(), &assets, gpu.clone()).unwrap();
+    let producer = FrameProducer::new(&scene, source).unwrap();
+    let mut metadata = super::tests::metadata();
+    metadata.input_extent = size;
+    metadata.output_extent = size;
+    metadata.camera = camera_metadata(camera, true);
+    let mut history = GpuFrameHistory::new(gpu.frame_device, size);
+    let recording = native_completion::Recording::new();
+    let (frame, _) = producer
+        .produce(
+            &scene,
+            &mut history,
+            metadata,
+            GeometrySnapshot::default(),
+            camera,
+            trace,
+        )
+        .unwrap();
+    let batch = recording.finish();
+    GpuDevice::wait(&gpu.device).unwrap();
+    batch.require_success("independent first surface").unwrap();
+    // A live Metal queue can trigger backoff mid-sweep. Require exactly
+    // four cold strips without a signal, and only allow extra strips after
+    // measured pressure, bounded by the smallest legal step. One resolve ends it.
+    use crate::gpu_schedule::{FINE_RAYS, MIN_RAYS, TEMPORAL_BEAUTY};
+    let commands = batch.compute_timings().collect::<Vec<_>>();
+    let (resolve, traces) = commands.split_last().unwrap();
+    assert_ne!(resolve.0, Some(TEMPORAL_BEAUTY));
+    let raster = sampling_batch::dispatch::Raster::new(size, layout::continuation::EDGE as u32);
+    let (mut y, mut rays) = (0, FINE_RAYS);
+    for &(stage, timing) in traces {
+        assert_eq!(stage, Some(TEMPORAL_BEAUTY));
+        assert!(
+            raster.next_strip(&mut y, rays).is_some(),
+            "extra trace after the last row"
+        );
+        if timing.may_reduce_budget() {
+            rays = MIN_RAYS;
+        }
+    }
+    assert!(traces.len() >= 4);
+    let read = |guide| {
+        values(&read_texture(
+            &gpu,
+            &frame.current.resources.guide(guide).unwrap().texture,
+        ))
+    };
+    let depth = read(Guide::LinearDepth);
+    let color = read(Guide::NoisyColor);
+    for y in 0..size[1] {
+        let i = (y * size[0] + size[0] / 2) as usize;
+        assert!((depth[i] - 3.).abs() < 1e-5, "missing hit on row {y}");
+        assert_eq!(color[4 * i + 3], 1., "missing color on row {y}");
+    }
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+#[ignore = "requires real Metal ray queries"]
+fn metal_fragment_hwrt_matches_compute_pixel_by_pixel() {
+    let _lock = crate::abi_test_lock();
+    let _entry = crate::entry_lock();
+    let compute = GpuDevice::with_fragment_request(1, false).unwrap();
+    let fragment = GpuDevice::with_fragment_request(1, true).unwrap();
+    for [width, height] in [[64, 48], [65, 49], [520, 516], [521, 515]] {
+        let mut input = plane(false, true, false);
+        set(&mut input, layout::header::WIDTH, width);
+        set(&mut input, layout::header::HEIGHT, height);
+        let (mut description, mut assets, _) = scene::prepare_retained(&input, true).unwrap();
+        description.hwrt = Some(
+            hardware::capture_from_resources(
+                &mut assets,
+                description.native_layout.as_ref().unwrap(),
+            )
+            .unwrap(),
+        );
+        let run = |gpu: &GpuDevice, fragment: bool| {
+            let (scene, mut target) = GpuScene::new(
+                description.clone(),
+                &RenderOptions {
+                    flags: 4,
+                    ..Default::default()
+                },
+                &assets,
+                gpu.clone(),
+            )
+            .unwrap();
+            assert_eq!(scene.pipeline.fragment(), fragment);
+            scene.add_samples(&mut target, 1).unwrap();
+            scene.add_samples(&mut target, 3).unwrap();
+            (0..4)
+                .map(|kind| scene.read_target(&target, kind).unwrap())
+                .collect::<Vec<_>>()
+        };
+        let expected = run(&compute, false);
+        let actual = run(&fragment, true);
+        assert!(values(&expected[0]).chunks_exact(4).any(|p| p[0] > 0.));
+        for (kind, (a, b)) in expected.iter().zip(&actual).enumerate() {
+            assert_eq!(a.len(), b.len());
+            let mismatch = a
+                .chunks_exact(16)
+                .zip(b.chunks_exact(16))
+                .position(|(p, q)| p != q);
+            assert_eq!(mismatch, None, "{width}x{height} output {kind}");
         }
     }
 }

@@ -13,16 +13,19 @@ A tuning checklist. Each item links to the page with the details.
 - `clamping` removes fireflies at the cost of bias; use the smallest value
   that works.
 
+For offline stills, [`adaptiveSampling: true`](./api.md#convergeoptions) spends
+more samples on noisy areas at the same average budget. Try `roulette: 'sqrt'`
+for dim indirect light. Both can increase render time.
+
 ## Responsiveness
 
 - Use a preview Render with cheaper quality and optional adaptiveResolution:
   `{targetFrameMs: 20, minScale: .25}`, plus resolutionScale .5. Choose it during
   motion and configure final.fallback once; see [progressive rendering](./progressive-rendering.md).
 - `timeBudgetMs` (default 21) targets each render's tile cost. Raise it for exports.
-- `batchSamples` lets a still render use the whole GPU instead of one sample per
-  display frame; enable it with `RenderLoop({final: {batchSamples: true}})`. In your
-  own loop, a larger `timeBudgetMs` batches more per call but delays the first
-  preview after an edit. See [sample batching](./progressive-rendering.md#sample-batching).
+- Use `new RenderLoop(engine, {final: {batchSamples: true}})` to trace several
+  samples per display frame. In a custom loop, a larger `timeBudgetMs` can
+  delay the first preview after an edit. See [sample batching](./progressive-rendering.md#sample-batching).
 - For exports, `render.converge` with `targetBatchTimeMs` adapts batch sizes
   to the GPU; omit `previewIntervalMs` for maximum throughput.
 
@@ -63,7 +66,10 @@ See [scene updates](./updates.md) for the cost of each kind of edit.
 
 - Prefer `RectLight` and `SphereLight` to small emissive meshes: analytic
   lights are sampled directly and converge faster.
-- Scenes with many lights benefit from more `directLightCandidates` (WebGPU).
+- MuTracer uses [spatial light sampling](./api.md#engine) by default with
+  32 or more active analytic lights. Try `lightSampling: 'alias'` for tightly
+  grouped lights. [`directLightCandidates: 'auto'`](./api.md#render) adjusts
+  the work per sample to the scene lighting.
 - A bright, small sun in an environment map is importance sampled, but a
   `DirectionalLight` is cleaner when the sun is the key light.
 

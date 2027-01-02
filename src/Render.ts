@@ -1,33 +1,32 @@
-import {AOV_KINDS, DISPLAY_AOV_SAMPLE_CAP, isCenterAov, type AovKind} from './renderer/aov.js';
-import {aovMask} from './renderer/aov.js';
+import {usesOIDNGuides, validateCustomGuides} from './renderer/denoisingGuides.browser.js';
+import {previewJitter, usesPreviewJitter, type PreviewJitter} from './renderer/previewJitter.js';
+import {cameraApertureRadius} from './renderer/cameraLens.js';
+import {aovMask, AOV_KINDS, DISPLAY_AOV_SAMPLE_CAP, isCenterAov, type AovKind} from './renderer/aov.js';
 import {displayAovKind} from './renderer/aovDisplay.js';
-import type {DisplayChannel} from './renderer/RenderingPipeline.js';
+import type {AlphaBlendStrategy, DisplayChannel} from './renderer/RenderingPipeline.js';
 import { Events } from './util/events.js';
 import type Engine from './Engine.js';
 import type Camera from './scene/Camera.js';
 import { cameraSnapshot } from './renderer/cameraSnapshot.js';
-import type { AlphaBlendStrategy } from './renderer/RenderingPipeline.js';
-import { collectTraceSettings, imageSettingsKey } from './settings/render.js';
+import { collectTraceSettings, imageSettingsKey, traceSchema } from './settings/render.js';
 import type { SamplingPattern } from './renderer/sampling.js';
 import type { RenderTarget, TraceSettings } from './renderer/renderPipeline.js';
-import type {DenoiserHandle} from './renderer/denoiser.js';
-import type {OwnedDenoiser} from './renderer/ownedDenoiser.js';
-import type { OIDNModel, OIDNEngine, OIDNPrecision, OIDNHDRTransfer, OIDNDynamicTileSetting, OIDNAuxiliaryModelUrls } from './oidn.js';
+import {oidnImageOptions, type DenoiserHandle} from './renderer/denoiser.js';
+import {acquireOIDN, type OwnedDenoiser} from './renderer/ownedDenoiser.js';
+import {OIDN_OPTION_KEYS, oidnDenoiserKey, snapshotOIDNOptions, validateOIDNOptions, type OIDNFilterOptions} from './oidnOptions.js';
 import { DEFAULT_JNLM_OPTIONS, createJNLMDenoiser, type JNLMOptions } from './renderer/jnlm.js';
-import type { OfflineAdaptiveSamplingOptions, OfflineVarianceHistory } from './renderer/OfflineAdaptiveSampling.js';
-import { nextPreviewScale } from './renderer/util.js';
+import {commonSamples, fixedTargets, maximumCount} from './renderer/fixedBudget.js';
+import {OfflineBatch, waitForTraceProgress, type RefineOptions, type ConvergeOptions, type ConvergeResult} from './renderer/convergence.js';
+import {expandOfflineSampleTiles, type OfflineSampleTiles} from './renderer/OfflineAdaptiveSampling.js';
+import { PreviewScaleHistory } from './renderer/previewScaleHistory.js';
+import {nextProgressiveDenoiseTarget} from './renderer/progressiveScheduler.js';
 import {scheduleFrame} from './util/frame.js';
+import {rasterWindow, validateRegion, WEBGPU_RASTER_ALIGNMENT, windowProjection} from './renderer/rasterWindow.js';
 
 /** Complete-sample notification, including the backend's measured sample time. */
 export interface SampleEvent { samples: number; isFirstFrame: boolean; frameTimeMs: number; }
 /** State of one independent accumulation. Default preparing. */
 export type RenderStatus = 'preparing' | 'compiling' | 'converging' | 'denoising' | 'finished' | 'error';
-/** Execution overrides for one refine call; accumulated samples are retained. */
-export interface RefineOptions {
-  /** Batch several samples in this call. Default this render's batchSamples. */ batchSamples?: boolean;
-  /** @deprecated Use refineUntil; this option will be removed in a later release. Positive finite WebGPU queue budget in milliseconds; capped by timeBudgetMs, ignored on WebGL. Default timeBudgetMs. */ targetBatchTimeMs?: number;
-  /** @deprecated Use refineUntil; this option will be removed in a later release. Leave the displayed image unchanged, for calls between display frames; the next presentation or pixel read updates it once with every new sample. Ignored on WebGL. Default false. */ deferResolve?: boolean;
-}
 /** When a render filters its complete samples. Default converged. */
 export type DenoiseSchedule = 'converged' | 'progressive' | 'every-sample';
 /** Caller-owned WebGPU filter. Render/Engine never dispose it; calls on one engine are serialized. */
@@ -48,56 +47,37 @@ export interface DenoiseInput {
   /** Read-only resolved world-space RGB normal encoded as averaged normal*.5+.5, without renormalizing; alpha 1 for a valid surface, otherwise zero RGBA. Same packing/usage as albedo. */ normal: GPUBuffer;
   /** Write linear HDR RGB here. Same packing/usage as color; alpha is ignored and original path coverage is retained. */ output: GPUBuffer;
 }
-/** Third-party WebGPU filter; ignored with one warning on WebGL. */
+/** Third-party WebGPU filter. */
 export interface CustomDenoiserOptions {
+  /** Use OIDN reflection and transmission guides for albedo and normal. Default false. */
+  oidnGuides?: boolean;
   /** Optional AOV inputs; automatically enables their passes for this render. Default []. */ aovs?: readonly AovKind[];
   /** Required implementation selector. */ type: 'custom';
   /** Required caller-owned instance, keyed by object identity; never serialized or released by Render/Engine. */ denoiser: Denoiser;
   /** When to filter complete samples. Default converged. */ schedule?: DenoiseSchedule;
 }
-/** Built-in joint non-local means filter on both backends. WebGPU loads the filter on first use. */
+/** Built-in joint non-local means filter, loaded on first use. */
 export interface JNLMDenoiserOptions extends JNLMOptions {
   /** Required implementation selector. */ type: 'jnlm';
   /** When to filter complete samples. Default converged. */ schedule?: DenoiseSchedule;
 }
-/** Loading and execution options shared by both OIDN network sources. */
-interface OIDNSettings {
+/** OIDN configuration on WebGPU: choose a packaged model or an explicit network URL. */
+export type OIDNDenoiserOptions = OIDNFilterOptions & {
   /** Required implementation selector. */ type: 'oidn';
   /** When to filter complete samples. Default converged. */ schedule?: DenoiseSchedule;
-  /** Override albedo and normal prefilter networks. Default packaged filters for cleanAuxLarge, otherwise undefined. */ auxiliaryModelUrls?: OIDNAuxiliaryModelUrls;
-  /** Execution backend. Default auto (native WGSL unless WebNN is selected). */ engine?: OIDNEngine;
-  /** WGSL precision. Default auto (fp16 when shader-f16 is available). */ precision?: OIDNPrecision;
-  /** Adaptive tile controller. Default enabled with minTileSize 256, initialTileSize 432, targetTileTimeMs 16, adjustmentStep 16. */ dynamicTile?: OIDNDynamicTileSetting;
-  /** Maximum OIDN output tile edge in pixels. Default `512`. */ maxTileSize?: number;
-  /** Abort weight downloads. Default undefined; does not distinguish cached networks. */ signal?: AbortSignal;
-}
-/** OIDN configuration on WebGPU: choose a packaged model or an explicit network URL. */
-export type OIDNDenoiserOptions = OIDNSettings & (
-  | {
-    /** Packaged network. Default standard. */ model?: OIDNModel;
-    /** Weight directory override. Default bundled standard/small assets and CDN large weights. */ weightsBaseUrl?: string | URL;
-    weightsUrl?: never; aux?: never; hdr?: never; hdrTransfer?: never;
-  }
-  | {
-    /** Custom network file. Required in this branch; failures never fall back to CDN. */ weightsUrl: string | URL;
-    /** Custom model consumes albedo and normal. Default true. */ aux?: boolean;
-    /** Custom model consumes HDR color. Default true. */ hdr?: boolean;
-    /** Custom model HDR encoding. Default pu. */ hdrTransfer?: OIDNHDRTransfer;
-    model?: never; weightsBaseUrl?: never;
-  }
-);
+};
 /** Assign a complete configuration, or null to disable denoising. The type selector is required. */
 export type DenoiserOptions = JNLMDenoiserOptions | OIDNDenoiserOptions | CustomDenoiserOptions;
 
 /** Optional caustic estimators. All are disabled by default; WebGPU loads their passes on first use. Both fall back to path tracing when a smooth caster has stochastic blend coverage. */
 export interface CausticSettings {
-  /** WebGPU progressive photon mapping; ignored on WebGL. Used alone, it can reduce denoising blotches on directly visible receivers, with noisier raw output. Default `false`. */
+  /** WebGPU progressive photon mapping. Used alone, it can reduce denoising blotches on directly visible receivers, with noisier raw output. Default `false`. */
   photonMapping?: boolean | {
     /** Emitted photons per batch; 28 bytes per photon plus up to 13 MiB of overhead. Positive finite values are rounded to at least 1 and reduced to fit device limits and a 128 MiB batch budget; other values use the default. Default pixel count / 4, at most 262144. */ photonsPerSample?: number;
     /** Positive first-batch gather radius in scene units, independent of photonsPerSample; shrinks as batches accumulate. Default 3% of the caster bounding sphere radius. */ initialRadius?: number;
   };
   /**
-   * WebGPU light tracing for directly visible caustic paths; ignored on WebGL.
+   * WebGPU light tracing for directly visible caustic paths.
    * Default `false`.
    */ lightTracing?: boolean | {
     /** Emitted photons per sample, rounded to a positive integer and capped by the device dispatch limit. Default pixel count / 4. */
@@ -108,23 +88,20 @@ export interface CausticSettings {
 /** Optional per-render execution and image-quality settings. */
 export interface RenderSettings {
   /** Optional surface outputs. Default []; disabled outputs allocate no AOV resources. */ aovs?: readonly AovKind[];
-  /** AOV dimensions. Default render; display traces AOVs at the canvas size with at most 4 samples (aovSamples above 4 have no effect) on WebGPU, falls back with one warning on WebGL, and rejects fixed-size renders. Output definitions do not depend on this setting. */ aovResolution?: 'render' | 'display';
+  /** AOV dimensions. Default render; display traces AOVs at the canvas size with at most 4 samples (aovSamples above 4 have no effect) and rejects fixed-size renders. Output definitions do not depend on this setting. */ aovResolution?: 'render' | 'display';
   /** Independent accumulated AOV sample cap, positive integer. Default 16; display-resolution accumulation stops at 4. Center outputs use one sample. */ aovSamples?: number;
   /** Maximum complete samples. Default 2048. */ maxSamples?: number;
   /**
-   * Maximum scattering depth, rounded and clamped to [1, 50] on WebGPU or
-   * [1, 20] on WebGL (NaN becomes 1).
-   * Complete caustic light-to-camera paths can be longer than this depth.
+   * Maximum scattering depth, rounded and clamped to [1, 50] (NaN becomes 1). The first surface is depth 0; alpha
+   * skips do not add depth. Complete caustic light-to-camera paths can be longer than this depth.
    * Total path events, including transmission and alpha skips, are capped at 50
-   * on WebGPU or 20 on WebGL, and at three times this depth.
-   * Intel Mac WebGL uses min(depth, 3), doubled
-   * for scenes with transmission or alpha, with its existing early termination.
-   * Default 3.
+   * and at three times this depth. Default 3.
    */ bounces?: number;
   /** Radiance clamp; 0 disables it. Default 0. */ clamping?: number;
   /** Sampling sequence. Default sobol. */ samplingPattern?: SamplingPattern;
   /** Caustic estimators. All are disabled by default. */ caustics?: CausticSettings;
-  /** Light candidates per vertex; WebGPU only, ignored on WebGL. Default 4. */ directLightCandidates?: number;
+  /** WebGPU light candidates per vertex. Use 1–16 or 'auto' to select by scene lighting. Default 4. */ directLightCandidates?: number | 'auto';
+  /** WebGPU direct lighting samples per camera ray through fog. Use 1–4 or 'auto' for 1–2 by optical thickness. Default 2. */ volumeLightSamples?: number | 'auto';
   /** Rounded material edges. Default true. */ bevel?: boolean;
   /** Bevel neighborhood probes, clamped to 1–32. Default 8. */ bevelSamples?: number;
   /** Wavelength paths per dispersion sample, each carrying one RGB channel. Default 3; 1 selects one random channel. */ dispersionWavelengths?: 1 | 3;
@@ -138,123 +115,77 @@ export interface RenderSettings {
   /** Single-level fallback on the same engine. Default null. */ fallback?: Render | null;
   /** Denoising configuration. Default null. */ denoiser?: DenoiserOptions | null;
 }
+/** Rectangle in full-frame pixels, measured from the top-left corner. */
+export interface RenderRegion {
+  /** Left edge in pixels, an integer >= 0. Required. */ x: number;
+  /** Top edge in pixels, an integer >= 0. Required. */ y: number;
+  /** Width in pixels, a positive integer. Required. */ width: number;
+  /** Height in pixels, a positive integer. Required. */ height: number;
+}
 /** Constructor options: fixed dimensions and canvas-relative scale are mutually exclusive. */
 export type RenderOptions = RenderSettings & (
-  | { /** Fixed width in pixels, paired with height. */ width: number; /** Fixed height in pixels, paired with width. */ height: number; resolutionScale?: never }
-  | { /** Canvas-relative resolution scale. Default 1. */ resolutionScale?: number; width?: never; height?: never }
+  | {
+    /** Full frame width in pixels, paired with height. */ width: number;
+    /** Full frame height in pixels, paired with width. */ height: number;
+    /** Sub-window to return; defaults to undefined (the full frame). */ region?: RenderRegion;
+    resolutionScale?: never;
+  }
+  | { /** Canvas-relative resolution scale. Default 1. */ resolutionScale?: number; width?: never; height?: never; region?: never }
 );
-/** Deterministic offline execution options. */
-export interface ConvergeOptions {
-  /** Final complete-sample budget. Required. */ samples: number;
-  /** Camera override for this output only, copied on entry. Default committed engine camera. */ camera?: Camera;
-  /** Two-stage variance sampling; WebGPU only, ignored on WebGL. First use loads its shader. Default undefined. */ adaptiveSampling?: Omit<OfflineAdaptiveSamplingOptions, 'maxSamples'>;
-  /** Deterministic sequence base. Default 0. */ sampleSequenceOffset?: number;
-  /** Maximum samples per submission batch. Default 8. */ samplesPerBatch?: number;
-  /** WebGPU target batch completion time in milliseconds. Default undefined (fixed batch size). */ targetBatchTimeMs?: number;
-  /** Delay between intermediate resolved images in milliseconds. Default undefined (resolve only at the end). */ previewIntervalMs?: number;
-  /** Batch progress callback. Default undefined. */ onProgress?: (progress: {stage: 'pilot' | 'final' | 'denoising'; samples: number; targetSamples: number}) => void;
-  /** Cancels the task. Default undefined. */ signal?: AbortSignal;
-  /** Timeout per stage in milliseconds. Default 600000. */ timeoutMs?: number;
-}
-/** Result of deterministic offline convergence. */
-export interface ConvergeResult {
-  samples: number; averageSamplesPerPixel: number; pilotSamples: number;
-  varianceHistory?: OfflineVarianceHistory; adaptiveSampling: boolean;
-}
-
-let oidnModule: Promise<typeof import('./renderer/oidnNetwork.js')> | undefined;
-const loadOIDN = () => oidnModule ??= import('./renderer/oidnNetwork.js');
+export type {RefineOptions, ConvergeOptions, ConvergeResult} from './renderer/convergence.js';
 
 function validateDenoiserOptions(options: DenoiserOptions) {
   if (!options || typeof options !== 'object' || (options.type !== 'jnlm' && options.type !== 'oidn' && options.type !== 'custom')) throw new Error('Denoiser type must be jnlm, oidn or custom.');
   const allowed = options.type === 'jnlm'
     ? ['type', 'schedule', ...Object.keys(DEFAULT_JNLM_OPTIONS)]
-    : options.type === 'custom' ? ['type', 'schedule', 'denoiser', 'aovs']
-    : ['type', 'schedule', 'model', 'weightsBaseUrl', 'weightsUrl', 'aux', 'hdr', 'hdrTransfer', 'auxiliaryModelUrls', 'engine', 'precision', 'dynamicTile', 'maxTileSize', 'signal'];
+    : options.type === 'custom' ? ['type', 'schedule', 'denoiser', 'aovs', 'oidnGuides']
+    : ['type', 'schedule', ...OIDN_OPTION_KEYS];
   for (const key of Object.keys(options)) if (!allowed.includes(key)) throw new Error(`Denoiser field ${key} does not belong to ${options.type}.`);
   if (options.schedule !== undefined && !['converged', 'progressive', 'every-sample'].includes(options.schedule)) throw new Error('Unknown denoise schedule.');
   if (options.type === 'jnlm') createJNLMDenoiser(options);
   else if (options.type === 'custom') {
+    validateCustomGuides(options);
     aovMask(options.aovs ?? []);
     if (!options.denoiser || typeof options.denoiser !== 'object' || typeof options.denoiser.denoise !== 'function' || (options.denoiser.prepare !== undefined && typeof options.denoiser.prepare !== 'function')) throw new Error('Custom denoiser must implement denoise and optional prepare.');
   } else {
-    if (options.weightsUrl !== undefined) {
-      if (options.model !== undefined || options.weightsBaseUrl !== undefined) throw new Error('weightsUrl is mutually exclusive with model and weightsBaseUrl.');
-    } else if (options.aux !== undefined || options.hdr !== undefined || options.hdrTransfer !== undefined) throw new Error('aux, hdr and hdrTransfer require weightsUrl.');
-    for (const key of ['weightsUrl', 'weightsBaseUrl'] as const) if (options[key] !== undefined && !isURL(options[key])) throw new Error(`${key} must be a nonempty string or URL.`);
-    if (options.auxiliaryModelUrls !== undefined) {
-      const urls = options.auxiliaryModelUrls;
-      if (!urls || !isURL(urls.albedo) || !isURL(urls.normal) || Object.keys(urls).some(key => !['albedo', 'normal'].includes(key))) throw new Error('auxiliaryModelUrls requires only albedo and normal URLs.');
-    }
-    for (const [key, values] of [['engine', ['auto', 'wgsl', 'webnn']], ['precision', ['auto', 'fp32', 'fp16']], ['hdrTransfer', ['pu', 'log']]] as const) {
-      if (options[key] !== undefined && !(values as readonly string[]).includes(options[key]!)) throw new Error(`Unknown OIDN ${key}.`);
-    }
-    for (const key of ['aux', 'hdr'] as const) if (options[key] !== undefined && typeof options[key] !== 'boolean') throw new Error(`${key} must be boolean.`);
-    if (options.dynamicTile !== undefined && typeof options.dynamicTile !== 'boolean') {
-      if (!options.dynamicTile || typeof options.dynamicTile !== 'object') throw new Error('dynamicTile must be boolean or tile settings.');
-      for (const [key, value] of Object.entries(options.dynamicTile)) {
-        if (!['minTileSize', 'initialTileSize', 'targetTileTimeMs', 'adjustmentStep'].includes(key) || (value !== undefined && (typeof value !== 'number' || !Number.isFinite(value) || value <= 0))) throw new Error(`Invalid dynamicTile ${key}.`);
-      }
-    }
-    if (options.model !== undefined && !['standard', 'small', 'cleanAuxLarge'].includes(options.model)) throw new Error('Unknown OIDN model.');
-    if (options.maxTileSize !== undefined && (!Number.isInteger(options.maxTileSize) || options.maxTileSize < 1)) throw new Error('maxTileSize must be a positive integer.');
+    validateOIDNOptions(options);
   }
 }
-
-function isURL(value: unknown): value is string | URL { return (typeof value === 'string' && value.length > 0) || value instanceof URL; }
 
 // Snapshot nested values too, so application edits cannot silently change a cache key.
 function snapshotDenoiserOptions(options: DenoiserOptions): Readonly<DenoiserOptions> {
   if (options.type === 'custom') return Object.freeze({...options,aovs:Object.freeze([...(options.aovs ?? [])])});
   if (options.type !== 'oidn') return Object.freeze({...options});
-  const next: OIDNDenoiserOptions = {...options};
-  if (options.weightsBaseUrl !== undefined) next.weightsBaseUrl = String(options.weightsBaseUrl);
-  if (options.weightsUrl !== undefined) next.weightsUrl = String(options.weightsUrl);
-  if (options.auxiliaryModelUrls !== undefined) next.auxiliaryModelUrls = Object.freeze({albedo: String(options.auxiliaryModelUrls.albedo), normal: String(options.auxiliaryModelUrls.normal)});
-  if (typeof options.dynamicTile === 'object') next.dynamicTile = Object.freeze({...options.dynamicTile});
-  return Object.freeze(next);
+  return snapshotOIDNOptions(options);
 }
 
 function denoiserKey(options: Readonly<DenoiserOptions>): string | Denoiser {
   if (options.type === 'custom') return options.denoiser;
   if (options.type === 'jnlm') return JSON.stringify({type: 'jnlm', ...Object.fromEntries(Object.entries(DEFAULT_JNLM_OPTIONS).map(([key, value]) => [key, options[key as keyof JNLMOptions] ?? value]))});
-  const tile = options.dynamicTile;
-  return JSON.stringify({type: 'oidn',
-    ...(options.weightsUrl === undefined ? {model: options.model ?? 'standard', weightsBaseUrl: options.weightsBaseUrl?.toString()} : {weightsUrl: String(options.weightsUrl), aux: options.aux ?? true, hdr: options.hdr ?? true, hdrTransfer: options.hdrTransfer ?? 'pu'}),
-    auxiliaryModelUrls: options.auxiliaryModelUrls && {albedo: String(options.auxiliaryModelUrls.albedo), normal: String(options.auxiliaryModelUrls.normal)},
-    maxTileSize: options.maxTileSize, engine: options.engine ?? 'auto', precision: options.precision ?? 'auto',
-    dynamicTile: tile === false ? false : {minTileSize: typeof tile === 'object' ? tile.minTileSize ?? 256 : 256,
-      initialTileSize: typeof tile === 'object' ? tile.initialTileSize ?? 432 : 432,
-      targetTileTimeMs: typeof tile === 'object' ? tile.targetTileTimeMs ?? 16 : 16,
-      adjustmentStep: typeof tile === 'object' ? tile.adjustmentStep ?? 16 : 16}
-  });
+  return oidnDenoiserKey(options);
 }
 
 /** One independently configured image and its accumulation, owned by an engine. */
 export default class Render {
   /** Enabled surface outputs. Default []; readPixels rejects outputs not enabled here. */ aovs: readonly AovKind[] = [];
-  /** AOV dimensions. Default render; display traces AOVs at the canvas size with at most 4 samples on WebGPU, falls back on WebGL, and rejects fixed-size renders. Output definitions do not depend on this setting. */ aovResolution: 'render' | 'display' = 'render';
-  private _warnedAovResolution = false;
+  /** AOV dimensions. Default render; display traces AOVs at the canvas size with at most 4 samples and rejects fixed-size renders. Output definitions do not depend on this setting. */ aovResolution: 'render' | 'display' = 'render';
   /** Independent accumulated AOV sample cap. Default 16; display-resolution accumulation stops at 4. Center outputs use one sample. */ aovSamples = 16;
   /** Maximum complete samples. Default 2048. */ maxSamples = 2048;
   /**
-   * Maximum scattering depth, rounded and clamped to [1, 50] on WebGPU or
-   * [1, 20] on WebGL (NaN becomes 1).
-   * Complete caustic light-to-camera paths can be longer than this depth.
+   * Maximum scattering depth, rounded and clamped to [1, 50] (NaN becomes 1). The first surface is depth 0; alpha
+   * skips do not add depth. Complete caustic light-to-camera paths can be longer than this depth.
    * Total path events, including transmission and alpha skips, are capped at 50
-   * on WebGPU or 20 on WebGL, and at three times this depth.
-   * Intel Mac WebGL uses min(depth, 3), doubled
-   * for scenes with transmission or alpha, with its existing early termination.
-   * Default 3.
+   * and at three times this depth. Default 3.
    */ bounces = 3;
   /** Per-sample radiance clamp; 0 disables it. Default 0. */ clamping = 0;
   /** Sampling sequence. Default sobol. */ samplingPattern: SamplingPattern = 'sobol';
   /** Caustic estimators. Default undefined (all disabled). */ caustics?: CausticSettings;
-  /** WebGPU light candidates per vertex; ignored on WebGL. Default 4. */ directLightCandidates = 4;
+  /** WebGPU light candidates per vertex. Use 1–16 or 'auto' to select by scene lighting. Default 4. */ directLightCandidates: number | 'auto' = 4;
+  /** WebGPU direct lighting samples per camera ray through fog. Use 1–4 or 'auto' for 1–2 by optical thickness. Default 2. */ volumeLightSamples: number | 'auto' = traceSchema.volumeLightSamples.default;
   /** Rounded material edges. Default true. */ bevel = true;
   /** Bevel probes, clamped to 1–32. Default 8. */ bevelSamples = 8;
   /** Dispersion wavelengths per sample. Default 3. */ dispersionWavelengths: 1 | 3 = 3;
-  /** WebGPU primary-ray alpha policy; ignored on WebGL. Default stochastic. */ alphaBlendStrategy: AlphaBlendStrategy = 'stochastic';
+  /** WebGPU primary-ray alpha policy. Default stochastic. */ alphaBlendStrategy: AlphaBlendStrategy = 'stochastic';
   /** Minimum transmissive path alpha. Default 1. Changing it restarts this render. */ transmissiveOutputAlphaMin = 1;
   /** Execution budget in milliseconds. Default 21. */ timeBudgetMs = 21;
   /** Maximum tile grid size per sample, rounded up to a rectangular grid. Fewer tiles make each tile larger; this does not cap work per frame or refine call. Default Infinity. */ maxTiles = Infinity;
@@ -286,10 +217,9 @@ export default class Render {
   /** Frozen configuration snapshot. Default null. Change it with {@link Render.setDenoiser}. */
   get denoiser(): Readonly<DenoiserOptions> | null { return this._denoiserOptions; }
   /**
-   * Replaces the denoising configuration; null disables denoising. Invalid options throw synchronously
-   * before replacing any state. Resolves when the filter is ready to use (after OIDN weights load) or this
-   * configuration is replaced; rejects when loading fails. An equal configuration returns the current
-   * promise without reloading.
+   * Pass null to disable denoising. Invalid options throw synchronously and preserve the current filter.
+   * Resolves when ready or replaced. Loading failures reject. Equal settings reuse the current promise.
+   * Switching between OIDN and standard guides restarts accumulation.
    */
   setDenoiser(options: DenoiserOptions | null): Promise<void> {
     if (options !== null) validateDenoiserOptions(options);
@@ -297,6 +227,7 @@ export default class Render {
     const current = this._denoiserOptions;
     if (current === null && next === null) return this._denoiserReady;
     if (next && current && denoiserKey(next) === denoiserKey(current)
+      && usesOIDNGuides(next) === usesOIDNGuides(current)
       && (next.type !== 'custom' || current.type === 'custom' && aovMask(next.aovs ?? [])===aovMask(current.aovs ?? []))
       && next.schedule === current.schedule && (next.type !== 'oidn' ||
         (current.type === 'oidn' && next.signal === current.signal))) return this._denoiserReady;
@@ -305,6 +236,11 @@ export default class Render {
   }
   private _denoiserReady: Promise<void> = Promise.resolve();
   private _fixed?: {width: number; height: number};
+  /** Fixed output rectangle in full-frame pixels. Default undefined (the full frame). */
+  get region(): Readonly<RenderRegion> | undefined { return this._region; }
+  private readonly _region?: Readonly<RenderRegion>;
+  private _regionReplay = false;
+  private _raster?: ReturnType<typeof rasterWindow>;
   private _target?: RenderTarget;
   private _status: RenderStatus = 'preparing';
   private _disposed = false;
@@ -321,7 +257,7 @@ export default class Render {
   private _sampleScale = 1;
   private _frameScale = 1;
   private _adaptiveFrames = new Set<() => void>();
-  private _adaptiveFastFrames = 0;
+  private readonly _adaptiveHistory = new PreviewScaleHistory();
   private _events = new Events<{sample: SampleEvent}>();
   /** Owning engine. */ get engine(): Engine { return this._engine; }
   /** Whether inference is queued or running, including intermediate updates. Default false. */ get denoising(): boolean { return !!this._denoisePending; }
@@ -329,14 +265,23 @@ export default class Render {
   on(event: 'sample', listener: (value: SampleEvent) => void): () => void { return this._events.on(event, listener); }
   private _filter?: OwnedDenoiser | Extract<DenoiserHandle, {kind: 'custom'}>;
   private _filterKey: string | Denoiser = '';
-  private _warnedWebGPUFilter = false;
   private _denoiseController?: AbortController;
   private _filterRevision = 0;
   private _filterPending?: Promise<void>;
+  private _temporalAovs?: readonly AovKind[];
+  private _lastPreviewJitter?: PreviewJitter;
+  private _temporalOptions?: {reflectionMotion?: boolean; oidn?: boolean; jitter?: boolean; viewportGuides?: boolean; nextOffset?: number};
+  private _lastConvergeCamera?: Camera;
+  private _lastSequenceOffset?: number;
+  private _lastSampleTiles?: OfflineSampleTiles;
+  private _temporalFrameSequence = 0;
   private _denoiseRevision = 0;
   private _denoisePending?: Promise<void>;
   private _denoisedSamples = 0;
   private _lastDenoiseTime = 0;
+  private _progressiveDenoiseMinSamples = 1;
+  /** @internal Minimum progressive filter samples while an integration holds a preview. */
+  _setProgressiveDenoiseMinSamples(samples: number) { this._progressiveDenoiseMinSamples = samples; }
   private _warnedDenoisedReadback = false;
   /** @internal */ readonly _engine: Engine;
 
@@ -347,7 +292,11 @@ export default class Render {
       if ('resolutionScale' in options || !Number.isInteger(options.width) || !Number.isInteger(options.height) || options.width! < 1 || options.height! < 1) throw new Error('Provide positive integer width and height, or resolutionScale, exclusively.');
       this._fixed = {width: options.width!, height: options.height!};
     }
-    const {width: _width, height: _height, resolutionScale, fallback, denoiser, allowMultipleSamplesPerFrame, ...settings} = options;
+    const {width: _width, height: _height, resolutionScale, region, fallback, denoiser, allowMultipleSamplesPerFrame, ...settings} = options;
+    if (region !== undefined) {
+      if (!this._fixed) throw new Error('region requires fixed width and height.');
+      this._region = validateRegion(region, this._fixed);
+    }
     Object.assign(this, settings);
     if (settings.batchSamples === undefined && allowMultipleSamplesPerFrame !== undefined) this.batchSamples = allowMultipleSamplesPerFrame;
     if (resolutionScale !== undefined) this.resolutionScale = resolutionScale;
@@ -356,9 +305,11 @@ export default class Render {
     engine._register(this);
     if (denoiser) void this.setDenoiser(denoiser).catch(error => this._engine._notifyError(error));
   }
-  /** Output width: exact for fixed renders; otherwise the target width, or the requested width before allocation. */ get width() { return this._fixed?.width ?? (this._target?.getMemory().width || this._size().width); }
-  /** Output height: exact for fixed renders; otherwise the target height, or the requested height before allocation. */ get height() { return this._fixed?.height ?? (this._target?.getMemory().height || this._size().height); }
-  /** Complete beauty samples since the last restart; stale engine inputs report 0. Default 0. */
+  /** Output width: the region width or fixed width, otherwise the current target width. */ get width() { return this._region?.width ?? this._fixed?.width ?? (this._target?.getMemory().width || this._size().width); }
+  /** Output height: the region height or fixed height, otherwise the current target height. */ get height() { return this._region?.height ?? this._fixed?.height ?? (this._target?.getMemory().height || this._size().height); }
+  /** WebGPU candidates per vertex for the last submitted settings and current lighting. Undefined before submission, with stale inputs. */
+  get effectiveDirectLightCandidates(): number | undefined { return this._current ? this._target?.getDirectLightCandidates?.() : undefined; }
+  /** Complete beauty samples since the last restart. Stale engine inputs report 0. Default 0. */
   get samples() { return this._current ? this._target?.getTotalSamplesRendered() ?? 0 : 0; }
   /** Whether complete beauty samples reached maxSamples. Default false. */ get converged() { return this.samples >= this.maxSamples; }
   /** Current execution state. Default preparing. */ get status(): RenderStatus {
@@ -368,8 +319,108 @@ export default class Render {
   private get _current() { const inputs = this._engine._inputs; return inputs.scene === this._input.scene && inputs.camera === this._input.camera && !this._disposed; }
   /** @internal */ get _complete() { return this._current && !!this._target?.presentationComplete && !this._target.isFirstFrame() && this.samples > 0; }
   /** @internal */ get _presentable() { return this._complete && (!this._denoisePending || this._denoisedSamples > 0 || (this._schedule() === 'converged' && this.maxSamples > 1)); }
-  /** @internal Fixed export crop, applied before display passes. */ get _exportCrop() { return this._fixed; }
+  /** @internal Sample count represented by the current denoised image. */
+  get _denoisedSampleCount() { return this._current ? this._denoisedSamples : 0; }
+  /** @internal Fixed export crop, applied before display passes. */ get _exportCrop() { return this._regionCrop ?? this._fixed; }
+  /** @internal Explicit crop used for on-screen region presentation. */
+  get _regionCrop() { return this._raster?.crop; }
+  /** @internal */ get _pendingBatch() {
+    return !this._busy && this._current && this._engine._ready && this.status === 'converging' && !this._target?.isFirstFrame() ? this._target?.pendingTraceBatch?.() : undefined;
+  }
   /** @internal */ get _output() { if (this._disposed) throw new Error('Render is disposed.'); return this._target; }
+  /** @internal Reads packed pixel-center AOV records for offline geometry prediction. */
+  async _readOfflineGeometry() {
+    if (this._region) throw new Error('Offline geometry is not supported for render regions.');
+    const target = this._target;
+    const camera = this._engine._inputs.value;
+    if (!target?.readOfflineGeometry || !camera || !this._current || !this._fixed) {
+      throw new Error('Offline geometry requires a current fixed-size WebGPU render.');
+    }
+    const {width: stride, height: rows} = target.getMemory();
+    const {width, height} = this._fixed;
+    const projection = camera.getProjectionMatrix(camera.aspect ?? width / height);
+    const eye = camera.position;
+    const direction = camera.projection === 'orthographic' ?
+      [-camera.transform[8], -camera.transform[9], -camera.transform[10]] as const : undefined;
+    const buffer = await target.readOfflineGeometry();
+    return {words: new Uint32Array(buffer), values: new Float32Array(buffer),
+      stride, rows, left: (stride - width) >> 1, top: (rows - height) >> 1,
+      eye, direction, focalLength: height * projection[5] * .5, apertureRadius: cameraApertureRadius(camera)};
+  }
+  /** @internal Size of the next full-frame WebGPU temporal capture before rendering. */
+  _temporalCaptureSize() {
+    const {width, height} = this._size();
+    const align = (value: number) => Math.ceil(value / WEBGPU_RASTER_ALIGNMENT) * WEBGPU_RASTER_ALIGNMENT;
+    return {width: align(width), height: align(height)};
+  }
+  /** @internal Capture converged GPU inputs for the optional temporal sub-path. */
+  async _captureTemporal(capture: (input: import('./renderer/accumulationTarget.js').TemporalCaptureInput) => Promise<void>,
+    frameSequence = this._temporalFrameSequence, useAovRecords = false) {
+    if (this._disposed) throw new Error('Render is disposed.');
+    if (this._busy || !this._lastConvergeCamera || frameSequence !== this._temporalFrameSequence) {
+      throw new Error('Temporal push requires a completed converge call for the current accumulation.');
+    }
+    if (!this.samples || !this._target?.captureTemporalInput) throw new Error('Temporal push requires a converged WebGPU render.');
+    this._target.activate();
+    this._engine.display._configure(this);
+    // Direct record capture uses the color and guides resolved by the final trace.
+    if (!useAovRecords) this._target.drawPostProcess();
+    await this._target.captureTemporalInput(this._temporalAovs ?? [], capture, useAovRecords);
+  }
+  /** @internal Compose caller-owned HDR and guides through this render's captured display settings. */
+  _composeExternalDenoiseInput(input: {width: number; height: number; samples: number; color: GPUBuffer; albedo: GPUBuffer; normal: GPUBuffer}, sceneLinear = false) {
+    if (!this._target?.composeExternalDenoiseInput) throw new Error('External HDR composition requires WebGPU.');
+    this._target.activate(); this._engine.display._configure(this);
+    return this._target.composeExternalDenoiseInput(input, sceneLinear);
+  }
+  /** @internal Compose the scene-linear temporal result for display-space stabilization. */
+  _composeExternalHDRDenoisedOutput(input: GPUBuffer, original: GPUBuffer, output: GPUBuffer, temporalCoverage = false) {
+    if (!this._target?.composeExternalHDRDenoisedOutput) throw new Error('External HDR composition requires WebGPU.');
+    this._target.composeExternalHDRDenoisedOutput(input, original, output, temporalCoverage);
+  }
+  /** @internal Install a temporal result at the renderer's denoiser slot. */
+  _setExternalDenoisedOutput(input: GPUBuffer, displayLinear: boolean, encodedCodes: boolean,
+    capturedBaseline?: GPUBuffer) {
+    if (!this._target?.setExternalDenoisedOutput) throw new Error('External denoised output requires WebGPU.');
+    this._target.setExternalDenoisedOutput(input, displayLinear, encodedCodes, capturedBaseline);
+  }
+  /** @internal Register hidden AOV inputs without changing Render.aovs. */
+  _attachTemporal(aovs: readonly AovKind[], options: NonNullable<Render['_temporalOptions']> = {}) {
+    if (this._temporalAovs) throw new Error('This render is already attached to a temporal denoiser.');
+    const request = this._temporalAovs = Object.freeze([...aovs]);
+    this._temporalOptions = {...options};
+    this.restart();
+    return () => {
+      if (this._temporalAovs !== request) return;
+      this._temporalAovs = this._temporalOptions = undefined;
+      if (!this._disposed) this.restart();
+    };
+  }
+  /** @internal Creates a presentation target with the same spatial context as a temporal capture. */
+  _createTemporalReplay() {
+    const replay = new Render(this._engine, {...(this._fixed ?? {width: this.width, height: this.height}), region: this._region, maxSamples: 1});
+    replay._regionReplay = true;
+    return replay;
+  }
+  /** @internal Starts or polls compilation of the WebGPU sampling shaders without sampling; 'unavailable' until the render can compile. */
+  _compileSampling(): 'unavailable' | 'compiling' | 'ready' {
+    const camera = this._engine._inputs.value, target = camera && this._engine._ready && !this._busy && !this._disposed && this._synchronize(this.maxSamples, true);
+    return !camera || !target ? 'unavailable' : target.prepareTrace?.(this._targetCamera(camera)) ? 'compiling' : 'ready';
+  }
+  /** @internal */ get _temporalMetadata() {
+    const memory = this._target?.getMemory();
+    const camera = this._current && !this._busy ? this._lastConvergeCamera : undefined;
+    const targetCamera = camera && this._targetCamera(camera);
+    const raster = this._raster;
+    const offAxis = raster && (raster.width !== raster.fullWidth || raster.height !== raster.fullHeight);
+    const projection = targetCamera && offAxis ? windowProjection(targetCamera, raster) : undefined;
+    const {width, height} = this._size();
+    return {camera, targetCamera, projection, jitter: this._lastPreviewJitter, aspect: width / height,
+      captureWidth: memory?.width, captureHeight: memory?.height,
+      sampleSequenceOffset: this._lastSequenceOffset, samples: this.samples, sampleTiles: this._lastSampleTiles,
+      frameSequence: this._temporalFrameSequence, scene: this._engine.scene,
+      sceneRevision: this._engine._temporalRevision, lightingRevision: this._engine._temporalLightingRevision};
+  }
   /** @deprecated Use refineUntil for custom frame loops; this will be removed in a later release. Latest WebGPU full beauty sample estimate in milliseconds, extrapolated from tile GPU time when tiled. Default undefined; also undefined for stale inputs, during converge or without GPU timestamps. */
   get gpuSampleTimeMs(): number | undefined { return this._gpuSampleTimeMs; }
   /** @internal Latest WebGPU full beauty sample estimate in milliseconds; with tiling, extrapolated from tile GPU time. Default undefined; also undefined for stale inputs, during converge or without GPU timestamps. */
@@ -379,14 +430,13 @@ export default class Render {
   /**
    * @deprecated Use refineUntil; this will be removed in a later release. Waits for the
    * next release of WebGPU sampling queue capacity and returns true when sampling was
-   * queued. Returns false immediately with no queued sampling, on WebGL, or for only
+   * queued. Returns false immediately with no queued sampling or for only
    * denoising, display or offline convergence work. Does not submit work. Throws after
    * disposal.
    */
   whenReadyToRefine(): Promise<boolean> { return this._whenReadyToRefine(); }
   /** @internal Waits for the next release of WebGPU sampling queue capacity and returns true
-   * when sampling was queued. Returns false immediately with no queued sampling,
-   * on WebGL, or for only denoising, display or offline convergence work.
+   * when sampling was queued. Returns false immediately with no queued sampling or for only denoising, display or offline convergence work.
    * Does not submit work. Throws after disposal.
    */
   _whenReadyToRefine(): Promise<boolean> {
@@ -433,6 +483,7 @@ export default class Render {
   private _validate() {
     aovMask(this.aovs);
     if (this.aovResolution !== 'render' && this.aovResolution !== 'display') throw new Error('Unknown aovResolution.');
+    if (this._region && (this.caustics?.photonMapping || this.caustics?.lightTracing)) throw new Error('region cannot be combined with caustic estimators.');
     if (this.aovResolution === 'display' && this._fixed) throw new Error('aovResolution display requires a scale-based render.');
     if (this.aovResolution === 'display' && this._denoiserOptions?.type === 'custom' && this._denoiserOptions.aovs?.length) throw new Error('Custom denoiser AOV inputs require aovResolution render.');
     if (!Number.isInteger(this.aovSamples) || this.aovSamples < 1) throw new Error('aovSamples must be a positive integer.');
@@ -441,7 +492,17 @@ export default class Render {
     const adaptive = this.adaptiveResolution;
     if (adaptive && (this._fixed || !Number.isFinite(adaptive.targetFrameMs) || adaptive.targetFrameMs <= 0 || !Number.isFinite(adaptive.minScale) || adaptive.minScale <= 0 || adaptive.minScale > this._resolutionScale)) throw new Error('adaptiveResolution requires a scale-based render with positive targetFrameMs and minScale <= resolutionScale.');
   }
-  private _size() {
+  private _size(): {width: number; height: number} | ReturnType<typeof rasterWindow> {
+    if (this._region && this._fixed) {
+      const denoiser = this._denoiserOptions;
+      let margin = 0;
+      if (this._temporalAovs || this._regionReplay || denoiser?.type === 'oidn' || denoiser?.type === 'custom') margin = 128;
+      else if (denoiser?.type === 'jnlm') {
+        const {searchRadius, patchRadius, iterations} = {...DEFAULT_JNLM_OPTIONS, ...denoiser};
+        margin = 1 + (2 ** iterations - 1) * (searchRadius + patchRadius);
+      }
+      return rasterWindow(this._fixed, this._region, margin);
+    }
     if (this._fixed) return this._fixed;
     const scale = this.adaptiveResolution ? Math.min(this._adaptiveScale, this._resolutionScale) : this._resolutionScale;
     return {width: Math.max(1, Math.round(this._engine.display.canvas.width * scale)), height: Math.max(1, Math.round(this._engine.display.canvas.height * scale))};
@@ -451,7 +512,10 @@ export default class Render {
    * pixels so the requested centered rectangle keeps its framing and square pixels.
    */
   private _targetCamera(camera: Camera) {
-    const memory = this._target?.getMemory(), fixed = this._fixed;
+    const memory = this._raster
+      ? {width: this._raster.fullWidth, height: this._raster.fullHeight}
+      : this._target?.getMemory();
+    const fixed = this._fixed;
     if (!memory || !fixed || (memory.width === fixed.width && memory.height === fixed.height)) return camera;
     const scaleX = memory.width / fixed.width, scaleY = memory.height / fixed.height;
     const widened = camera.clone();
@@ -470,10 +534,12 @@ export default class Render {
   }
   /** @internal Crops a target-sized RGBA image to a fixed render's requested rectangle. */
   _cropOutput<T extends Float32Array | Uint32Array>(image: {width: number; height: number; data: T}): {width: number; height: number; data: T} {
-    const fixed = this._fixed;
+    const fixed = this._exportCrop;
     if (!fixed || !image.width || (image.width === fixed.width && image.height === fixed.height)) return image;
     const {width, height} = fixed, data = new (image.data.constructor as new (length: number) => T)(width * height * 4);
-    const left = (image.width - width) >> 1, top = (image.height - height) >> 1;
+    const crop = this._regionCrop;
+    const left = crop?.x ?? Math.floor((image.width - width) / 2);
+    const top = crop?.y ?? Math.floor((image.height - height) / 2);
     for (let y = 0; y < height; y++) {
       const start = ((y + top) * image.width + left) * 4;
       data.set(image.data.subarray(start, start + width * 4) as T, y * width * 4);
@@ -482,30 +548,41 @@ export default class Render {
   }
   private _settings(sampleCap = this.maxSamples): TraceSettings {
     const settings=collectTraceSettings(this,sampleCap);
-    if (this.aovResolution === 'display' && this._engine.backend === 'webgl') {
-      settings.aovResolution = 'render';
-      if (!this._warnedAovResolution) {this._warnedAovResolution = true; console.warn('Display-resolution AOVs require WebGPU; using render resolution.');}
-    }
     settings.batchSamples = this._refineOptions?.batchSamples ?? settings.batchSamples;
-    if(this._denoiserOptions?.type==='custom') settings.aovs=[...new Set([...this.aovs,...(this._denoiserOptions.aovs ?? [])])];
+    settings.reflectedMetalGuides = this._reflectedMetalGuides();
+    settings.viewportGuides = this._temporalOptions?.viewportGuides && (this.aovs.length ? 'separate' : true);
+    settings.aovs=[...new Set([...this.aovs,...(this._denoiserOptions?.type==='custom' ? this._denoiserOptions.aovs ?? [] : []),...(settings.viewportGuides === 'separate' ? [] : this._temporalAovs ?? [])])];
     return settings;
+  }
+  /** @internal The attached temporal filter takes precedence over the render's own filter. */
+  _reflectedMetalGuides() {
+    if (this._engine.backend !== 'webgpu') return false;
+    return this._temporalAovs ? !!this._temporalOptions?.oidn : usesOIDNGuides(this._denoiserOptions);
   }
   private _synchronize(sampleCap = this.maxSamples, offline = false) {
     this._validate();
     if (this._lastScale !== this._resolutionScale) { this._adaptiveScale = this._resolutionScale; this._lastScale = this._resolutionScale; }
+    if (this.adaptiveResolution) this._adaptiveScale = Math.max(this._adaptiveScale, this.adaptiveResolution.minScale);
+    else this._adaptiveHistory.reset();
     const target = this._target ??= this._engine._createTarget();
     if (!target) return;
     const settings = this._settings(sampleCap), size = this._size();
-    const key = imageSettingsKey(settings, size);
+    const raster = 'fullWidth' in size ? size : undefined;
+    // A guide rule change restarts accumulation so the two rules never mix.
+    const key = imageSettingsKey(settings, size) + (raster ? `:${raster.x}:${raster.y}` : '') + (settings.viewportGuides ? ':viewport' : settings.reflectedMetalGuides ? ':reflected-guides' : '');
     const inputs = this._engine._inputs;
+    target.setTemporalReflections?.(!!this._temporalOptions?.reflectionMotion);
     target.configure(settings); target.activate();
     target.setRealtimeBatchBudget?.(this._refineOptions?.targetBatchTimeMs ?? Infinity);
     target.setRealtimeDeferPostProcess?.(!!this._refineOptions?.deferResolve);
     if ((!offline && this._offlineCamera) || inputs.scene !== this._input.scene || inputs.camera !== this._input.camera || key !== this._input.settings) {
       if (!offline) this._offlineCamera = false;
+      this._lastConvergeCamera = undefined;
       this._cancelDenoise(); target.restartSamples();
       this._sampleStart = this._frameStart = undefined; this._frameTime = 0;
-      target.setSize(size.width, size.height);
+      if (raster) target.setSize(size.width, size.height, raster);
+      else target.setSize(size.width, size.height);
+      this._raster = raster;
       this._input = {scene: inputs.scene, camera: inputs.camera, settings: key};
     }
     target.setOnSampleRendered((samples, isFirstFrame, frameTimeMs) => {
@@ -519,10 +596,11 @@ export default class Render {
     return target;
   }
   private _trace(target: RenderTarget, limit: number) {
+    this._lastConvergeCamera = undefined;
     if (this._sampleStart === undefined) { this._sampleStart = performance.now(); this._sampleScale = this._adaptiveScale; }
-    const compiling = target.trace(this._targetCamera(this._engine._inputs.value!), limit);
-    if (compiling) this._sampleStart = undefined;
-    return compiling;
+    const phase = target.trace(this._targetCamera(this._engine._inputs.value!), limit);
+    if (phase === 'compiling') this._sampleStart = undefined;
+    return phase;
   }
   private _adaptResolution(surfaceOnly = false) {
     if (!this._busy && this.adaptiveResolution && this._frameTime > 0 && (surfaceOnly ? this.aovSamplesRendered > 0 : this.samples > 0)) {
@@ -530,27 +608,22 @@ export default class Render {
       const start = this._frameStart, time = this._frameTime, scale = this._frameScale, maxScale = this._resolutionScale;
       const {width, height} = this._engine.display.canvas;
       this._frameTime = 0;
-      // Observe the following display frame too: GPU submissions and WebGL
+      // Observe the following display frame too: GPU submissions and
       // filters can return long before their work reaches the screen.
       const cancel = scheduleFrame(() => {
         this._adaptiveFrames.delete(cancel);
         const adaptive = this.adaptiveResolution, canvas = this._engine.display.canvas;
         if (this._disposed || this._busy || !adaptive || adaptive.targetFrameMs !== targetFrameMs || adaptive.minScale !== minScale ||
-          this._resolutionScale !== maxScale || canvas.width !== width || canvas.height !== height) return;
+          this._adaptiveScale !== scale || this._resolutionScale !== maxScale || canvas.width !== width || canvas.height !== height) return;
         const elapsed = Math.max(time, start === undefined ? 0 : performance.now() - start);
-        const next = nextPreviewScale(scale, elapsed, targetFrameMs, maxScale, this._adaptiveScale, minScale);
-        if (next > this._adaptiveScale) {
-          if (++this._adaptiveFastFrames < 4) return;
-          this._adaptiveScale = Math.min(next, this._adaptiveScale * 1.25);
-        } else this._adaptiveScale = next;
-        this._adaptiveFastFrames = 0;
+        this._adaptiveScale = this._adaptiveHistory.record(elapsed, scale, maxScale, adaptive, canvas);
       });
       this._adaptiveFrames.add(cancel);
     }
   }
   private _cancelAdaptiveFrames() {
     for (const cancel of this._adaptiveFrames) cancel();
-    this._adaptiveFrames.clear(); this._adaptiveFastFrames = 0;
+    this._adaptiveFrames.clear(); this._adaptiveHistory.reset();
   }
   /** Accumulates within this frame's budget. Default undefined traces beauty and requested AOVs. Pass an enabled AOV kind to refine surface outputs only, without beauty or denoising; progress is aovSamplesRendered. Options default to this render's execution settings. Rejects calls during converge or after disposal. */
   refine(channel?: AovKind, options?: RefineOptions): RenderStatus {
@@ -571,7 +644,7 @@ export default class Render {
    * Sampling continues only with batchSamples on, the final channel displayed, a
    * visible page and tiles that fit timeBudgetMs. It stops on abort or convergence.
    * Preparing, compiling, denoising and the first incomplete sample advance only
-   * through the synchronous call, which is all WebGL runs. A new call ends the
+   * through the synchronous call. A new call ends the
    * previous one. Asynchronous errors set status to error and resolve; synchronous
    * errors follow refine().
    * @param deadline End time in performance.now() milliseconds.
@@ -592,7 +665,7 @@ export default class Render {
     const canContinue = (afterWait = false) => !controller.signal.aborted && !signal?.aborted &&
       !this._disposed && !this._busy && device !== undefined && device === this._engine.device &&
       (typeof document === 'undefined' || !document.hidden) && performance.now() < deadline &&
-      this.batchSamples && this.status === 'converging' && !this.denoising && this.samples > 0 &&
+      this.batchSamples && this.status === 'converging' && !this._pendingBatch && !this.denoising && this.samples > 0 &&
       this.gpuTileTimeMs !== undefined && this.gpuTileTimeMs <= this.timeBudgetMs &&
       this._engine.display.channel === 'final' && (!afterWait || this._engine._isPresented(this._target));
     if (!canContinue()) {
@@ -652,9 +725,9 @@ export default class Render {
     target.activate();
     if (this._denoisePending) return this._status = this.converged ? 'denoising' : 'converging';
     target.setPreserveDenoisedOutput?.(!!this._filter && this._schedule() !== 'converged');
-    const limit = this._nextSampleTarget();
-    const tracing = this.samples < limit;
-    if (tracing && this._trace(target, limit)) return this._status = 'compiling';
+    const limit = this._nextSampleTarget(), tracing = this.samples < limit;
+    const phase = tracing && this._trace(target, limit);
+    if (phase) return this._status = phase;
     // Completed targets poll deferred shader work, including the call that completes
     // one: a finished render is left idle, so a pending variant would never install.
     if ((!tracing || this.converged) && target.refineAovs && !target.refineAovs(this._targetCamera(this._engine._inputs.value!))) {
@@ -664,6 +737,7 @@ export default class Render {
     if (this._denoisePending) return this._status = this.converged ? 'denoising' : 'converging';
     if (this._filterPending && this.converged) return this._status = 'preparing';
     this._adaptResolution();
+    if (this.converged && !this._refineOptions?.deferPrefetch) target.setRenderFinished?.(true);
     return this._status = this.converged ? 'finished' : 'converging';
   }
   private _refineOne() {
@@ -671,7 +745,7 @@ export default class Render {
     this._reloadDenoiser(); const target = this._synchronize();
     if (!target) return;
     target.activate();
-    if (this.samples < 1) this._status = this._trace(target, 1) ? 'compiling' : 'converging';
+    if (this.samples < 1) this._status = this._trace(target, 1) || 'converging';
     this._maybeDenoise();
     if (!this._denoisePending) this._adaptResolution();
   }
@@ -680,13 +754,8 @@ export default class Render {
     if (!this._filter) return this.maxSamples;
     if (this._schedule() === 'every-sample') return Math.min(this.maxSamples, this.samples + 1);
     if (this._schedule() === 'converged') return this.maxSamples;
-    if (this._denoisedSamples === 0) return 1;
-    const sinceUpdate = performance.now() - this._lastDenoiseTime;
-    if (sinceUpdate >= 10000) return Math.min(this.maxSamples, this.samples + 1);
-    // Batched sampling doubles the count within a few frames. Without a floor,
-    // most filtering would go to images replaced almost at once.
-    if (sinceUpdate < 500) return this.maxSamples;
-    return Math.min(this.maxSamples, Math.max(4, this._denoisedSamples * 2));
+    return nextProgressiveDenoiseTarget(this.samples, this.maxSamples, this._denoisedSamples,
+      performance.now() - this._lastDenoiseTime, this._progressiveDenoiseMinSamples);
   }
   /** Reloads a filter dropped by device recovery; failures report through engine errors. */
   private _reloadDenoiser() { void this._refreshDenoiser()?.catch(error => this._engine._notifyError(error)); }
@@ -705,11 +774,9 @@ export default class Render {
     if (options.type === 'jnlm') { this._filter = this._engine._retainDenoiser(`jnlm:${key}`, () => ({kind: 'jnlm', denoiser: createJNLMDenoiser(options)})); return this._denoiserReady = Promise.resolve(); }
     const task = (async () => {
       await this._engine.init();
-      if (this._engine.backend !== 'webgpu') { if (revision === this._filterRevision && !this._warnedWebGPUFilter) { this._warnedWebGPUFilter = true; console.warn('This denoiser requires WebGPU; denoising is disabled for this render.'); } return; }
       if (revision !== this._filterRevision || this._disposed) return;
       if (options.type === 'custom') { this._filter = {kind: 'custom', denoiser: options.denoiser, aovs: options.aovs}; return; }
-      const {loadOIDNNetwork} = await loadOIDN();
-      const filter = await this._engine._acquireDenoiser(key as string, async () => ({kind: 'oidn', denoiser: await loadOIDNNetwork(this._engine, options)}));
+      const filter = await acquireOIDN(this._engine, key as string, options);
       if (revision !== this._filterRevision || this._disposed) { this._engine._releaseDenoiser(filter); return; }
       this._filter = filter; this._warmDenoiser();
     })();
@@ -726,7 +793,8 @@ export default class Render {
     const width = this.width, height = this.height;
     const task = this._engine._enqueueDenoise(async () => {
       if (revision !== this._filterRevision || filter !== this._filter || this._disposed) return;
-      await Promise.all(filters.map(network => network?.prepareForImage?.(width, height, {tileOverlap: this._schedule() === 'converged' ? undefined : 80})));
+      const image = oidnImageOptions(this._schedule(), filter.priority);
+      await Promise.all(filters.map(network => network?.prepareForImage(width, height, image)));
     });
     void task.catch(error => {
       if (revision === this._filterRevision && filter === this._filter && !this._disposed) this._engine._notifyError(error);
@@ -734,7 +802,7 @@ export default class Render {
   }
 
   private _cancelDenoise() { this._denoiseController?.abort(); this._denoiseController = undefined; this._denoiseRevision++; this._target?.cancelDenoise?.(); this._denoisePending = undefined; this._denoisedSamples = 0; }
-  /** @internal */ _inputsChanged(resetTiming = false) { this._refillController?.abort(); this._cancelDenoise(); if (resetTiming) this._target?.invalidateTiming?.(); }
+  /** @internal */ _inputsChanged(resetTiming = false) { this._target?.setRenderFinished?.(false); this._refillController?.abort(); this._cancelDenoise(); if (resetTiming) this._target?.invalidateTiming?.(); }
   /** @internal */ _deviceLost(recovering: boolean) {
     this._refillController?.abort();
     this._cancelAdaptiveFrames();
@@ -751,10 +819,19 @@ export default class Render {
     if (!force && this._schedule() === 'progressive' && this.samples < sampleTarget) return;
     this._engine.display._configure(this);
     target.activate(); target.drawPostProcess();
+    const deferPrefetch = this._busy || this._refineOptions?.deferPrefetch;
     const revision = ++this._denoiseRevision, samples = this.samples, frameStart = this._frameStart;
     const controller = this._denoiseController = new AbortController();
     // One shared scratch lease across all renders; queued stale jobs do no GPU work.
-    const task = this._engine._enqueueDenoise(async () => {
+    const engine = this._engine;
+    const attached: DenoiserHandle = filter.kind === 'custom' ? {
+      ...filter,
+      denoiser: {
+        denoise: (input, context) => engine._withCustomDenoiseLease(context.signal,
+          () => filter.denoiser.denoise(input, context))
+      } satisfies Denoiser
+    } : filter;
+    const task = engine._enqueueDenoise(async () => {
       if (revision !== this._denoiseRevision || this._disposed) return;
       target.activate(); this._engine.display._configure(this);
       if (revision !== this._denoiseRevision || this._disposed) return;
@@ -763,7 +840,7 @@ export default class Render {
         await this._engine._prepareCustomDenoiser(filter.denoiser, this.width, this.height);
         if (controller.signal.aborted || revision !== this._denoiseRevision || this._disposed) return;
       }
-      const complete = await target.performDenoise?.(filter, undefined, this._schedule(), controller.signal);
+      const complete = await target.performDenoise?.(attached, undefined, this._schedule(), controller.signal);
       if (revision !== this._denoiseRevision || this._disposed) return;
       if (complete) {
         target.activate(); target.drawPostProcess(); this._denoisedSamples = samples; this._lastDenoiseTime = performance.now();
@@ -775,6 +852,7 @@ export default class Render {
       if (this._denoisePending === task) {
         this._denoiseController = undefined; this._denoisePending = undefined;
         this._status = this.converged ? 'finished' : 'converging'; this._adaptResolution();
+        if (this._status === 'finished' && !deferPrefetch) target.setRenderFinished?.(true);
       }
     });
   }
@@ -804,13 +882,13 @@ export default class Render {
     if (this._engine.backend !== 'webgpu' || !this._current || !this.aovs.includes(kind) || !this.aovSamplesRendered) return;
     return this._target?.getAovTexture?.(kind);
   }
-  /** Borrows a read-only WebGPU texture; undefined on WebGL or before a complete sample. Kind is required. HDR is native resolved linear ray color before denoising/display composition, with DenoiseInput.color normalization and coverage. Display is the latest compose, including filters and display passes; its dimensions may differ from this render. Valid only until this render's next refine/converge, display present/setSize, restart/dispose or device loss; never retain, write or destroy it. */
+  /** Borrows a read-only WebGPU texture; undefined before a complete sample. Kind is required. HDR is native resolved linear ray color before denoising/display composition, with DenoiseInput.color normalization and coverage. Display is the latest compose, including filters and display passes; its dimensions may differ from this render. Valid only until this render's next refine/converge, display present/setSize, restart/dispose or device loss; never retain, write or destroy it. */
   getOutputTexture(kind: 'hdr' | 'display'): GPUTexture | undefined {
     if (this._engine.backend !== 'webgpu' || (kind === 'hdr' ? !this._complete : !this._current || !this._target?.presentationComplete || (!this._complete && !this._target.getAovSamples?.()))) return;
     return this._target?.getOutputTexture?.(kind);
   }
   /** Discards only this render's accumulation and pending denoising. */
-  restart() { if (this._disposed) throw new Error('Render is disposed.'); this._refillController?.abort(); this._cancelDenoise(); this._cancelAdaptiveFrames(); this._sampleStart = this._frameStart = undefined; this._frameTime = 0; this._target?.restartSamples(); this._status = 'converging'; }
+  restart() { if (this._disposed) throw new Error('Render is disposed.'); this._lastConvergeCamera = undefined; this._lastSampleTiles = undefined; this._refillController?.abort(); this._cancelDenoise(); this._cancelAdaptiveFrames(); this._sampleStart = this._frameStart = undefined; this._frameTime = 0; this._target?.restartSamples(); this._status = 'converging'; }
   /** Releases only this render's image resources and denoiser. */
   dispose() {
     if (this._disposed) return;
@@ -823,9 +901,30 @@ export default class Render {
     for (const dependent of this._dependents) dependent._fallback = null;
     this._dependents.clear();
   }
-  /** Deterministically renders this image. Rejects on abort/timeout/input revision changes and blocks refine on this render. */
+  /**
+   * Deterministically renders this image. WebGPU waits for the committed
+   * material graphs before sampling, including the adaptive pilot if requested.
+   * Rejects on graph runtime or shader compilation failure, abort, timeout or
+   * input revision changes. Blocks refine on this render.
+   */
   async converge(options: ConvergeOptions): Promise<ConvergeResult> {
+    return this._converge(options);
+  }
+  /** @internal Runs a WebGPU beauty pass with geometry-planned sample counts. */
+  async _convergeWithSampleTiles(options: ConvergeOptions, tiles: OfflineSampleTiles) {
+    return this._converge(options, {...tiles, targets: tiles.targets.slice()});
+  }
+  /** @internal Submits temporal preview samples for capture on the same WebGPU queue. */
+  async _submitTemporalSamples(samples: number, sampleSequenceOffset?: number) {
+    if (this._engine.backend !== 'webgpu' || !this._temporalAovs || this._denoiserOptions) {
+      throw new Error('Temporal sample submission requires an attached WebGPU render without a spatial filter.');
+    }
+    return this._converge({samples, sampleSequenceOffset}, undefined, false);
+  }
+  private async _converge(options: ConvergeOptions, sampleTiles?: OfflineSampleTiles, waitForCompletion = true): Promise<ConvergeResult> {
     if (this._busy) throw new Error('Converge is already running on this render.');
+    const adaptive = options.adaptiveSampling === true ? {fixedBudget: true} : options.adaptiveSampling || undefined;
+    if (this._region && (adaptive || sampleTiles)) throw new Error('region cannot be combined with offline adaptive sampling.');
     if (this._disposed) throw new Error('Render is disposed.');
     const inputs = this._engine._inputs;
     const deviceGeneration = this._engine._deviceGeneration;
@@ -834,7 +933,7 @@ export default class Render {
     const samples = Math.max(1, Math.round(options.samples));
     if (!Number.isFinite(samples)) throw new Error('samples must be finite and positive.');
     const batchLimit = Math.max(1, Math.round(options.samplesPerBatch ?? 8));
-    const sequenceOffset = Math.max(0, Math.round(options.sampleSequenceOffset ?? 0));
+    const temporal = this._temporalOptions, sequenceOffset = Math.max(0, Math.round(options.sampleSequenceOffset ?? temporal?.nextOffset ?? 0));
     const timeout = Math.max(1, options.timeoutMs ?? 600000);
     const check = () => {
       if (this._disposed) throw new Error('Render is disposed.');
@@ -845,6 +944,8 @@ export default class Render {
     };
     this._refillController?.abort();
     this._busy = true;
+    this._lastConvergeCamera = undefined;
+    this._lastSampleTiles = undefined;
     const abortConverge = () => this._cancelDenoise();
     options.signal?.addEventListener('abort', abortConverge, {once: true});
     let target: RenderTarget | undefined;
@@ -858,16 +959,21 @@ export default class Render {
       if (!target) throw new Error('The render target is not ready.');
       this._cancelDenoise(); target.restartSamples();
       this._reloadDenoiser(); await this._engine._awaitDevice(Promise.resolve(this._filterPending)); check();
-      const stage = async (cap: number, name: 'pilot' | 'final', offset: number) => {
-        check(); this._cancelDenoise(); target!.activate(); target!.restartSamples();
-        target!.configure({...this._settings(cap), batchSamples: true});
-        let batch = options.targetBatchTimeMs && this._engine.device ? 1 : Math.min(batchLimit, cap);
+      const jitter = this._temporalOptions?.jitter && this._engine.backend === 'webgpu' && usesPreviewJitter(samples)
+        ? previewJitter(this._temporalFrameSequence) : undefined;
+      const fixed = !!adaptive?.fixedBudget && !!this._engine.device;
+      const stage = async (cap: number, name: 'pilot' | 'final', offset: number, resume = false) => {
+        check(); this._cancelDenoise(); target!.activate(); if (!resume) target!.restartSamples();
+        target!.configure({...this._settings(fixed ? maximumCount(samples) : cap), batchSamples: true});
+        const batch = new OfflineBatch(batchLimit, cap, this._engine.device ? options.targetBatchTimeMs : undefined);
         let previous = -1, lastPreview = performance.now(); const started = performance.now();
         for (;;) {
           check(); if (performance.now() - started > timeout) throw new Error(`Timed out rendering the offline ${name} pass.`);
-          target!.activate(); target!.setOfflineRenderOptions({samplesPerBatch: batch, deferPostProcess: true, sampleSequenceOffset: offset});
+          target!.activate(); target!.setOfflineRenderOptions({samplesPerBatch: batch.size, deferPostProcess: true, sampleSequenceOffset: offset,
+            ...(options.roulette === 'sqrt' && this._engine.device ? {sqrtRoulette: true} : {}),
+            ...(jitter && (fixed || name === 'final' ? {previewJitter: jitter} : {skipAovs: true}))});
           const before = target!.getTotalSamplesRendered(), batchStarted = performance.now();
-          this._status = target!.trace(this._targetCamera(camera), cap) ? 'compiling' : 'converging';
+          this._status = target!.trace(this._targetCamera(camera), cap) || 'converging';
           const count = target!.getTotalSamplesRendered();
           if (count !== previous) {
             previous = count; options.onProgress?.({stage: name, samples: Math.min(count, cap), targetSamples: cap});
@@ -875,23 +981,37 @@ export default class Render {
           }
           if (count >= cap) break;
           if (count > before && this._engine.device) await this._engine._awaitDevice(this._engine.device.queue.onSubmittedWorkDone());
-          else await new Promise(resolve => setTimeout(resolve, 0));
-          if (options.targetBatchTimeMs && this._engine.device && count > before) {
-            const desired = Math.max(1, Math.min(batchLimit, Math.round(options.targetBatchTimeMs * (count - before) / Math.max(1, performance.now() - batchStarted))));
-            batch = desired > batch ? Math.min(desired, batch * 2) : desired;
-          }
+          else await waitForTraceProgress(batch.submitted(batchStarted, target!.pendingTraceChecks?.()), started + timeout, options.signal);
+          if (count > before) batch.complete(batchStarted, count - before);
         }
-        await this._engine._awaitDevice(Promise.resolve(this._engine.device?.queue.onSubmittedWorkDone())); check();
+        // Temporal capture is submitted to this queue after the final trace.
+        if (waitForCompletion) await this._engine._awaitDevice(Promise.resolve(this._engine.device?.queue.onSubmittedWorkDone()));
+        check();
       };
       let result: ConvergeResult = {samples, averageSamplesPerPixel: samples, pilotSamples: 0, adaptiveSampling: false};
-      if (options.adaptiveSampling && this._engine.device) {
-        const pilotSamples = Math.min(samples, Math.max(2, Math.round(options.adaptiveSampling.pilotSamples ?? 8)));
-        target.activate(); target.setVarianceMoments(true); target.setAdaptiveSamplingTargets(undefined);
+      if (sampleTiles) {
+        if (!this._engine.device || adaptive) throw new Error('Offline sample tiles require a WebGPU final pass.');
+        const {width, height} = target.getMemory();
+        const targets = expandOfflineSampleTiles(sampleTiles, width, height, samples);
+        target.activate(); target.setVarianceMoments(false); target.setAdaptiveSamplingTargets(targets);
+        await stage(targets.maximum, 'final', sequenceOffset);
+        result = {samples: targets.maximum, averageSamplesPerPixel: targets.average, pilotSamples: 0, adaptiveSampling: true};
+      } else if (adaptive && this._engine.device) {
+        const pilotSamples = fixed ? commonSamples(samples, adaptive.pilotSamples, adaptive.minSamples)
+          : Math.min(samples, Math.max(2, Math.round(adaptive.pilotSamples ?? 8)));
+        target.activate(); target.setVarianceMoments(!fixed); target.setAdaptiveSamplingTargets(undefined);
         await stage(pilotSamples, 'pilot', sequenceOffset);
-        target.activate(); const plan = await this._engine._awaitDevice(target.prepareOfflineAdaptiveSampling({...options.adaptiveSampling, maxSamples: samples}));
+        target.activate(); const plan = await this._engine._awaitDevice(target.prepareOfflineAdaptiveSampling(fixed
+          ? {fixedBudget: true, pilotSamples, maxSamples: samples} : {...adaptive, maxSamples: samples}));
         if (plan) {
           target.activate(); target.setVarianceMoments(false);
-          await stage(plan.maximumTarget, 'final', sequenceOffset + pilotSamples);
+          if (fixed) {
+            const map = fixedTargets(plan.history, samples, pilotSamples, this.width, this.height);
+            target.setAdaptiveSamplingTargets(map);
+            plan.maximumTarget = map.maximum;
+            plan.averageTarget = samples;
+          }
+          await stage(plan.maximumTarget, 'final', fixed ? sequenceOffset : sequenceOffset + pilotSamples, fixed);
           result = {samples: plan.maximumTarget, averageSamplesPerPixel: plan.averageTarget, pilotSamples, varianceHistory: plan.history, adaptiveSampling: true};
         } else { target.setVarianceMoments(false); target.setAdaptiveSamplingTargets(undefined); await stage(samples, 'final', sequenceOffset); }
       } else { target.activate(); target.setVarianceMoments(false); target.setAdaptiveSamplingTargets(undefined); await stage(samples, 'final', sequenceOffset); }
@@ -899,6 +1019,13 @@ export default class Render {
         options.onProgress?.({stage: 'denoising', samples: result.samples, targetSamples: result.samples});
         this._status = 'denoising'; this._maybeDenoise(true); await this._engine._awaitDevice(Promise.resolve(this._denoisePending)); check();
       }
+      this._lastConvergeCamera = camera;
+      this._lastSequenceOffset = sequenceOffset;
+      if (temporal) temporal.nextOffset = sequenceOffset + result.samples + (fixed ? 0 : result.pilotSamples);
+      this._lastPreviewJitter = jitter;
+      this._lastSampleTiles = sampleTiles;
+      this._temporalFrameSequence++;
+      if (waitForCompletion && !temporal) target.setRenderFinished?.('offline');
       this._status = 'finished'; return result;
     } catch (error) { if (this._engine._deviceGeneration === deviceGeneration) this._status = 'error'; throw error; }
     finally {

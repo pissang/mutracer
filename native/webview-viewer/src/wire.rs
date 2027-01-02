@@ -1,4 +1,4 @@
-//! Private Engine boundary. Scene bytes remain SDK v8; delta framing is viewer-only.
+//! Private Engine boundary.
 use anyhow::{Context, Result, bail, ensure};
 use mutracer_native::api;
 use serde_json::Value;
@@ -27,69 +27,6 @@ pub fn camera(value: &Value) -> Result<api::Camera> {
         .collect();
     api::Camera::from_bytes(&bytes).context("Invalid camera")
 }
-// Full imports already own the upload allocation. Remove just its framing instead
-// of holding a second multi-GB descriptor while the SDK admits the new scene.
-pub fn delta_owned(previous: Option<&[u8]>, mut packet: Vec<u8>) -> Result<Vec<u8>> {
-    if packet.len() >= 24 && packet.len() % 4 == 0 {
-        let word =
-            |i: usize| u32::from_le_bytes(packet[i * 4..i * 4 + 4].try_into().unwrap()) as usize;
-        if word(0) == 1
-            && word(1) == 1
-            && word(3) == 1
-            && word(4) == 0
-            && word(5) == word(2)
-            && word(2).checked_mul(4).and_then(|n| n.checked_add(24)) == Some(packet.len())
-        {
-            packet.copy_within(24.., 0);
-            packet.truncate(packet.len() - 24);
-            return Ok(packet);
-        }
-    }
-    delta(previous, &packet)
-}
-pub fn delta(previous: Option<&[u8]>, packet: &[u8]) -> Result<Vec<u8>> {
-    ensure!(
-        packet.len() % 4 == 0 && packet.len() >= 16,
-        "Invalid delta header"
-    );
-    let word = |i: usize| u32::from_le_bytes(packet[i * 4..i * 4 + 4].try_into().unwrap()) as usize;
-    ensure!(word(0) == 1 && word(1) <= 1, "Unsupported delta version");
-    let length = word(2).checked_mul(4).context("Descriptor size overflow")?;
-    // No viewer-specific asset cap; allocation is limited by the SDK's admission budget.
-    let mut result = if word(1) == 1 {
-        ensure!(word(3) == 1, "Full descriptor has one span");
-        ensure!(
-            packet.len() >= 24 && word(4) == 0 && word(5) == word(2) && packet.len() == 24 + length,
-            "Invalid full descriptor"
-        );
-        vec![0; length]
-    } else {
-        let prior = previous.context("Delta needs a committed descriptor")?;
-        ensure!(prior.len() == length, "Delta base length mismatch");
-        prior.to_vec()
-    };
-    let mut at = 4;
-    let mut end = 0;
-    for _ in 0..word(3) {
-        ensure!(at + 2 <= packet.len() / 4, "Truncated span");
-        let offset = word(at);
-        let count = word(at + 1);
-        at += 2;
-        ensure!(
-            count > 0
-                && offset >= end
-                && offset <= length / 4
-                && count <= length / 4 - offset
-                && count <= packet.len() / 4 - at,
-            "Invalid delta span"
-        );
-        result[offset * 4..(offset + count) * 4].copy_from_slice(&packet[at * 4..(at + count) * 4]);
-        at += count;
-        end = offset + count;
-    }
-    ensure!(at * 4 == packet.len(), "Trailing delta bytes");
-    Ok(result)
-}
 fn n(v: &Value, k: &str) -> Result<f64> {
     v[k].as_f64()
         .filter(|n| n.is_finite())
@@ -106,14 +43,18 @@ fn u(v: &Value, k: &str) -> Result<u32> {
 fn b(v: &Value, k: &str) -> Result<bool> {
     v[k].as_bool().with_context(|| format!("Invalid bool {k}"))
 }
-pub fn render(v: &Value, fixed: &Value) -> Result<api::RenderSettings> {
+pub fn render(v: &Value, fixed: &Value) -> Result<(api::RenderSettings, bool)> {
     let mut s = api::RenderSettings::default();
     // Web Render uses sequenceSeed=0; native SDK defaults to 12345.
     s.seed = 0;
     s.max_samples = u(v, "maxSamples")?;
     s.bounces = u(v, "bounces")?;
     s.clamping = n(v, "clamping")?;
-    s.direct_light_candidates = u(v, "directLightCandidates")?;
+    let auto_candidates = v["directLightCandidates"] == "auto";
+    if !auto_candidates {
+        s.direct_light_candidates = u(v, "directLightCandidates")
+            .context("directLightCandidates must be an unsigned integer or the string \"auto\"")?;
+    }
     s.bevel = b(v, "bevel")?;
     s.bevel_samples = u(v, "bevelSamples")?;
     s.dispersion_wavelengths = u(v, "dispersionWavelengths")?;
@@ -165,7 +106,7 @@ pub fn render(v: &Value, fixed: &Value) -> Result<api::RenderSettings> {
         s.caustics.photon_map_radius = c["photonMapRadius"].as_f64().unwrap_or(0.) as f32;
     }
     s.validate()?;
-    Ok(s)
+    Ok((s, auto_candidates))
 }
 pub fn pixel(name: &str) -> Result<api::PixelKind> {
     Ok(match name {
@@ -196,6 +137,9 @@ pub fn display(v: &Value) -> Result<api::DisplaySettings> {
         Some("linear") => api::ToneMapping::Linear,
         _ => bail!("Unknown tone mapper"),
     };
+    if v.get("agxContrast").is_some() {
+        s.agx_contrast = n(v, "agxContrast")? as f32;
+    }
     s.tone_mapping_exposure = n(v, "toneMappingExposure")? as f32;
     s.contrast = n(v, "contrast")? as f32;
     s.saturation = n(v, "saturation")? as f32;
@@ -258,12 +202,29 @@ pub fn denoiser(target: &api::Render, v: &Value) -> Result<()> {
         return Ok(());
     }
     match v["type"].as_str() {
+        Some("temporal") => {
+            target.set_jnlm_display_filter(None)?;
+            target.set_oidn3_temporal_cut(
+                Some(api::Oidn3TemporalOptions {
+                    weights: None,
+                    upscale: match v["upscale"].as_f64() {
+                        Some(scale) => {
+                            ensure!((1.0..=3.0).contains(&scale), "Invalid OIDN preview upscale");
+                            api::Oidn3Upscale::Scale(scale as f32)
+                        }
+                        None => api::Oidn3Upscale::Display,
+                    },
+                }),
+                api::DenoiseSchedule::EverySample,
+                v["cut"].as_u64().unwrap_or(0),
+            )?;
+        }
         Some("oidn") => {
             target.set_jnlm_display_filter(None)?;
             let model = match v["model"].as_str().unwrap_or("standard") {
                 "small" => "rt_hdr_alb_nrm_small.tza",
                 "standard" => "rt_hdr_alb_nrm.tza",
-                "cleanAuxLarge" => "rt_hdr_calb_cnrm_large.tza",
+                "cleanAuxLarge" => CLEAN_AUX_LARGE,
                 _ => bail!("Unknown OIDN model"),
             };
             let library = weight_path(model);
@@ -295,42 +256,9 @@ pub fn denoiser(target: &api::Render, v: &Value) -> Result<()> {
     }
     Ok(())
 }
-#[cfg(test)]
-mod tests {
-    use super::*;
-    fn packet(words: &[u32]) -> Vec<u8> {
-        words.iter().flat_map(|v| v.to_le_bytes()).collect()
-    }
-    #[test]
-    fn full_upload_reuses_its_allocation_and_rejects_bad_framing() {
-        let full = packet(&[1, 1, 3, 1, 0, 3, 1, 2, 3]);
-        let allocation = full.as_ptr();
-        let decoded = delta_owned(None, full).unwrap();
-        assert_eq!(decoded.as_ptr(), allocation);
-        assert_eq!(decoded, packet(&[1, 2, 3]));
-        assert!(delta_owned(None, packet(&[1, 1, 3, 1, 0, 3, 1, 2])).is_err());
-    }
-    #[test]
-    fn patches_are_transactional_and_validate_ranges() {
-        let full = packet(&[1, 1, 3, 1, 0, 3, 1, 2, 3]);
-        let base = delta(None, &full).unwrap();
-        assert_eq!(
-            delta(Some(&base), &packet(&[1, 0, 3, 1, 1, 1, 9])).unwrap(),
-            packet(&[1, 9, 3])
-        );
-        for words in [
-            &[1, 0, 3, 1, 2, 2, 1, 2][..],
-            &[1, 0, 3, 1, 0, 1][..],
-            &[1, 1, 3, 0][..],
-            &[1, 0, 3, 2, 1, 1, 5, 0, 1, 6][..],
-        ] {
-            assert!(delta(Some(&base), &packet(words)).is_err());
-        }
-        assert_eq!(base, packet(&[1, 2, 3]));
-    }
-}
-
 /// Packaged app resources take precedence; source paths serve direct Cargo runs.
+pub const CLEAN_AUX_LARGE: &str = "rt_hdr_calb_cnrm_large.tza";
+
 pub fn weight_path(name: &str) -> std::path::PathBuf {
     if let Some(root) = std::env::var_os("MUTRACER_OIDN_WEIGHTS") {
         return std::path::PathBuf::from(root).join(name);
@@ -351,4 +279,24 @@ pub fn weight_path(name: &str) -> std::path::PathBuf {
     std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("../../oidn/weights")
         .join(name)
+}
+
+pub fn handoff_samples(config: &Value) -> u32 {
+    config["handoffSamples"].as_u64().unwrap_or(2) as u32
+}
+
+#[test]
+fn viewer_handoff_default_matches_display_schedule() {
+    let schedule: Value = serde_json::from_str(include_str!(
+        "../../../tests/fixtures/display-schedule.json"
+    ))
+    .unwrap();
+    assert_eq!(
+        handoff_samples(&serde_json::json!({})),
+        schedule["temporalContract"]["viewerHandoffSamples"]
+    );
+    assert_eq!(
+        handoff_samples(&serde_json::json!({"handoffSamples": 4})),
+        4
+    );
 }

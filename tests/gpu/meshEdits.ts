@@ -1,6 +1,5 @@
 import {GeometryAttribute as Attribute, Camera, Engine, InstancedMesh, Mesh, OpenPBRMaterial, Render, SphereLight, Texture, createPlaneGeometry, createSphereGeometry} from '../../src/main.js';
 import WGPURayTracePass from '../../src/renderer/WGPURayTracePass.js';
-import WebGLRayTracePass from '../../src/renderer/WebGLRayTracePass.js';
 
 /**
  * Mesh visibility, membership and texture-reference edits on a real GPU.
@@ -8,7 +7,7 @@ import WebGLRayTracePass from '../../src/renderer/WebGLRayTracePass.js';
  * `parity` compares HDR pixels of an incrementally edited scene with a fresh
  * engine that prepares the edited scene from scratch.
  */
-type Backend = 'webgpu' | 'webgl';
+type Backend = 'webgpu';
 type Stage = {calls: number; ms: number};
 const stages = new Map<string, Stage>();
 const capacityEvents: {backend: Backend; before: number; after: number}[] = [];
@@ -26,18 +25,17 @@ function wrap(prototype: object, owner: string, names: string[]) {
   }
 }
 wrap(WGPURayTracePass.prototype, 'wgpu', ['_updateMeshData', '_updateMeshMembership', '_updateMaterialData', '_updateTextures', '_refitMeshInstances', '_updateLightSamplingData']);
-wrap(WebGLRayTracePass.prototype, 'webgl', ['_updateMeshData', '_updateMeshMembership', '_updateMaterialData', '_refitMeshInstances']);
 function wrapCapacity(prototype: object, backend: Backend) {
   const target = prototype as Record<string, any>, original = target._uploadBVH;
   target._uploadBVH = function(this: any, ...args: unknown[]) {
-    const before = backend === 'webgpu' ? this._bvhBuffer?.size ?? 0 : (this._bvhData?.length ?? 0) * 4;
+    const before = this._bvhBuffer?.size ?? 0;
     const result = original.apply(this, args);
-    const after = backend === 'webgpu' ? this._bvhBuffer?.size ?? 0 : (this._bvhData?.length ?? 0) * 4;
+    const after = this._bvhBuffer?.size ?? 0;
     if (after !== before) capacityEvents.push({backend, before, after});
     return result;
   };
 }
-wrapCapacity(WGPURayTracePass.prototype, 'webgpu'); wrapCapacity(WebGLRayTracePass.prototype, 'webgl');
+wrapCapacity(WGPURayTracePass.prototype, 'webgpu');
 
 const place = (mesh: Mesh, matrix: ArrayLike<number>) => { for (let i = 0; i < 16; i++) mesh.transform[i] = matrix[i]; };
 const hasVisibility = 'visible' in new Mesh(createPlaneGeometry(), new OpenPBRMaterial());
@@ -295,8 +293,6 @@ export async function appendSequenceParity(backend: Backend, textureBinding: 'at
       const incremental = await renderState(context);
       const incrementalCapacityEvents = capacityEvents.slice(beforeEvents); persistentCapacityEvents.push(...incrementalCapacityEvents); capacityEvents.length = 0;
       const reference = createScene(24, 8); for (let i = 0; i <= step; i++) operations[i][1](reference);
-      // Match WebGL's known extra-update sampling lifecycle while keeping the
-      // reference geometry on the ordinary full-preparation path.
       const fresh = await capture(backend, reference, async freshContext => { freshContext.engine.update(); }, textureBinding);
       capacityEvents.length = 0;
       const hdr = compare(incremental.pixels, fresh.pixels); let idDifferences = 0;

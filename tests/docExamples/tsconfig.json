@@ -1,0 +1,9 @@
+{
+  // Resolve package exports against the built declarations without the source aliases in tsconfig.examples.json.
+  "extends": "../../tsconfig.json",
+  "compilerOptions": {
+    "rootDir": ".",
+    "skipLibCheck": false
+  },
+  "include": ["*.ts"]
+}

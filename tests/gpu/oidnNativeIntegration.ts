@@ -4,7 +4,7 @@ import {setBasicScene} from './hostScene.js';
 // Verify the browser release with the public Render API. Native resident-buffer
 // normalization, scheduling and retention are tested by the Rust host suite.
 async function captureOIDNRelease() {
-  const engine = new Engine({canvas: document.createElement('canvas'), backend: location.search.includes('webgl') ? 'webgl' : 'webgpu'});
+  const engine = new Engine({canvas: document.createElement('canvas'), backend: 'webgpu'});
   const render = new Render(engine, {width: 128, height: 96, maxSamples: 4, bounces: 3});
   const errors: string[] = [];
   engine.on('error', error => errors.push(error.message));
@@ -21,11 +21,11 @@ async function captureOIDNRelease() {
       await render.converge({samples: 4, sampleSequenceOffset: 17});
       const unchanged = await render.readPixels('hdr');
       if (!unchanged.data.every((value, index) => value === raw.data[index])) throw new Error(`${model}: denoising changed accumulation`);
-      if (engine.backend === 'webgpu') {
+
         const output = await render.readPixels('denoised');
         if (!output.data.every(Number.isFinite)) throw new Error(`${model}: nonfinite output`);
         if (output.data.every((value, index) => value === raw.data[index])) throw new Error(`${model}: no filtering`);
-      }
+
       models.push(model);
     }
     if (errors.length) throw new Error(errors.join('\n'));

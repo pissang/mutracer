@@ -1,14 +1,16 @@
 // Exercise the real TinyBVH DLL/CRT teardown path without requiring a GPU.
 import {spawnSync} from 'node:child_process';
-import {existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync} from 'node:fs';
+import {existsSync, globSync, mkdirSync, readFileSync, statSync, writeFileSync} from 'node:fs';
 import {dirname, resolve} from 'node:path';
 import {fileURLToPath} from 'node:url';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
 const out = resolve(process.env.MUTRACER_NATIVE_OUTPUT, 'windows-dll-exit');
 const builds = resolve(process.env.CARGO_TARGET_DIR, 'release/build');
-const includes = readdirSync(builds).filter(name => name.startsWith('mutracer-native-'))
-  .map(name => resolve(builds, name, 'out/tinybvh'))
+// Cargo names build script outputs `<package>-<hash>` in its old build-dir
+// layout and `<package>/<hash>` after it.
+const includes = globSync(['mutracer-native-*/out/tinybvh', 'mutracer-native/*/out/tinybvh'], {cwd:builds})
+  .map(path => resolve(builds, path))
   .filter(path => existsSync(resolve(path, 'tiny_bvh_base.h')))
   .sort((a, b) => statSync(resolve(b, 'tiny_bvh_base.h')).mtimeMs - statSync(resolve(a, 'tiny_bvh_base.h')).mtimeMs);
 if (!includes.length) throw new Error('Build the Windows native host before the DLL exit check');

@@ -1,4 +1,4 @@
-import OpenPBRMaterial, { materialGeometryKeys, materialParamKeys, materialTextureKeys } from '../scene/OpenPBRMaterial.js';
+import OpenPBRMaterial, { materialGeometryKeys, materialTextureKeys } from '../scene/OpenPBRMaterial.js';
 import {materialSlotPlan} from './materialGraph/lazy.js';
 import Texture from '../scene/Texture.js';
 import { colorLuminance } from './lightSampling.js';
@@ -6,7 +6,6 @@ import { materialEmission } from './materialEmission.js';
 
 export type MaterialUpdateLevel = 'params' | 'emission' | 'textures' | 'geometry';
 interface MaterialSnapshot {
-  paramKey: string;
   textureKey: string;
   geometryKey: string;
   emissive: string;
@@ -31,8 +30,7 @@ function snapshot(material: OpenPBRMaterial): MaterialSnapshot {
   const graph=material.graph && Object.keys(material.graph.terminal).some(p=>p==='emissionColor'||p==='emissionLuminance'||material.emissionLuminance>0&&(p==='coatWeight'||p==='coatColor')) ? material.graph : undefined;
   return {
     graph, graphRevision: graph?.revision,
-    slots: material.graph ? JSON.stringify(materialSlotPlan(material)?.plan.maps) : undefined,
-    paramKey: key(material, materialParamKeys),
+    slots: material.graph ? JSON.stringify(materialSlotPlan(material, true)?.plan.maps) : undefined,
     textureKey: (material.graph?.nodes.flatMap(node => Object.values(node.inputs ?? {}).map(input => input.value instanceof Texture ? textureKey(input.value) : '')).join('|') ?? '') + '|' + materialTextureKeys.map(k => { const value = material[k]; return typeof value === 'number' ? String(value) : textureKey(value); }).join('|'),
     // Height maps affect projective BLAS bounds.
     geometryKey: key(material, materialGeometryKeys) + '|' + textureKey(material.displacementMap),
@@ -40,9 +38,9 @@ function snapshot(material: OpenPBRMaterial): MaterialSnapshot {
     emissiveMap: textureKey(material.emissiveMap)
   };
 }
-export function materialIsEmissive(material: OpenPBRMaterial) {
+export function materialIsEmissive(material: OpenPBRMaterial, proposal?: number[]) {
   return !material.unlit && !material.shadowCatcher &&
-    colorLuminance(materialEmission(material)) > 1e-8;
+    colorLuminance(proposal ?? materialEmission(material)) > 1e-8;
 }
 
 /** Expensive field keys are computed only when receiving changed materials. */

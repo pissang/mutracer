@@ -1,3 +1,4 @@
+import {packVolumes, type PackedVolumes} from './volumeData.js';
 import { openPbrSchema } from '../scene/openPbrSchema.js';
 import { materialParametersEqual, materialTexturesChanged } from './materialComparison.generated.js';
 export { materialParametersEqual } from './materialComparison.generated.js';
@@ -21,6 +22,7 @@ export interface SceneChanges {
   materials: OpenPBRMaterial[];
   lights: boolean;
   background: boolean;
+  volumes?: boolean;
 }
 
 /** Small scalar/identity snapshots for lights, backgrounds and texture metadata. */
@@ -29,7 +31,8 @@ export function snapshotFields(object: object): unknown[] {
   for (const key of Object.keys(object)) {
     const value = (object as Record<string, unknown>)[key];
     values.push(key);
-    if (value instanceof Texture) values.push(...snapshotTexture(value));
+    if (value && typeof value === 'object' && 'revision' in value) values.push(value, value.revision);
+    else if (value instanceof Texture) values.push(...snapshotTexture(value));
     else if (Array.isArray(value) || ArrayBuffer.isView(value)) {
       values.push(...Array.from(value as ArrayLike<number>));
     } else values.push(value);
@@ -110,9 +113,19 @@ const webAdapter: SceneSnapshotAdapter<SceneLight, SceneBackground, MaterialSnap
 /** Detects edits without accepting them until the pipeline has received the scene. */
 export class SceneChangeDetector {
   private _tracker = new SceneChangeTracker(webAdapter);
+  private pending?: PackedVolumes;
+  private committed?: PackedVolumes;
+  get volumes() { return this.committed; }
   detect(scene: Scene): SceneChanges {
-    return this._tracker.detect(scene) as SceneChanges;
+    const next = scene.volumes === undefined ? undefined : packVolumes(scene.volumes);
+    const changes = this._tracker.detect(scene) as SceneChanges;
+    const old = this.committed;
+    this.pending = next?.count ? next : undefined;
+    if (old?.count !== this.pending?.count || (old && next && old.data.some((x,i) => x !== next.data[i]))) {
+      changes.volumes = true;
+    } else this.pending = old;
+    return changes;
   }
-  commit() { this._tracker.commit(); }
-  reset() { this._tracker.reset(); }
+  commit() { this._tracker.commit(); this.committed = this.pending; }
+  reset() { this._tracker.reset(); this.pending = this.committed = undefined; }
 }

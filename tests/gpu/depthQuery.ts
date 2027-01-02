@@ -4,10 +4,10 @@ import { Engine, Render } from '../../src/main.js';
 import { THREESync, fromTHREECamera } from '../../src/three.js';
 import { measureAreaDepth, pickFocusDepth } from '../../viewer/src/engine/areaFocus.js';
 
-async function fixture(webgl: boolean, layout: Engine['bvhLayout'] = 'bvh2') {
+async function fixture(layout: Engine['bvhLayout'] = 'bvh2') {
   const canvas = document.createElement('canvas');
   document.body.append(canvas);
-  const renderer = new Engine({ canvas, backend: webgl ? 'webgl' : 'auto' });
+  const renderer = new Engine({ canvas, backend: 'auto' });
   renderer.bvhLayout = layout;
   renderer.display.setSize(48, 32);
   const final = new Render(renderer);
@@ -29,8 +29,8 @@ async function fixture(webgl: boolean, layout: Engine['bvhLayout'] = 'bvh2') {
   return { renderer, final, sync, camera, box, root, material, canvas };
 }
 
-async function baseline(webgl: boolean) {
-  const { renderer, final, sync, canvas } = await fixture(webgl);
+async function baseline() {
+  const { renderer, final, sync, canvas } = await fixture();
   try {
     const { data } = await final.readPixels('hdr');
     const { adapterName: adapterInfo } = await renderer.init();
@@ -40,8 +40,8 @@ async function baseline(webgl: boolean) {
   }
 }
 
-async function run(webgl: boolean, layout: Engine['bvhLayout'] = 'bvh2') {
-  const { renderer, final, sync, canvas, root, camera, box } = await fixture(webgl, layout);
+async function run(layout: Engine['bvhLayout'] = 'bvh2') {
+  const { renderer, final, sync, canvas, root, camera, box } = await fixture(layout);
   const lines: string[] = [];
   const check = (condition: boolean, message: string) => {
     if (!condition) throw new Error(message);
@@ -153,11 +153,11 @@ async function run(webgl: boolean, layout: Engine['bvhLayout'] = 'bvh2') {
 
 Object.assign(window, { depthQueryTests: { baseline, run } });
 document.querySelector('#result')!.textContent = 'Ready';
-for (const backend of ['webgpu', 'webgl']) {
+for (const backend of ['webgpu']) {
   document.querySelector(`#${backend}`)!.addEventListener('click', () => {
     document.querySelectorAll('button').forEach(button => { button.disabled = true; });
     document.querySelector('#result')!.textContent = 'Running…';
-    void run(backend === 'webgl').catch(error => {
+    void run().catch(error => {
       document.querySelector('#result')!.textContent = `FAIL: ${error}`;
     }).finally(() => {
       document.querySelectorAll('button').forEach(button => { button.disabled = false; });

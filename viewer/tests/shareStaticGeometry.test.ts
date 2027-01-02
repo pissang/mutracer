@@ -12,7 +12,7 @@ function setup(source: THREE.Mesh) {
   return {engine, sync, geometry: sync.scene!.meshes[0].geometry};
 }
 
-it('shares static attributes, retains picking and reuses synchronization until source edits', () => {
+it('shares static attributes, retains picking and retains geometry across position edits', () => {
   const source = new THREE.Mesh(new THREE.BoxGeometry(), new THREE.MeshStandardMaterial());
   source.geometry.setIndex(new THREE.BufferAttribute(new Uint32Array(source.geometry.index!.array), 1));
   const {engine, sync, geometry} = setup(source);
@@ -27,7 +27,8 @@ it('shares static attributes, retains picking and reuses synchronization until s
     source.geometry.attributes.position.setX(0, .75); source.geometry.attributes.position.needsUpdate = true;
     sync.update();
     const next = sync.scene!.meshes[0].geometry;
-    expect(next).not.toBe(geometry);
+    expect(next).toBe(geometry);
+    expect(next.boundingBox.max[0]).toBe(.75);
     expect(next.position.array[0]).toBe(.75);
     expect(next.position.array).toBe(source.geometry.attributes.position.array);
   } finally {sync.dispose(); engine.dispose();}

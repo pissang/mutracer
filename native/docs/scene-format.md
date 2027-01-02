@@ -1,4 +1,4 @@
-# Native scene descriptor format (v8)
+# Native scene descriptor format (v9)
 
 `mt_context_commit` and `mt_engine_set_scene` take a scene as one byte buffer:
 the raw scene descriptor. This page is the reference for its layout, values and
@@ -81,15 +81,26 @@ the rules the validator enforces.
 
 ### Header
 
-- The encoder writes `MT_VERSION_SCENE` (8); the validator accepts versions 5
-  to 8. Version 5 uses 28-word analytic-light records; versions 6–8 use
-  32-word records. Versions 5 and 6 use 12-word texture records; version 7 adds
-  the texture `udim` word; versions 7 and 8 use 13-word records. `total_words` is the descriptor
-  length. `quality_flags` accepts only the `MT_QUALITY_*` bits.
+- Write `MT_VERSION_SCENE` (9). Versions 5–8 are accepted only with
+  `volumes_offset = 0`. Re-encode v8 fog scenes before loading them.
+  Analytic light records use 28 words in v5 and 32 words in v6–v9.
+  Texture records use 12 words in v5–v6 and 13 words including `udim`
+  in v7–v9. `total_words` is the descriptor length. `quality_flags`
+  accepts only the `MT_QUALITY_*` bits.
 - Environment and background maps (`*_texture_plus_one`, 0 for none) must be
   linear RGBA32F equirectangular textures; their flip, wrap and UV transform
   fields are ignored. Lighting and the visible background are independent, but
   `MT_QUALITY_HIDE_BACKGROUND` cannot be combined with a background map.
+- In v9, header words 29 and 30 (`reserved_end[0]` and `reserved_end[1]`)
+  optionally point to [graph records](#material-graphs-v8) for environment
+  lighting and the camera. Zero in word 29 disables the multiplier.
+  Zero in word 30 reuses the lighting multiplier for camera rays.
+  Leave both zero in earlier versions.
+  A lighting graph requires an environment map. A camera graph requires the
+  lighting graph and applies only when the environment is the visible background
+  (`MT_QUALITY_HIDE_BACKGROUND` set). Leave word 31 zero.
+  Use an empty texture table and one `emissionColor` terminal.
+  See [directional inputs](../../docs/material-graphs.md#environment-lighting).
 - `environment_settings_offset` is 0 for default controls, or points to four
   finite floats: lighting intensity, lighting yaw, background intensity,
   background yaw. Intensities are nonnegative, default 1; yaw is local-to-world
@@ -99,6 +110,16 @@ the rules the validator enforces.
   to six floats: capture height, dome radius, floor Y, capture center X/Z and 0.
   All values are finite, height is positive and radius exceeds height. Projection
   changes camera-ray backgrounds without changing the environment lighting.
+- `volumes_offset` is 0 for clear air or points to an `mt_volume_table`
+  with a count from 1 to 8 followed by eight 48-word `mt_volume` records.
+  Set `shape` to `MT_VOLUME_SHAPE_BOX` (0) or `MT_VOLUME_SHAPE_ELLIPSOID` (1).
+  Use 0 or 1 for `has_transform`, `has_base_height` and `has_noise`.
+  Zero the last four words of each record, all unused records and the
+  payload of each disabled option.
+  Local bounds must have positive extent on each axis. The transformed
+  center, inverse half-extent map and base height must fit float32.
+  See [the C fields and ranges](../include/mutracer-scene.h) and
+  [volume fog](../cli/schema/shot.md#volume-fog).
 - `mesh_aov_ids_offset` and `material_aov_ids_offset` optionally point to one
   uint32 ID per mesh or material. IDs in each table must be unique and must
   exclude `UINT32_MAX` (the background ID). Omitted tables use descriptor indices.
@@ -137,6 +158,10 @@ When `batch_offset` is nonzero, every mesh has one `mt_batch_v4`:
   and extensions override the basic fields. The
   [property header](../include/mutracer-material-properties.h) gives each ID's
   type and enum values.
+- For a flat window, set `thin_walled`, `transmission` and the
+  `MT_MAT_DOUBLE_SIDED` extension to 1 and `roughness` to 0. Both ray
+  tracing backends can sample lights directly through the pane. See
+  [glass settings and limitations](../../docs/materials.md#inputs).
 - Displacement: only the first material of a mesh supplies it. Active
   displacement needs a square power-of-two texture, a positive step size, and
   UVs when the projection is `none`. The offset is `height × scale + bias` in
@@ -194,6 +219,9 @@ reserved fields or UTF-8 padding reject the descriptor.
   with 0 ≤ inner ≤ outer < 90 and outer > 0.
 - Rectangular, spot and directional lights emit along their local -Z axis;
   local +X is the IES reference direction.
+- In version 6 and later, `size_or_radius` holds a directional light’s angular
+  diameter in radians. Zero gives sharp shadows. The renderer clamps the
+  diameter to π.
 - Only rectangular lights accept a texture. Only spot lights accept an IES
   profile: UTF-8 LM-63 Type C text with `TILT=NONE`, at most 16 KiB, without a
   terminating NUL (offset 0 and length 0 for none). Lights with the same offset

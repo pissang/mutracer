@@ -8,6 +8,17 @@ import { shaderFormattingPlugin } from '../scripts/shader-formatting.mjs';
 const repoRoot = path.resolve(__dirname, '..');
 const weightsDir = path.join(repoRoot, 'oidn/weights');
 
+function scultaNotices(): Plugin {
+  return {
+    name: 'mutracer-sculta-notices',
+    generateBundle() {
+      const source = ['Sculta-MIT.txt', 'Sculta-dependencies.md']
+        .map(name => readFileSync(path.join(__dirname, 'LICENSES', name), 'utf8')).join('\n');
+      this.emitFile({ type: 'asset', fileName: 'licenses/Sculta.txt', source });
+    }
+  };
+}
+
 /**
  * Serves the repository's OIDN weights at `/oidn/weights/` and copies them
  * into the build. The CDN copy only exists for published versions.
@@ -58,24 +69,34 @@ function thumbnailWriter(): Plugin {
   };
 }
 
-export function createViewerConfig(native = false): UserConfig { return {
+export function createViewerConfig(native = false): UserConfig {
+  // Allow an alternate browser ESM build for local viewport inference tests.
+  const override = native ? undefined : process.env.MUTRACER_OIDN3_VIEWPORT_MODULE;
+  const viewportBuild = override ? path.resolve(repoRoot, override) : undefined;
+  if (viewportBuild && !existsSync(viewportBuild)) {
+    throw new Error(`MUTRACER_OIDN3_VIEWPORT_MODULE does not exist: ${viewportBuild}`);
+  }
+  return {
+  define: {'import.meta.env.MUTRACER_OIDN3_AVAILABLE': JSON.stringify(!native)},
   root: __dirname,
   publicDir: native ? false : path.join(repoRoot, 'site/public'),
   base: './',
-  plugins: [gpuOpenDevProxy(), react(), shaderFormattingPlugin(), ...(native ? [] : [oidnWeights()]), thumbnailWriter()],
+  plugins: [gpuOpenDevProxy(), react(), shaderFormattingPlugin(), ...(native ? [] : [oidnWeights(), scultaNotices()]), thumbnailWriter()],
   resolve: {
     alias: [
+      ...(viewportBuild ? [{find: './oidn3Runtime', replacement: viewportBuild}] : []),
       { find: '#viewer-engine', replacement: path.join(__dirname, native ? 'src/engine/createNativeEngine.ts' : 'src/engine/createEngine.ts') },
       { find: /^@meimu\/mutracer\/materialx$/, replacement: path.join(repoRoot, 'src/materialx.ts') },
       { find: /^@meimu\/mutracer\/three$/, replacement: path.join(repoRoot, 'src/three.ts') },
       { find: /^@meimu\/mutracer\/oidn$/, replacement: path.join(repoRoot, 'src/oidn.ts') },
+      { find: /^@meimu\/mutracer\/temporal$/, replacement: path.join(repoRoot, 'src/temporal.ts') },
       { find: /^@meimu\/mutracer$/, replacement: path.join(repoRoot, 'src/main.ts') }
     ]
   },
   server: {
     host: true,
     port: 3012,
-    fs: { allow: [repoRoot] }
+    fs: { allow: [repoRoot, ...(viewportBuild ? [viewportBuild] : [])] }
   },
   build: {
     outDir: path.join(repoRoot, native ? 'dist-viewer-native' : 'dist-viewer'),

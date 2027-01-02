@@ -1,7 +1,7 @@
 import WGPURayTracePass from '../../src/renderer/WGPURayTracePass.js';
 import {Engine,Render,Camera,Mesh,InstancedMesh,OpenPBRMaterial,MaterialGraph,Texture,GeometryAttribute,createPlaneGeometry} from '../../src/main.js';
 const pause=()=>new Promise(resolve=>setTimeout(resolve,10));
-const backend=location.search.includes('webgl')?'webgl':'webgpu';
+const backend='webgpu';
 async function capture(name:string, graph:MaterialGraph|undefined, unlit=false, luminance=4, candidates=1, samples=128, instanced=false, secondary=false) {
  const query=new URLSearchParams(location.search),only=query.get('case');
  if(only && !name.startsWith(only))return {name,skipped:true};
@@ -39,11 +39,11 @@ Object.assign(window,{runBenchmark:async()=>{
  rows.push(await capture('unlit',uvGraph(),true));
  if(!location.search.includes('baseline')) {
   rows.push(await capture('lit',uvGraph(),false,4,1,8192));
-  if(backend==='webgpu')rows.push(await capture('lit-bsdf',uvGraph(),false,4,0,8192));
+  rows.push(await capture('lit-bsdf',uvGraph(),false,4,0,8192));
   const graph=uvGraph();graph.setNode({id:'gain',category:'constant',type:'float',inputs:{value:{type:'float',value:4}}}).setTerminal({emissionColor:{node:'color'},emissionLuminance:{node:'gain'}});
   rows.push(await capture('black-fallback',graph,false,0,1,8192));
-  if(backend==='webgl') {rows.push(await capture('fallback-reference',undefined,false,4,1,8192));rows.push(await capture('black-fallback-reference',undefined,false,0,1,8192));}
-  if(backend==='webgpu') {
+
+
    rows.push(await capture('black-fallback-bsdf',graph,false,0,0,8192));
    const objectGraph=new MaterialGraph({nodes:[{id:'p',category:'position',type:'vector3'},{id:'shift',category:'add',type:'vector3',inputs:{in1:{type:'vector3',connection:{node:'p'}},in2:{type:'vector3',value:[1.1,1.1,1.1]}}},{id:'c',category:'convert',type:'color3',inputs:{in:{type:'vector3',connection:{node:'shift'}}}}],terminal:{emissionColor:{node:'c'}}});
    rows.push(await capture('instances',objectGraph,false,4,1,8192,true));
@@ -54,7 +54,7 @@ Object.assign(window,{runBenchmark:async()=>{
    const secondary=uvGraph();secondary.setInput('uv','index',{type:'integer',value:1});
    rows.push(await capture('uv1-coat-map',secondary,false,4,1,8192,false,true));
    rows.push(await capture('uv1-coat-map-bsdf',secondary,false,4,0,8192,false,true));
-  }
+
  }
  return {backend,rows};
 }});

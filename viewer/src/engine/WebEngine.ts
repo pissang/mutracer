@@ -1,16 +1,25 @@
+import { describeModel } from './describeModel';
+import { disposeScene } from './disposeScene';
+import { applyLens, createMaterialXBinding } from '../../../src/util/shot';
+import { loadSketchModule, advanceTimeline, type SketchRuntime } from './sketchModule';
+import { SketchLook, VIEWER_OWNED } from './sketchLook';
+import { LightEditor, type LightValues } from './lightEditor';
 import {createRenderEngine,createRender,createRenderLoop} from './renderRuntime';
-import {NativeRenderHost} from './NativeRenderHost';
+import {createViewerHostAdapter, type ViewerHostAdapter} from './viewerHostAdapter';
 import {ViewerBvhCache} from './bvhCache';
 import {causticOptions} from '../caustics';
 import { leavingDisplaySettings, presetSettings,presetStageSettings} from '../presetSettings';
 import * as THREE from 'three';
 import { ViewerOrbitControls } from './orbitControls';
+import { FirstPersonNavigation, type NavigationInput, type NavigationMode } from './firstPersonNavigation';
+import { bindViewportNavigationInput } from './viewportNavigationInput';
+import { WalkSurface } from './walkSurface';
 import {
-  Engine, Render, RenderLoop, Sync, ProceduralSky, OpenPBRMaterial, createEasuPass,
-  type DisplaySettings, type MaterialGraph,
+  Engine, Render, RenderLoop, Sync, ProceduralSky, OpenPBRMaterial,
+  type DisplaySettings, type MaterialGraph, type ConvergeOptions,
 } from '@meimu/mutracer';
 import { THREESync, fromTHREECamera } from '@meimu/mutracer/three';
-import { VIEWER_AOVS, DEFAULT_SETTINGS, autoGroundedSkybox, renderResolutionScale, resetSettings, setSettings, setUi, useViewer, showToast, writeHash, type RenderPhase, type Settings, type TreeNode } from '../store';
+import { VIEWER_AOVS, DEFAULT_SETTINGS, OIDN3_PREVIEW_AVAILABLE, autoGroundedSkybox, renderResolutionScale, resetSettings, setSettings, setUi, useViewer, showToast, writeHash, type LoadingState, type SketchAssets, type RenderPhase, type Settings, type TreeNode } from '../store';
 import { Environment, loadHDR, parseHDR, type EquirectData } from './environment';
 import { ENVIRONMENT_PRESETS, MODEL_PRESETS, environmentUrl } from './presets';
 import {
@@ -36,16 +45,23 @@ import { MaterialEditor, readPendingEdits, type PendingEdits } from './materialE
 import { disconnectGraphInput } from './materialGraphSummary';
 import { cameraSettings, readCameraState, writeCameraState } from './cameraState';
 import { readURLSettings, URL_SETTINGS_FIELDS } from '../urlSettings';
-import { readModelCamera } from './modelCamera';
+import { createCameraTargetReader, modelCameraPivot, readModelCamera } from './modelCamera';
 import { pushHistory, recordGroup } from '../history';
 import {hostMaterials,hostThreeGeometries} from './nativeResources';
 import { groundModel } from './modelGrounding';
-import { SelectionOutline } from './selectionOutline';
-import { DENOISER_FIELDS, getDenoiserOptions } from './denoiserSettings';
+import type { SelectionOutline } from './selectionOutline';
+import { DENOISER_FIELDS, getDenoiserOptions, temporalDenoiseEnabled } from './denoiserSettings';
 import { buildStudioRig, createStudioAmbient, findStudioPreset } from './studio';
 import { FOCUS_AREA_SIZE, focusPull, guessMetersPerUnit, pickFocusDepth } from './areaFocus';
 import { formatForAgent, generateCode } from './codeSnippet';
 import { EXR_MIME, exportExr } from './exrExport';
+import { TemporalPreview, type TemporalPreviewConfig } from './temporalPreview';
+import { temporalFrames, temporalUnavailable } from './temporalExport';
+import { checkedFrames, orbitMatrix, renderSequence, type Motion, type VideoFormat, type VideoResult } from './animationExport';
+import { FrameTiming } from './frameTiming';
+import { TemporalHandoff } from './temporalHandoff';
+import { PREVIEW_MIN_SCALE, StationaryPreview, TemporalPreviewResolution, temporalMotion,
+  type TemporalChange } from './temporalPreviewPolicy';
 
 import { DEFAULT_F_STOP, MATERIALX_IMPORT, type ExportFormat, type ExportOptions, type ViewerEngine, type ViewerEngineEvents, type PixelKind } from './ViewerEngine';
 
@@ -75,6 +91,7 @@ const AUTOFOCUS_SETTLE_MS = 160;
 /** Interval of continuous autofocus while the scene or the view keeps moving. */
 const AUTOFOCUS_TRACK_MS = 280;
 
+
 /**
  * Owns the MuTracer renderer, the Three.js source scene and the render loop.
  * Reads settings from the store and publishes stats, tree and selection to it;
@@ -82,11 +99,16 @@ const AUTOFOCUS_TRACK_MS = 280;
  */
 export class WebEngine implements ViewerEngine {
   readonly engine: Engine;
+  private hostAdapter?: ViewerHostAdapter;
+  private get host(): ViewerHostAdapter {
+    return (this.hostAdapter ??= createViewerHostAdapter(this.engine));
+  }
   readonly preview: Render;
   readonly final: Render;
   readonly loop: RenderLoop;
   private readonly viewSync: Sync;
   private displayed?: Render;
+  private frameTiming?: FrameTiming;
   private readonly canvas: HTMLCanvasElement;
   /** Web only: native meshes keep their geometry in the host. */
   private readonly outline: SelectionOutline | null;
@@ -95,15 +117,24 @@ export class WebEngine implements ViewerEngine {
   private readonly scene = new THREE.Scene();
   private readonly perspectiveCamera = new THREE.PerspectiveCamera(35, 1, 0.01, 1000);
   private readonly orthographicCamera = new THREE.OrthographicCamera(-1, 1, 1, -1, 0.01, 1000);
-  private readonly controls: ViewerOrbitControls;
+  private controls: ViewerOrbitControls;
+  private readonly navigation = new FirstPersonNavigation();
+  private readonly navigationInput: ReturnType<typeof bindViewportNavigationInput>;
+  private walkScene = false;
+  private walkSurface?: WalkSurface;
+  private navigationMoving = false;
   private readonly ground: THREE.Mesh;
   private readonly modelGroup = new THREE.Group();
   private readonly sky = new ProceduralSky({ time: get().settings.skyTime });
   private readonly environment = new Environment({ data: new Float32Array([0, 0, 0, 1]), width: 1, height: 1 });
   private modelEnvironment: Environment | null = null;
+  /** The sketch's own environment and background while the viewer's lighting replaces them. */
+  private sketchLook: SketchLook | null = null;
   private readonly studioAmbient = new Environment(createStudioAmbient());
   private readonly studioRig = new THREE.Group();
   private readonly nativeKey = new THREE.DirectionalLight();
+  /** Lights the viewer adds; they move into a sketch's own scene while it is loaded. */
+  private get viewerLights(): THREE.Object3D[] { return this.host.isNative ? [this.studioRig, this.nativeKey] : [this.studioRig]; }
   private sync: THREESync;
   private model: LoadedModel | null = null;
   private modelController?: AbortController;
@@ -111,6 +142,12 @@ export class WebEngine implements ViewerEngine {
   /** Objects hidden in the loaded file, restored by {@link resetAll}. */
   private hiddenAtLoad = new Set<string>();
   private polyHavenPicks = 0;
+  private readonly lights = new LightEditor((id, restored) => {
+    if (get().light?.id === id) set({ light: this.lights.describe(id) });
+    // A sketch sets the lights it drives again.
+    const sketch = this.model?.sketch;
+    if (restored && sketch) { sketch.invalidate(); this.evaluateSketch(sketch, get().animation?.time ?? 0); }
+  });
   private readonly materials = new MaterialEditor((materialId) => {
     // Show the material an undo or redo changed.
     if (get().selection.materialId === materialId) return;
@@ -141,6 +178,15 @@ export class WebEngine implements ViewerEngine {
   private envAbort?: AbortController;
   private dragging = false;
   private awaitingFirstSample = false;
+  private sketchDirty = false;
+  private temporal?: TemporalPreview;
+  /** Set when temporal preview drives interaction; the loop then neither syncs nor previews. */
+  private temporalActive = false;
+  private readonly stationary = new StationaryPreview();
+  private temporalChange?: TemporalChange;
+  private readonly temporalResolution = new TemporalPreviewResolution();
+  private temporalContinuation?: ReturnType<typeof setTimeout>;
+  private readonly handoff: TemporalHandoff<Render, HTMLCanvasElement>;
   private materialXDefaults: Record<string, string> | null = null;
   private exporting = false;
   private exportAbort: AbortController | null = null;
@@ -163,21 +209,24 @@ export class WebEngine implements ViewerEngine {
   private focusQueryVersion = 0;
   private manualFocus: { x: number; y: number } | null = null;
   private disposed = false;
-  private removeUpscale?: () => void;
-  private readonly upscalePass = createEasuPass({albedoDetail: true});
+  private readonly benchmark: boolean;
   private readonly unsubscribe: () => void;
   private readonly resizeObserver: ResizeObserver;
 
   constructor(canvas: HTMLCanvasElement) {
     this.canvas = canvas;
     const benchmark=(window as Window&{mutracerBenchmark?:{target?:number}}).mutracerBenchmark;
-    if(benchmark)setSettings({maxSamples:benchmark.target??16,previewEnabled:false,denoise:false,autoRotate:false,fStop:0,autoFocus:false,displayUpscale:false,bounces:6,clamping:0},{record:false});
+    this.benchmark = !!benchmark;
+    if(benchmark)setSettings({maxSamples:benchmark.target??16,previewEnabled:false,denoise:false,autoRotate:false,fStop:0,autoFocus:false,bounces:6,clamping:0},{record:false});
     else if((window as Window & {mutracerEvidence?:boolean}).mutracerEvidence)setSettings({maxSamples:16},{record:false});
+    set({ navigationMode: 'orbit', navigationCaptured: false });
     this.settings = get().settings;
     this.engine = createRenderEngine(canvas);
+    this.hostAdapter = createViewerHostAdapter(this.engine);
     this.engine._bvhCache = new ViewerBvhCache();
-    this.outline = this.engine instanceof NativeRenderHost ? null : new SelectionOutline(canvas, this.modelGroup);
-    this.preview = createRender(this.engine, {resolutionScale: .5, timeBudgetMs: 80, adaptiveResolution: {targetFrameMs: 80, minScale: .125}, maxSamples: 1,
+    this.outline = this.host.createSelectionOutline(canvas, this.modelGroup);
+    this.preview = createRender(this.engine, {resolutionScale: .5, timeBudgetMs: this.settings.previewFrameBudgetMs,
+      adaptiveResolution: {targetFrameMs: this.settings.previewFrameBudgetMs, minScale: PREVIEW_MIN_SCALE}, maxSamples: 1,
       bounces: 2, bevel: false, dispersionWavelengths: 1, directLightCandidates: 2});
     this.final = createRender(this.engine, {fallback: this.preview, batchSamples: true});
     if(benchmark)Object.assign(this.final,{directLightCandidates:2,bevel:false,dispersionWavelengths:1});
@@ -185,8 +234,10 @@ export class WebEngine implements ViewerEngine {
 
     this.scene.add(this.modelGroup);
     this.studioRig.name = 'Studio lights';
+    this.studioRig.userData[VIEWER_OWNED] = true;
     this.scene.add(this.studioRig);
-    if (this.engine instanceof NativeRenderHost) { this.nativeKey.name = 'Key light'; this.scene.add(this.nativeKey); }
+    this.nativeKey.userData[VIEWER_OWNED] = true;
+    if (this.host.isNative) { this.nativeKey.name = 'Key light'; this.scene.add(this.nativeKey); }
     this.scene.environment = this.environment.texture;
     const groundMaterial = new THREE.MeshStandardMaterial({ color: 0x808080, roughness: 1 });
     groundMaterial.userData.mutracerShadowCatcher = true;
@@ -194,29 +245,18 @@ export class WebEngine implements ViewerEngine {
     this.ground.name = 'Ground';
     this.scene.add(this.ground);
 
-    this.controls = new ViewerOrbitControls(this.camera, canvas);
-    this.controls.enableDamping = true;
-    if(this.engine instanceof NativeRenderHost){
-      this.controls.disconnect();
-      this.engine.onOpenModel=path=>{void this.loadHostPath(path);};
-      this.engine.onResize=()=>{this.needsResize=true;};
-      this.engine.onViewportClick=(x,y)=>{if(get().pickingFocus){set({pickingFocus:false});this.pickFocus(x,y);}else void this.pickAt(x,y,++this.pickRequest);};
-      this.engine.onCamera=(matrix,target,zoom)=>{
-        this.beginOrbit();this.camera.matrix.fromArray(matrix);this.camera.matrix.decompose(this.camera.position,this.camera.quaternion,this.camera.scale);this.camera.zoom=zoom;this.camera.updateProjectionMatrix();this.camera.updateMatrixWorld(true);
-        this.controls.target.fromArray(target);this.scheduleCameraSave();this.requestAutofocus();
-      };
-    }
-    this.controls.dampingFactor = 0.2;
-    this.controls.addEventListener('start', () => {
-      this.dragging = true;
-      this.beginOrbit();
+    this.controls = this.createOrbitControls();
+    this.navigationInput = bindViewportNavigationInput(canvas, {
+      mode: () => get().navigationMode,
+      accepts: code => !this.exporting && this.navigation.accepts(get().navigationMode, code),
+      input: this.onNavigationInput,
+      canCapture: () => get().navigationMode !== 'orbit' && !get().pickingFocus && !this.exporting,
+      usesNativeCapture: () => this.host.usesNativePointerCapture(),
+      captureNative: capture => this.host.capturePointer(capture),
+      onCaptureChange: navigationCaptured => set({ navigationCaptured }),
+      onCaptureError: () => showToast('Mouse capture unavailable. Drag to look.', 'warning')
     });
-    this.controls.addEventListener('change', () => {
-      if (get().paused) set({ paused: false });
-    });
-    this.controls.addEventListener('end', () => { this.dragging = false; });
-    this.controls.addEventListener('change', this.scheduleCameraSave);
-    this.controls.addEventListener('change', this.requestAutofocus);
+    this.bindHostViewport();
     this.camera.position.set(3, 2, 5);
 
     this.sync = this.createSync();
@@ -224,17 +264,17 @@ export class WebEngine implements ViewerEngine {
     this.viewSync = new class extends Sync {
       update() {
         if (this.engine.camera) this.engine.camera.copy(owner.lensCamera(owner.activeCamera(), owner.advanceFocus(performance.now())));
-        if(this.engine instanceof NativeRenderHost)this.engine.cameraTarget=owner.controls.target.toArray();
       }
-      get active() { return !!get().animation?.playing || owner.pull !== null; }
+      get active() { return !!get().animation?.playing || !!owner.model?.sketch?.behavior.active || owner.pull !== null || owner.navigationMoving; }
     }(this.engine);
     this.loop = createRenderLoop(this.engine, {preview: this.preview, final: this.final, sync: [this.sync, this.viewSync]});
-    this.loop.select = ({changing}) => this.settings.previewEnabled && changing ? 'preview' : 'final';
+    this.handoff = this.createHandoff();
+    this.loop.select = ({changing}) => !this.handoff.waiting && this.interactivePreviewEnabled && changing
+      ? 'preview' : 'final';
     this.applySettings(this.settings, null);
     void this.engine.init().then(info => {
       if (this.disposed) return;
-      set({ backend: { name: this.engine instanceof NativeRenderHost ? 'Native' : info.backend === 'webgpu' ? 'WebGPU' : 'WebGL 2', adapter: shortAdapterName(info.adapterName) } });
-      this.configureUpscale();
+      set({ backend: { name: this.host.backendName(info), adapter: shortAdapterName(info.adapterName) } });
       return this.updateDenoiser();
     }).catch(() => {});
     this.unsubscribe = useViewer.subscribe((state, prev) => {
@@ -249,7 +289,8 @@ export class WebEngine implements ViewerEngine {
 
     this.resizeObserver = new ResizeObserver(() => { this.needsResize = true; });
     this.resizeObserver.observe(canvas.parentElement ?? canvas);
-    canvas.addEventListener('pointerdown', this.onPointerDown);
+    canvas.addEventListener('pointerdown', this.onPointerDown, true);
+    canvas.addEventListener('pointermove', this.onOrbitMove, true);
     canvas.addEventListener('pointerup', this.onPointerUp);
     window.addEventListener('pagehide', this.saveCamera);
     window.addEventListener('pagehide', this.flushMaterials);
@@ -257,14 +298,38 @@ export class WebEngine implements ViewerEngine {
     this.raf = requestAnimationFrame(this.frame);
   }
 
+  get previewResolution() {
+    if (!this.interactivePreviewEnabled) return undefined;
+    const {width, height} = this.temporalActive && this.temporal ? this.temporal.size : this.preview;
+    const viewport = this.viewportSize;
+    if (!width || !height || !viewport.width || !viewport.height) return undefined;
+    // Measure the longer edge to minimize rounding error at small preview sizes.
+    const scale = viewport.width >= viewport.height ? width / viewport.width : height / viewport.height;
+    return {width, height, scale, output: this.temporalActive ? this.temporal?.outputSize : undefined};
+  }
   get viewportSize() { const {width, height} = this.engine.display.canvas; return {width, height}; }
   get maxImageDimension() { return this.engine.info?.limits.maxTextureDimension2D ?? 8192; }
   getDiagnostics() { return this.engine.getDiagnostics(); }
+  getFrameTiming() { return this.host.frameTiming?.() ?? this.frameTiming?.timing; }
   waitForMaterialGraphs(options?: import('@meimu/mutracer').WaitForMaterialGraphsOptions) {
     return this.engine.waitForMaterialGraphs(options);
   }
   readPixels(kind: PixelKind = 'hdr') { return (this.displayed ?? this.final).readPixels(kind); }
   on<K extends keyof ViewerEngineEvents>(event: K, listener: (value: ViewerEngineEvents[K]) => void): () => void {
+    if (event === 'frame') {
+      const push = listener as (value: ViewerEngineEvents['frame']) => void;
+      const nativeFrame = this.host.subscribeFrame(push);
+      if (nativeFrame) return nativeFrame;
+      const timing = this.frameTiming ??= new FrameTiming(this.engine.display, this.preview, this.final);
+      timing.listeners.add(push);
+      return () => {
+        timing.listeners.delete(push);
+        if (!timing.listeners.size && this.frameTiming === timing && !this.temporalAvailable) {
+          timing.dispose();
+          this.frameTiming = undefined;
+        }
+      };
+    }
     if (event === 'sample') {
       const push = listener as (value: ViewerEngineEvents['sample']) => void;
       const off = [this.preview.on('sample', push), this.final.on('sample', push)];
@@ -278,11 +343,13 @@ export class WebEngine implements ViewerEngine {
   }
 
   dispose() {
+    this.cancelExport();
     this.modelController?.abort();
     this.disposed = true;
+    this.frameTiming?.dispose();
+    this.frameTiming = undefined;
     ++this.denoiserUpdateToken;
     set({ oidnLoading: false });
-    this.removeUpscale?.(); this.upscalePass.dispose();
     ++this.focusQueryVersion;
     clearTimeout(this.denoiserUpdateTimer);
     this.saveCamera();
@@ -292,9 +359,14 @@ export class WebEngine implements ViewerEngine {
     window.removeEventListener('pagehide', this.flushMaterials);
     this.materials.flush();
     cancelAnimationFrame(this.raf);
+    clearTimeout(this.temporalContinuation);
+    this.handoff.cancel();
+    this.temporal?.dispose();
     this.unsubscribe();
     this.resizeObserver.disconnect();
-    this.canvas.removeEventListener('pointerdown', this.onPointerDown);
+    this.navigationInput.dispose();
+    this.canvas.removeEventListener('pointerdown', this.onPointerDown, true);
+    this.canvas.removeEventListener('pointermove', this.onOrbitMove, true);
     this.canvas.removeEventListener('pointerup', this.onPointerUp);
     this.controls.dispose();
     this.clearModel();
@@ -308,49 +380,49 @@ export class WebEngine implements ViewerEngine {
   // ---------------------------------------------------------------- loading
 
   openFiles() {
-    const host=this.engine;
-    if(!(host instanceof NativeRenderHost)){document.getElementById('open-files')?.click();return;}
-    void host.transport.request<string[]>('openFiles').then(async paths=>{
-      if(!paths.length)return;
-      const model=paths.find(path=>/\.(glb|gltf)$/i.test(path));
-      if(model){await this.loadHostPath(model);return;}
-      const files=await host.transport.request<import('./NativeRenderHost').NativeModelFiles>('readFiles',{paths});
-      await this.loadFiles((await host.readModelSource(files)).files);
-    }).catch(error=>showToast(`Could not open files: ${String(error)}`,'error'));
+    this.host.openFiles({
+      onHostModel: async (path) => { await this.loadHostPath(path); },
+      onFiles: async (files) => { await this.loadFiles(files); },
+      onError: (error) => showToast(`Could not open files: ${String(error)}`, 'error')
+    });
   }
 
-  private loadHostPath(path:string) {
-    const host=this.engine;
-    if(!(host instanceof NativeRenderHost))return Promise.resolve(false);
-    return this.load(path.split(/[\\/]/).pop()!,async(progress,signal)=>host.loadHostModel(await host.modelSource(path),progress,signal),{presetId:null,credit:null,sourceUrl:null});
+  private loadHostPath(path: string) {
+    if (!this.host.isNative) return Promise.resolve(false);
+    return this.load(
+      path.split(/[\\/]/).pop()!,
+      (progress, signal) => this.host.loadHostPath(path, progress, signal)!,
+      { presetId: null, credit: null, sourceUrl: null }
+    );
   }
 
   /** Explicit links win; otherwise reopen the sole cached model. */
   async loadInitialModel(presetId: string | null) {
-    if(this.engine instanceof NativeRenderHost){
-      await this.engine.init();
-      if (new URLSearchParams(location.search).has('recovered')) {
-        const loaded = await this.loadPreset('spheres');
-        showToast('The interface restarted after its content process stopped. The interrupted import was not reopened.', 'error');
-        return loaded;
-      }
-      const bridgeWindow=window as Window & {mutracerInitialModel?:import('./NativeRenderHost').NativeModelFiles};
-      const initial=bridgeWindow.mutracerInitialModel;
-      if(initial){
-        delete bridgeWindow.mutracerInitialModel;
-        const source = await this.engine.modelSource(initial);
-        return this.load(source.mainPath.split('/').pop()!, (progress, signal) => this.loadSource(source, progress, signal),
-          {presetId:null,credit:null,sourceUrl:null});
-      }
+    const initial = await this.host.takeInitialModel();
+    if (initial?.kind === 'recovered') {
+      const loaded = await this.loadPreset('spheres');
+      showToast('The interface restarted after its content process stopped. The interrupted import was not reopened.', 'error');
+      return loaded;
+    }
+    if (initial?.kind === 'model') {
+      return this.load(
+        initial.source.mainPath.split('/').pop()!,
+        (progress, signal) => this.loadSource(initial.source, progress, signal),
+        { presetId: null, credit: null, sourceUrl: null }
+      );
     }
     const token = ++this.loadToken;
-    const host = this.engine;
-    const cached = await readModelCache(host instanceof NativeRenderHost ? path => host.modelSource(path) : undefined);
+    // A sketch link only needs the previous preset to reset its display settings.
+    const sketchLink = MODEL_PRESETS.some(p => p.id === presetId && p.format === 'sketch');
+    const cached = await readModelCache(this.host.cachePathResolver(), sketchLink);
     if (token !== this.loadToken) return;
     this.bareLink = !!presetId && !Object.keys(this.initialURLSettings ?? {}).length;
     this.cachedPresetId = cached?.meta.presetId ?? null;
-    if (cached && (!presetId || cached.meta.presetId === presetId)) {
+    if (sketchLink) return this.loadPreset(presetId!, true);
+    // A scene built in code has no cached source; skip one whose example was removed.
+    if (cached && (!presetId || cached.meta.presetId === presetId) && (cached.source || MODEL_PRESETS.some(p => p.id === cached.meta.presetId))) {
       const { meta } = cached;
+      if (MODEL_PRESETS.some(p => p.id === meta.presetId && p.format === 'sketch')) return this.loadPreset(meta.presetId!, true);
       const loaded = await this.load(meta.name, (progress, signal) => cached.source
         ? this.loadSource(cached.source, progress, signal)
         : Promise.resolve(createProceduralModel(meta.presetId)), meta, cached, false);
@@ -375,10 +447,10 @@ export class WebEngine implements ViewerEngine {
 
   async loadPreset(id: string, restoreCamera = false) {
     const preset = MODEL_PRESETS.find((p) => p.id === id) ?? MODEL_PRESETS[0];
-    // CC-BY models are credited in the viewport; CC0 ones only in the Examples menu.
-    const meta = { presetId: preset.id, credit: preset.license !== 'CC0' ? `${preset.name} · ${preset.credit}` : null, sourceUrl: preset.sourceUrl };
+    const meta = { presetId: preset.id, credit: null, sourceUrl: preset.sourceUrl };
     const restored = restoreCamera ? { id: `preset:${preset.id}`, meta: { name: preset.name, ...meta } } : undefined;
-    return this.load(preset.name, async (progress, signal) => {
+    return this.load(preset.name, async (progress, signal, assets) => {
+      if (preset.format === 'sketch') return loadSketchModule(preset.url!, progress, signal, assets);
       const model = preset.url ? await loadModelFromURL(preset.url, progress, signal, this.modelBackend) : createProceduralModel(preset.id);
       if (preset.category === 'research' && model.lighting) model.lighting.useByDefault = true;
       if (preset.camera) model.root.userData.mutracerCamera = preset.camera;
@@ -431,16 +503,16 @@ export class WebEngine implements ViewerEngine {
   }
 
   private loadSource(source: import('./loadModel').ModelSource, progress: import('./loadModel').LoadProgress, signal: AbortSignal) {
-    return this.engine instanceof NativeRenderHost && source.hostPath
-      ? this.engine.loadHostModel(source,progress,signal)
-      : loadModelFromSource(source,progress,signal,this.modelBackend);
+    return this.host.loadHostModel(source, progress, signal)
+      ?? loadModelFromSource(source, progress, signal, this.modelBackend);
   }
 
   private modelBackend = async () => this.engine.backend ?? (await this.engine.init()).backend;
 
   private async load(
     name: string,
-    loader: (progress: (stage: 'download' | 'parse', loaded?: number, total?: number) => void, signal: AbortSignal) => Promise<LoadedModel>,
+    loader: (progress: (stage: LoadingState['stage'], loaded?: number, total?: number, label?: string) => void,
+      signal: AbortSignal, assets: (value: SketchAssets | null) => void) => Promise<LoadedModel>,
     meta: { presetId: string | null; credit: string | null; sourceUrl: string | null },
     restored?: CachedModel,
     persist = true
@@ -449,12 +521,19 @@ export class WebEngine implements ViewerEngine {
     const controller = new AbortController(); this.modelController = controller;
     const token = ++this.loadToken;
     this.awaitingFirstSample = false;
-    set({ loading: { name, stage: 'download', loaded: 0, total: 0 }, toast: null });
+    this.resetNavigationInput();
+    const preset = MODEL_PRESETS.find((preset) => preset.id === meta.presetId);
+    const sketch = preset?.format === 'sketch';
+    set({ loading: { name, sketch, stage: sketch ? 'module' : 'download', loaded: 0, total: 0 }, sketchAssets: null, toast: null });
+    // Restore independent edits while the script and its dependencies are in flight.
+    const sketchEdits = sketch && restored ? readPendingEdits(restored.id).catch(() => null) : undefined;
     let model: LoadedModel;
     try {
-      model = await loader((stage, loaded = 0, total = 0) => {
-        if (token === this.loadToken) set({ loading: { name, stage, loaded, total } });
-      }, controller.signal);
+      model = await loader((stage, loaded = 0, total = 0, label) => {
+        if (token === this.loadToken) set({ loading: { name, sketch, stage, loaded, total, label } });
+      }, controller.signal, sketchAssets => {
+        if (token === this.loadToken) set({ sketchAssets });
+      });
       if (model.pbrt) name = model.name;
     } catch (error) {
       if (token !== this.loadToken) return;
@@ -464,29 +543,40 @@ export class WebEngine implements ViewerEngine {
     }
     const id = restored?.id ?? (meta.presetId ? `preset:${meta.presetId}` : crypto.randomUUID());
     // Material edits survive reloads of the cached model; any other load replaces them.
-    const edits = restored && token === this.loadToken ? await readPendingEdits(id) : null;
+    const edits = restored && token === this.loadToken ? await (sketchEdits ?? readPendingEdits(id)) : null;
     if (token !== this.loadToken) {
       model.revoke();
+      if (model.sketch) disposeScene(model.root);
       return false;
     }
     model.name = name;
     this.saveCamera();
     this.materials.flush();
     this.modelId = null; // Fit must not overwrite the saved view before restoration.
+    const previousLook = this.model?.sketch?.settings;
+    this.setNavigationMode('orbit');
+    this.walkScene = !!preset?.walk;
     this.setModel(model, edits);
     // Restored edits already hold the materials the user left.
     this.materialXDefaults = edits ? null : model.materialX ?? null;
-    const cameraRestored = restored ? this.restoreCamera(id) : false;
-    const preset = MODEL_PRESETS.find((preset) => preset.id === meta.presetId);
+    const cameraRestored = restored && !model.sketch ? this.restoreCamera(id) : false;
+    // Use current credits when reopening a cached example.
+    const modelMeta = preset ? {
+      ...meta,
+      credit: preset.license === 'CC0' ? null : preset.name === preset.credit ? preset.name : `${preset.name} · ${preset.credit}`,
+      sourceUrl: preset.originalSceneUrl ?? preset.sourceUrl
+    } : meta;
+    // The catalog can supply viewer-only settings alongside the sketch's render defaults.
+    const sceneSettings = { ...preset?.renderSettings, ...model.sketch?.settings };
     const researchScene = preset?.category === 'research';
     // A saved view marks a reopened scene, unless a bare link asks for the example itself.
     const reopened = cameraRestored && !this.bareLink;
     if (!reopened) {
       const previousId = get().model?.presetId ?? this.cachedPresetId;
       const previous = MODEL_PRESETS.find((preset) => preset.id === previousId);
-      setSettings(leavingDisplaySettings(previous?.renderSettings, preset?.renderSettings, DEFAULT_SETTINGS), { record: false });
+      setSettings(leavingDisplaySettings({ ...previous?.renderSettings, ...previousLook }, sceneSettings, DEFAULT_SETTINGS), { record: false });
     }
-    const presetPatch = presetSettings(meta.presetId, researchScene, reopened, DEFAULT_SETTINGS, this.initialURLSettings, preset?.renderSettings);
+    const presetPatch = presetSettings(meta.presetId, researchScene, reopened, DEFAULT_SETTINGS, this.initialURLSettings, sceneSettings);
     if (presetPatch) setSettings(presetPatch, { record: false });
     // Imports do not inherit a stage that belongs to the example they replace.
     const stage = preset?.stage;
@@ -509,6 +599,7 @@ export class WebEngine implements ViewerEngine {
     } else if ((!model.lighting?.available || !reopened && !authoredLighting) && get().settings.envId === 'model') {
       set({ settings: { ...get().settings, envId: 'sky', envIntensity: 1, envRotation: 0 } });
     }
+    if (this.walkScene) this.setNavigationMode('walk');
     this.initialURLSettings = undefined;
     this.bareLink = false;
     this.cachedPresetId = null;
@@ -516,8 +607,8 @@ export class WebEngine implements ViewerEngine {
     this.materials.modelId = id;
     if (!edits) void clearMaterialEdits();
     set({
-      model: { name, ...meta },
-      loading: { name, stage: 'bvh', loaded: 0, total: 0 }
+      model: { name, ...modelMeta },
+      loading: { name, sketch: !!model.sketch, stage: model.sketch ? 'firstFrame' : 'bvh', loaded: 0, total: 0 }
     });
     this.awaitingFirstSample = true;
     if (model.lighting?.warnings.length) showToast(model.lighting.warnings.join(' '), 'warning', [{ label: 'Details', onClick: () => setUi({ right: true, tab: 'environment' }) }]);
@@ -525,24 +616,30 @@ export class WebEngine implements ViewerEngine {
     writeHash(this.settings, meta.presetId);
     this.saveCamera();
     if (persist) {
-      if (model.source || meta.presetId) await saveModelCache({ id, meta: { name, ...meta }, source: model.source });
+      if (model.source || meta.presetId) await saveModelCache({ id, meta: { name, ...modelMeta }, source: model.source });
       else await clearModelCache();
     }
     return true;
   }
 
   private setModel(model: LoadedModel, edits: PendingEdits | null = null) {
+    this.handoff.cancel();
+    this.cutTemporalPreview();
     this.clearModel();
     this.model = model;
+    if (this.outline) this.outline.root = this.modelRoot;
     if (model.lighting?.available) this.modelEnvironment = new Environment(model.lighting.environment ?? {
       width: 1, height: 1, data: new Float32Array([0, 0, 0, 1])
     });
     const root = model.root;
     this.materials.setModel(root, edits);
+    this.lights.setModel(root);
     // Stand the model on the ground at the origin; keep its units.
-    if(model.groundOffset) root.position.sub(new THREE.Vector3(...model.groundOffset));
-    else groundModel(root);
-    this.modelGroup.add(root);
+    if (!model.sketch) {
+      if (model.groundOffset) root.position.sub(new THREE.Vector3(...model.groundOffset));
+      else groundModel(root);
+      this.modelGroup.add(root);
+    }
     root.updateMatrixWorld(true);
     this.hiddenAtLoad.clear();
     root.traverse((object) => { if (!object.visible) this.hiddenAtLoad.add(object.uuid); });
@@ -551,18 +648,42 @@ export class WebEngine implements ViewerEngine {
     const radius = Math.max(bounds.getBoundingSphere(new THREE.Sphere()).radius, 1e-3);
     this.ground.scale.setScalar(radius * 12);
     const extent = bounds.getSize(new THREE.Vector3());
-    set({ modelRadius: radius, lens: { ...get().lens, guessedMetersPerUnit: guessMetersPerUnit(Math.max(extent.x, extent.y, extent.z)) } });
+    set({ modelRadius: radius, lens: { ...get().lens, guessedMetersPerUnit: model.sketch ? 1 : guessMetersPerUnit(Math.max(extent.x, extent.y, extent.z)),
+      sketchLens: 'sketch' } });
     this.pull = null;
-    this.requestAutofocus();
+    // Studio lights join a sketch's own scene, which the renderer reads.
+    if (model.sketch) model.sketch.scene.add(...this.viewerLights);
+    else this.requestAutofocus();
     this.applyStudioRig();
     this.applyBackground();
 
-    this.modelCameras = [];
-    root.traverse((object) => {
+    const sketch = model.sketch;
+    // Three.js caches the spherical basis at construction. Rebind before
+    // creating the scene sync so gestures and damping use the same controls.
+    const up = sketch?.camera.up.clone().normalize() ?? new THREE.Vector3(0, 1, 0);
+    if (!this.controls.orbitUp.equals(up)) {
+      this.controls.dispose();
+      this.dragging = false;
+      this.perspectiveCamera.up.copy(up);
+      this.orthographicCamera.up.copy(up);
+      this.controls = this.createOrbitControls();
+      this.bindHostViewport();
+    }
+    this.modelCameras = sketch ? sketch.controls.cameras.map(() => sketch.camera) : [];
+    if (!model.sketch) root.traverse((object) => {
       if ((object as THREE.PerspectiveCamera).isPerspectiveCamera || isOrthographic(object)) this.modelCameras.push(object as ViewCamera);
     });
 
-    if (model.animations.length) {
+    if (model.sketch) {
+      setAspect(model.sketch.camera, this.viewAspect());
+      const controls = model.sketch.controls;
+      controls.notify = cameraIndex => {
+        if (cameraIndex !== undefined) setSettings({ cameraIndex, autoRotate: false }, { record: false });
+        set({ paused: false });
+      };
+      set({ animation: { kind: 'sketch', controls, ui: model.sketch.ui, clips: [model.name], clip: 0, playing: false, time: 0,
+        duration: model.sketch.duration, speed: 1, loop: true }, pickingFocus: false });
+    } else if (model.animations.length) {
       this.mixer = new THREE.AnimationMixer(root);
       this.selectClip(0);
     } else {
@@ -570,33 +691,43 @@ export class WebEngine implements ViewerEngine {
     }
 
     this.loop.removeSync(this.sync); this.sync.dispose();
-    this.sync = this.createSync(); this.loop.addSync(this.sync);
-    this.loop.removeSync(this.viewSync); this.loop.addSync(this.viewSync);
+    this.sync = this.createSync();
+    if (!this.temporalActive) { this.loop.addSync(this.sync); this.loop.removeSync(this.viewSync); this.loop.addSync(this.viewSync); }
     this.resetView();
-    const tree = [this.buildTree(root, model.name)];
-    let triangles = 0;
-    let meshes = 0;
-    root.traverse((o) => {
-      if ((o as THREE.Mesh).isMesh) { meshes++; triangles += triangleCount(o as THREE.Mesh); }
-    });
-    const materialIds = new Set<string>();
-    root.traverse((o) => {
-      const mesh = o as THREE.Mesh;
-      if (mesh.isMesh) for (const m of toArray(mesh.material)) materialIds.add(m.uuid);
-    });
     set({
-      tree,
-      sceneInfo: { meshes, triangles, materials: materialIds.size },
-      cameras: this.modelCameras.map((c, i) => c.name || `Camera ${i + 1}`),
+      ...describeModel(model),
+      cameras: model.sketch?.controls.cameras ?? this.modelCameras.map((c, i) => c.name || `Camera ${i + 1}`),
       modelLighting: model.lighting ? { available: model.lighting.available, warnings: model.lighting.warnings } : null,
       selection: { objectId: null, materialId: null },
       material: null,
+      light: null,
       selectionRect: null
     });
+    sketch?.updates?.(error => {
+      if (this.model !== model) return;
+      if (error) return showToast(`Incomplete sketch: ${error.message}`, 'error');
+      this.sketchDirty = true;
+    });
+  }
+
+  private refreshSketch(model: LoadedModel) {
+    // The next render tick runs THREESync and prepares changed static geometry.
+    // Keep the current sync, accumulation, camera and edits for unchanged objects.
+    const root = model.root;
+    root.updateMatrixWorld(true);
+    this.materials.register(root);
+    set(describeModel(model));
+    const { objectId, materialId } = get().selection;
+    if (!objectId) return;
+    const selected = root.getObjectByProperty('uuid', objectId) as THREE.Mesh | undefined;
+    if (!selected) this.select(null);
+    else if (materialId && selected.isMesh && !toArray(selected.material).some(m => m.uuid === materialId))
+      this.select(objectId, null);
   }
 
   /** Uses the curated view, the first authored camera, or an automatic frame. */
   private resetView() {
+    if (this.model?.sketch) return setSettings({ cameraIndex: this.model.sketch.controls.view, autoRotate: false }, { record: false });
     this.fit();
     const defaultCamera = this.model && readModelCamera(this.model.root.userData.mutracerCamera);
     if (defaultCamera) {
@@ -617,6 +748,11 @@ export class WebEngine implements ViewerEngine {
   resetAll() {
     materialXImports.get(this)?.forEach(request => request.abort());
     materialXImports.get(this)?.clear();
+    if (this.model?.sketch) {
+      setSettings(DEFAULT_SETTINGS, { record: false });
+      void this.loadPreset(get().model!.presetId!);
+      return;
+    }
     recordGroup('Reset all', () => {
       resetSettings();
       const preset = MODEL_PRESETS.find((preset) => preset.id === get().model?.presetId);
@@ -624,6 +760,7 @@ export class WebEngine implements ViewerEngine {
       const patch = presetSettings(preset?.id ?? null, preset?.category === 'research', false, DEFAULT_SETTINGS, {}, preset?.renderSettings);
       if (patch) setSettings(patch);
       this.materials.resetAll();
+      this.lights.resetAll();
       this.resetVisibility();
     });
     this.resetView();
@@ -651,23 +788,14 @@ export class WebEngine implements ViewerEngine {
     this.mixer = null;
     this.action = null;
     this.modelGroup.remove(this.model.root);
-    const disposed = new Set<unknown>();
-    this.model.root.traverse((o) => {
-      const mesh = o as THREE.Mesh;
-      if (!mesh.isMesh) return;
-      mesh.geometry.dispose();
-      for (const material of toArray(mesh.material)) {
-        if (disposed.has(material)) continue;
-        disposed.add(material);
-        for (const value of Object.values(material)) {
-          if ((value as THREE.Texture)?.isTexture) (value as THREE.Texture).dispose();
-        }
-        material.dispose();
-      }
-    });
+    if (this.model.sketch) this.scene.add(...this.viewerLights);
+    this.sketchDirty = false;
+    this.sketchLook = null;
+    disposeScene(this.model.root);
     this.model.revoke();
     this.model = null;
     this.materials.setModel(null, null);
+    this.lights.setModel(null);
   }
 
   private createSync() {
@@ -675,16 +803,19 @@ export class WebEngine implements ViewerEngine {
     this.pickObjects.clear(); this.pickMaterials.clear();
     this.materials.clearConversions();
     const owner = this;
+    const sketch = this.model?.sketch;
+    const bind = sketch && createMaterialXBinding();
     const sync = new THREESync(this.engine, {
-      scene: this.scene, get camera() {return owner.activeCamera();}, controls: this.controls,
+      scene: sketch?.scene ?? this.scene, get camera() {return owner.activeCamera();}, controls: this.controls,
       get environment() { return owner.settings.lighting !== 'studio' && owner.settings.envId === 'sky' ? owner.sky : undefined; },
-      get updateControls() {return owner.settings.cameraIndex < 0;},
+      get updateControls() {return !owner.exporting && owner.controls.enabled && owner.settings.cameraIndex < 0;},
       convertMaterial: source => hostMaterials.get(source),
       onMeshConverted: (mesh, source, group) => {
         const retained=hostThreeGeometries.get(source.geometry);
         if(retained)mesh.geometry=retained.geometry;
         if (source === this.ground) return;
         const material = toArray(source.material)[group.materialIndex ?? 0];
+        if (material) bind?.(mesh, material);
         this.pickObjects.set(mesh.aovId, source.uuid);
         if (material) this.pickMaterials.set(mesh.materials[0].aovId, material.uuid);
         if (material) this.materials.onConverted(material, mesh.materials[0], source.uuid, !!mesh.geometry.uv);
@@ -771,25 +902,60 @@ export class WebEngine implements ViewerEngine {
   private applyBackground() {
     const { background, backgroundColor, groundedHeight, groundedRadius, lighting } = this.settings;
     const studio = lighting === 'studio';
-    const environment = studio ? this.studioAmbient : this.settings.envId === 'model' && this.modelEnvironment ? this.modelEnvironment : this.environment;
-    const intensity = studio ? this.settings.studioAmbient : this.settings.envIntensity;
-    const rotation = studio ? 0 : this.settings.envRotation;
-    environment.apply(this.scene, intensity, rotation);
+    const sketch = this.model?.sketch;
+    const scene = sketch?.scene ?? this.scene;
+    // A sketch's scene lighting is its own environment, kept as authored.
+    const sketchLighting = !!sketch && !studio && this.settings.envId === 'model';
     this.studioRig.visible = studio;
-    this.scene.userData.mutracerHiddenBackground = background === 'transparent';
+    if (sketch) {
+      const { envIntensity, envRotation } = this.settings;
+      const ownBackground = sketchLighting && background === 'environment';
+      if (ownBackground && envIntensity === 1 && envRotation === 0) return this.restoreSketchLook(sketch);
+      this.sketchLook ??= new SketchLook(scene);
+      this.sketchLook.absorb();
+      if (sketchLighting) {
+        // Intensity and rotation adjust the sketch's own environment and background.
+        if (ownBackground) this.sketchLook.restore(); else this.sketchLook.restoreEnvironment();
+        const turn = THREE.MathUtils.degToRad(envRotation);
+        scene.environmentIntensity *= envIntensity;
+        scene.environmentRotation.y += turn;
+        if (ownBackground) {
+          scene.backgroundIntensity *= envIntensity;
+          scene.backgroundRotation.y += turn;
+          return this.sketchLook.wrote();
+        }
+      }
+    }
+    const environment = studio ? this.studioAmbient : this.settings.envId === 'model' && this.modelEnvironment ? this.modelEnvironment : this.environment;
+    const intensity = sketchLighting ? scene.environmentIntensity : studio ? this.settings.studioAmbient : this.settings.envIntensity;
+    const rotation = studio ? 0 : this.settings.envRotation;
+    if (!sketchLighting) environment.apply(scene, intensity, rotation);
+    scene.userData.mutracerHiddenBackground = background === 'transparent';
     // Projects the environment onto a ground disc and dome around the model.
     // The studio ambient is a plain gradient, so it is shown as a backdrop.
     const grounded = autoGroundedSkybox(get().modelRadius, groundedHeight);
-    this.scene.userData.mutracerGroundedSkybox = background === 'grounded' && !studio ? {
-      texture: this.settings.envId === 'sky' ? this.sky : environment.texture,
+    const texture = this.settings.envId === 'sky' ? this.sky : sketchLighting ? scene.environment : environment.texture;
+    scene.userData.mutracerGroundedSkybox = background === 'grounded' && !studio && texture ? {
+      texture,
       intensity,
-      rotation: this.scene.environmentRotation.y,
+      rotation: scene.environmentRotation.y,
       height: grounded.height,
       radius: groundedRadius ?? grounded.radius,
       groundHeight: 0
     } : undefined;
     // An omitted background follows the environment's intensity and orientation.
-    this.scene.background = background === 'color' ? new THREE.Color(backgroundColor) : null;
+    scene.background = background === 'color' ? new THREE.Color(backgroundColor) : null;
+    if (sketch) this.sketchLook?.wrote();
+  }
+
+  /** Removes the viewer's lighting from a sketch and lets the sketch set its own again. */
+  private restoreSketchLook(sketch: SketchRuntime) {
+    if (!this.sketchLook) return;
+    this.sketchLook.absorb();
+    this.sketchLook.restore();
+    this.sketchLook = null;
+    sketch.invalidate();
+    this.evaluateSketch(sketch, get().animation?.time ?? 0);
   }
 
   /** Rebuilds the studio rect lights around the current model. */
@@ -813,8 +979,14 @@ export class WebEngine implements ViewerEngine {
       return;
     }
     const changed = (key: keyof Settings) => !prev || prev[key] !== s[key];
+    this.temporalResolution.setFrameBudget(s.previewFrameBudgetMs);
+    if ((['previewBounces', 'samplingPattern', 'caustics', 'causticLightTracing', 'causticPhotonMapping', 'denoise', 'output'] as const).some(changed))
+      this.temporalResolution.resetMeasurements();
+    const changes = (Object.keys(s) as (keyof Settings)[]).filter(key => key !== 'previewHandoffSamples' && changed(key));
+    if (changes.length) this.handoff.settingsChanged();
+    if (changes.some(key => key !== 'maxSamples')) this.stationary.reset();
     const r = this.final, display = this.engine.display;
-    if (this.engine instanceof NativeRenderHost && (['nativeKeyEnabled', 'nativeKeyIntensity', 'nativeKeyColor', 'nativeKeyAzimuth', 'nativeKeyElevation'] as const).some(changed)) {
+    if (this.host.isNative && (['nativeKeyEnabled', 'nativeKeyIntensity', 'nativeKeyColor', 'nativeKeyAzimuth', 'nativeKeyElevation'] as const).some(changed)) {
       const azimuth = THREE.MathUtils.degToRad(s.nativeKeyAzimuth), elevation = THREE.MathUtils.degToRad(s.nativeKeyElevation);
       this.nativeKey.visible = s.nativeKeyEnabled;
       this.nativeKey.intensity = s.nativeKeyIntensity;
@@ -825,17 +997,19 @@ export class WebEngine implements ViewerEngine {
     this.engine.bvhBuilder = s.bvhBuilder;
     r.aovs = this.preview.aovs = VIEWER_AOVS.filter(kind => kind === s.output);
     r.maxSamples = s.maxSamples; r.bounces = s.bounces; r.resolutionScale = renderResolutionScale(s, display.canvas.height);
-    this.configureUpscale(s);
     r.caustics = this.preview.caustics = causticOptions(s);
     r.samplingPattern = s.samplingPattern; r.clamping = s.clamping;
-    this.preview.bounces = Math.min(2, s.bounces);
+    this.preview.bounces = s.previewBounces;
     this.preview.samplingPattern = s.samplingPattern; this.preview.clamping = s.clamping;
-    r.fallback = s.previewEnabled ? this.preview : null;
-    this.loop.coalesceSceneUpdates = s.previewEnabled && s.denoiseWhileConverging;
-    this.preview.resolutionScale = s.previewMaxResolutionScale;
-    this.preview.adaptiveResolution = {targetFrameMs: 80, minScale: Math.min(.125, s.previewMaxResolutionScale)};
+    r.fallback = this.interactivePreviewEnabled && !this.temporalActive ? this.preview : null;
+    this.loop.coalesceSceneUpdates = this.interactivePreviewEnabled && s.denoiseWhileConverging;
+    const previewCap = 1;
+    this.preview.resolutionScale = previewCap;
+    this.preview.timeBudgetMs = s.previewFrameBudgetMs;
+    this.preview.adaptiveResolution = {targetFrameMs: s.previewFrameBudgetMs, minScale: this.host.isNative ? 1 / 3 : Math.min(PREVIEW_MIN_SCALE, previewCap)};
     const displaySettings: DisplaySettings = {
       toneMapping: s.toneMapping, toneMappingExposure: s.exposure,
+      agxContrast: s.agxContrast,
       hdrOutputEnabled: s.hdrOutputEnabled,
       contrast: s.contrast, saturation: s.saturation,
       temperature: s.temperature, tint: s.tint,
@@ -846,8 +1020,8 @@ export class WebEngine implements ViewerEngine {
     };
     Object.assign(display, displaySettings);
     this.ground.visible = s.groundShadow;
-    this.controls.autoRotate = s.autoRotate;
-    this.controls.enabled = true;
+    this.controls.enabled = get().navigationMode === 'orbit';
+    this.controls.autoRotate = this.controls.enabled && s.autoRotate;
 
     if ((changed('envId') || changed('envResolution') || (changed('skyTime') && s.envId === 'sky')) && s.envId !== 'custom') void this.applyEnvironmentPreset(s.envId);
     if (changed('studioPreset') || changed('studioIntensity') || changed('studioRotation') || changed('studioSize')) this.applyStudioRig();
@@ -859,6 +1033,14 @@ export class WebEngine implements ViewerEngine {
     if (changed('lighting') || changed('envId') || changed('background') || changed('backgroundColor') || changed('groundedHeight') ||
       changed('groundedRadius') || changed('envIntensity') || changed('envRotation') ||
       changed('studioAmbient') || changed('studioAmbientColor')) this.applyBackground();
+    const sketchControls = this.model?.sketch?.controls;
+    if (sketchControls?.camera && changed('cameraIndex') && s.cameraIndex >= 0 && s.cameraIndex !== sketchControls.view)
+      sketchControls.set(sketchControls.camera, s.cameraIndex);
+    // Free navigation takes over the authored pose without jumping to another view.
+    if (prev && changed('cameraIndex') && s.cameraIndex >= 0) {
+      this.resetNavigationInput();
+      this.cutTemporalPreview();
+    }
     if (changed('cameraIndex') || changed('outputAspect')) this.needsResize = true;
     // A focus distance set elsewhere (the slider, fitting) ends a running pull.
     if (prev && changed('focusDistance') && !this.writingFocus) {
@@ -891,32 +1073,17 @@ export class WebEngine implements ViewerEngine {
         void this.updateDenoiser();
       }
     }
-    if (s.autoRotate && s.cameraIndex >= 0) this.beginOrbit();
+    if (this.controls.autoRotate && s.cameraIndex >= 0) this.beginOrbit();
     if (prev && URL_SETTINGS_FIELDS.some(changed)) {
       writeHash(s, get().model?.presetId ?? null);
     }
   }
 
-  private configureUpscale(s: Settings = this.settings) {
-    const r = this.final;
-    // The pass also serves the reduced-resolution preview when the final render is full size;
-    // it copies images that already match the canvas. Detail AOVs are traced only for a reduced final.
-    const enabled = !this.exporting && this.engine.backend === 'webgpu' && s.displayUpscale && s.output === 'final';
-    const detail = enabled && r.resolutionScale < 1;
-    r.aovs = detail ? ['depth','diffuseColor','specularColor'] : VIEWER_AOVS.filter(kind => kind === s.output);
-    r.aovResolution = detail ? 'display' : 'render';
-    this.removeUpscale?.();this.removeUpscale = undefined;
-    if (enabled) {
-      // Preview uses EASU alone: it has no display-resolution reflectance AOVs.
-      this.removeUpscale = this.engine.display.addPostProcess(this.upscalePass, {outputSize: (_, canvas) => canvas});
-    } else this.upscalePass.dispose();
-  }
-
   private async updateDenoiser() {
     if (this.disposed || !this.engine.backend) return;
     const token = ++this.denoiserUpdateToken;
-    const final = getDenoiserOptions(this.settings, this.engine.backend === 'webgpu', OIDN_WEIGHTS);
-    const preview = this.settings.previewEnabled ? getDenoiserOptions(this.settings, this.engine.backend === 'webgpu', OIDN_WEIGHTS, true) : null;
+    const final = getDenoiserOptions(this.settings, OIDN_WEIGHTS, false, this.host.isNative);
+    const preview = this.interactivePreviewEnabled ? getDenoiserOptions(this.settings, OIDN_WEIGHTS, true) : null;
     set({ oidnLoading: final?.type === 'oidn' || preview?.type === 'oidn' });
     const results = await Promise.allSettled([
       this.final.setDenoiser(final), this.preview.setDenoiser(preview)
@@ -934,6 +1101,51 @@ export class WebEngine implements ViewerEngine {
     return this.settings.projection === 'orthographic' ? this.orthographicCamera : this.perspectiveCamera;
   }
 
+  private createOrbitControls() {
+    const controls = new ViewerOrbitControls(this.camera, this.canvas);
+    controls.enableDamping = true;
+    controls.dampingFactor = 0.2;
+    controls.addEventListener('start', () => {
+      this.dragging = true;
+      if (!this.model?.sketch || !this.pointerDown) this.beginOrbit();
+    });
+    controls.addEventListener('change', () => {
+      if (get().paused) set({ paused: false });
+    });
+    controls.addEventListener('end', () => { this.dragging = false; });
+    controls.addEventListener('change', this.scheduleCameraSave);
+    controls.addEventListener('change', this.requestAutofocus);
+    return controls;
+  }
+
+  private bindHostViewport() {
+    this.host.bindViewport(this.controls, {
+      getCameraTarget: createCameraTargetReader(
+        () => this.modelCameras[this.settings.cameraIndex], this.controls.target, () => this.modelBounds()
+      ),
+      onOpenModel: (path) => { void this.loadHostPath(path); },
+      onResize: () => { this.needsResize = true; },
+      onViewportClick: (x, y, alt) => {
+        if (x < 0 || x > 1 || y < 0 || y > 1) return;
+        if (alt || !this.navigationInput.capture()) this.viewportClick(x, y, alt);
+      },
+      onNavigationInput: this.onNavigationInput,
+      onPointerCaptureLost: this.navigationInput.nativeCaptureLost,
+      onCamera: (matrix, target, zoom) => {
+        if (get().navigationMode !== 'orbit') return;
+        this.beginOrbit(target);
+        this.camera.matrix.fromArray(matrix);
+        this.camera.matrix.decompose(this.camera.position, this.camera.quaternion, this.camera.scale);
+        this.camera.zoom = zoom;
+        this.camera.updateProjectionMatrix();
+        this.camera.updateMatrixWorld(true);
+        this.controls.target.fromArray(target);
+        this.scheduleCameraSave();
+        this.requestAutofocus();
+      }
+    });
+  }
+
   /**
    * Hands the orbit controls from `from` to the camera of the current
    * projection. The orthographic view keeps the size of the perspective
@@ -946,15 +1158,7 @@ export class WebEngine implements ViewerEngine {
     this.controls.enableDamping = false;
     this.controls.update();
     this.controls.enableDamping = true;
-    if(this.engine instanceof NativeRenderHost){
-      this.controls.disconnect();
-      this.engine.onResize=()=>{this.needsResize=true;};
-      this.engine.onViewportClick=(x,y)=>{if(get().pickingFocus){set({pickingFocus:false});this.pickFocus(x,y);}else void this.pickAt(x,y,++this.pickRequest);};
-      this.engine.onCamera=(matrix,target,zoom)=>{
-        this.beginOrbit();this.camera.matrix.fromArray(matrix);this.camera.matrix.decompose(this.camera.position,this.camera.quaternion,this.camera.scale);this.camera.zoom=zoom;this.camera.updateProjectionMatrix();this.camera.updateMatrixWorld(true);
-        this.controls.target.fromArray(target);this.scheduleCameraSave();this.requestAutofocus();
-      };
-    }
+    this.bindHostViewport();
 
     const target = this.controls.target;
     const direction = from.position.clone().sub(target);
@@ -985,8 +1189,7 @@ export class WebEngine implements ViewerEngine {
   }
 
   private viewAspect() {
-    if(this.engine instanceof NativeRenderHost&&this.engine.nativeSize)return this.engine.nativeSize[0]/Math.max(1,this.engine.nativeSize[1]);
-    return this.canvas.clientWidth / Math.max(1, this.canvas.clientHeight);
+    return this.host.viewAspect(this.canvas);
   }
 
   private scheduleCameraSave = () => {
@@ -996,7 +1199,7 @@ export class WebEngine implements ViewerEngine {
   private saveCamera = () => {
     clearTimeout(this.cameraSaveTimer);
     this.cameraSaveTimer = undefined;
-    if (!this.modelId) return;
+    if (this.model?.sketch || !this.modelId) return;
     writeCameraState({
       modelId: this.modelId,
       position: this.camera.position.toArray(), target: this.controls.target.toArray(), up: this.camera.up.toArray(),
@@ -1035,15 +1238,7 @@ export class WebEngine implements ViewerEngine {
     this.controls.enableDamping = false;
     this.controls.update();
     this.controls.enableDamping = true;
-    if(this.engine instanceof NativeRenderHost){
-      this.controls.disconnect();
-      this.engine.onResize=()=>{this.needsResize=true;};
-      this.engine.onViewportClick=(x,y)=>{if(get().pickingFocus){set({pickingFocus:false});this.pickFocus(x,y);}else void this.pickAt(x,y,++this.pickRequest);};
-      this.engine.onCamera=(matrix,target,zoom)=>{
-        this.beginOrbit();this.camera.matrix.fromArray(matrix);this.camera.matrix.decompose(this.camera.position,this.camera.quaternion,this.camera.scale);this.camera.zoom=zoom;this.camera.updateProjectionMatrix();this.camera.updateMatrixWorld(true);
-        this.controls.target.fromArray(target);this.scheduleCameraSave();this.requestAutofocus();
-      };
-    }
+    this.bindHostViewport();
     this.controls.autoRotate = this.settings.autoRotate;
     this.needsResize = true;
     return true;
@@ -1053,17 +1248,52 @@ export class WebEngine implements ViewerEngine {
     return this.modelCameras[this.settings.cameraIndex] ?? this.camera;
   }
 
+  setNavigationMode(mode: NavigationMode) {
+    this.resetNavigationInput();
+    if (mode === get().navigationMode) return;
+    this.controls.enabled = mode === 'orbit';
+    this.host.setNavigationEnabled(mode !== 'orbit');
+    set({ navigationMode: mode });
+    if (!this.controls.enabled && this.settings.autoRotate) setSettings({ autoRotate: false }, { record: false });
+  }
+
+  private resetNavigationInput() {
+    this.navigationInput.clear();
+    this.navigationMoving = false;
+    this.walkSurface = undefined;
+  }
+
+  private onNavigationInput = (event: NavigationInput) => {
+    if (!this.exporting || 'reset' in event || 'code' in event && !event.pressed)
+      this.navigation.input(get().navigationMode, event);
+  };
+
+  private updateNavigation(dt: number) {
+    const mode = get().navigationMode;
+    this.navigationMoving = false;
+    if (mode === 'orbit' || !this.navigation.moving) return;
+    this.beginOrbit(undefined, true);
+    if (this.settings.projection === 'orthographic') setSettings({ projection: 'perspective' }, { record: false });
+    const camera = this.perspectiveCamera;
+    if (mode === 'walk' && this.walkScene) this.walkSurface ??= new WalkSurface(this.modelRoot, camera.up);
+    const units = this.walkScene ? 1 : 1 / (this.settings.metersPerUnit ?? get().lens.guessedMetersPerUnit);
+    this.navigationMoving = this.navigation.update(camera, mode, dt, units, this.controls.target, this.walkSurface?.move);
+    if (this.navigationMoving) {
+      if (get().paused) set({ paused: false });
+      this.scheduleCameraSave();
+      this.requestAutofocus();
+    }
+  }
+
   /** Starts an orbit gesture at the authored camera's current world-space view. */
-  private beginOrbit() {
+  beginOrbit(nativeTarget?: number[], preserveOrientation = get().navigationMode !== 'orbit') {
     const source = this.modelCameras[this.settings.cameraIndex];
     if (!source) return;
     source.updateWorldMatrix(true, false);
     const position = source.getWorldPosition(new THREE.Vector3());
     const quaternion = source.getWorldQuaternion(new THREE.Quaternion());
-    const direction = source.getWorldDirection(new THREE.Vector3());
-    const center = this.modelBounds().getCenter(new THREE.Vector3());
-    const depth = center.clone().sub(position).dot(direction);
-    const distance = depth > 1e-4 ? depth : Math.max(center.distanceTo(position), 1e-3);
+    const target = nativeTarget ? new THREE.Vector3().fromArray(nativeTarget)
+      : modelCameraPivot(source, this.modelBounds().getCenter(new THREE.Vector3()));
     const autoRotate = this.settings.autoRotate;
     const damping = this.controls.enableDamping;
     this.controls.autoRotate = false;
@@ -1072,24 +1302,23 @@ export class WebEngine implements ViewerEngine {
     // Switch projection before copying the view, so its framing conversion
     // cannot replace the authored pose. Keep the source camera untouched.
     setSettings({ cameraIndex: -1, projection: isOrthographic(source) ? 'orthographic' : 'perspective',
-      ...(!isOrthographic(source) ? { fov: source.fov } : {}) });
+      ...(!isOrthographic(source) ? { fov: source.fov } : {}) }, { record: !preserveOrientation });
     if (isOrthographic(source)) this.orthographicCamera.copy(source, false);
     else this.perspectiveCamera.copy(source, false);
     const camera = this.camera;
     camera.position.copy(position);
     camera.quaternion.copy(quaternion);
     source.getWorldScale(camera.scale);
-    // OrbitControls orbits around world +Y; a tilted up would roll every
-    // later frame. The view direction is kept and only authored roll is dropped.
-    camera.up.set(0, 1, 0);
+    // Preserve the scene axis independently of authored camera roll.
+    camera.up.copy(this.controls.orbitUp);
     camera.matrixAutoUpdate = true;
     camera.matrixWorldAutoUpdate = true;
     setAspect(camera, this.viewAspect());
     this.controls.object = camera;
-    this.controls.target.copy(position).addScaledVector(direction, distance);
+    this.controls.target.copy(target);
     this.controls.autoRotate = false;
     this.controls.enableDamping = false;
-    this.controls.update();
+    if (!preserveOrientation) this.controls.update();
     camera.updateMatrixWorld(true);
     this.controls.enableDamping = damping;
     this.controls.autoRotate = autoRotate;
@@ -1105,9 +1334,11 @@ export class WebEngine implements ViewerEngine {
     set({ toast: null });
   }
 
+  private get modelRoot() { return this.model?.sketch?.scene ?? this.modelGroup; }
+
   private modelBounds() {
     const box = new THREE.Box3();
-    this.modelGroup.traverseVisible((o) => {
+    this.modelRoot.traverseVisible((o) => {
       if ((o as THREE.Mesh).isMesh) box.expandByObject(o, false);
     });
     return box.isEmpty() ? new THREE.Box3(new THREE.Vector3(-1, 0, -1), new THREE.Vector3(1, 1, 1)) : box;
@@ -1119,6 +1350,9 @@ export class WebEngine implements ViewerEngine {
    * `margin` is the fraction of the frame the model may fill.
    */
   fit(aspect?: number, margin = 0.85) {
+    this.resetNavigationInput();
+    this.cutTemporalPreview();
+    if (this.model?.sketch) return this.resetView();
     // Fitting also leaves the selected model camera. A reload restores the saved
     // camera only after the new model has been fitted.
     setSettings({ cameraIndex: -1 });
@@ -1180,6 +1414,15 @@ export class WebEngine implements ViewerEngine {
 
   /** The MuTracer camera for a view, with the lens settings applied. */
   private lensCamera(camera: ViewCamera, focusDistance: number) {
+    const sketch = this.model?.sketch;
+    if (sketch) {
+      const lens = applyLens(THREE, fromTHREECamera(camera), sketch.camera, sketch.scene);
+      if (!this.customLens) return lens;
+      lens.fStop = this.settings.fStop;
+      lens.focusDistance = focusDistance;
+      lens.metersPerUnit = this.settings.metersPerUnit ?? get().lens.guessedMetersPerUnit;
+      return lens;
+    }
     return fromTHREECamera(camera, {
       fStop: this.settings.fStop,
       focusDistance,
@@ -1187,10 +1430,26 @@ export class WebEngine implements ViewerEngine {
     });
   }
 
+  private get customLens() { return get().lens.sketchLens === 'custom'; }
+
+  /** Renders the sketch's own lens, or the viewer's depth of field starting from it. */
+  setSketchLens(lens: 'sketch' | 'custom') {
+    const sketch = this.model?.sketch;
+    if (!sketch || lens === get().lens.sketchLens) return;
+    if (lens === 'custom') {
+      const authored = applyLens(THREE, fromTHREECamera(sketch.camera), sketch.camera, sketch.scene);
+      setSettings({ fStop: authored.fStop, focusDistance: authored.focusDistance, autoFocus: false }, { record: false });
+    }
+    set({ lens: { ...get().lens, sketchLens: lens } });
+    ++this.focusQueryVersion;
+    this.requestAutofocus();
+  }
+
   private publishLens(camera: ViewCamera) {
     const focalLength = isOrthographic(camera) ? 0 : camera.getFocalLength() * camera.zoom;
+    const fov = isOrthographic(camera) ? 0 : camera.fov;
     const lens = get().lens;
-    if (Math.abs(focalLength - lens.focalLength) > 0.05) set({ lens: { ...lens, focalLength } });
+    if (Math.abs(focalLength - lens.focalLength) > 0.05 || Math.abs(fov - lens.fov) > 0.05) set({ lens: { ...lens, focalLength, fov } });
   }
 
   private requestAutofocus = () => {
@@ -1223,7 +1482,7 @@ export class WebEngine implements ViewerEngine {
    */
   private updateAutofocus(now: number) {
     const camera = this.activeCamera();
-    if (this.disposed || this.focusQueryInFlight || !(this.settings.fStop > 0) || isOrthographic(camera)) return;
+    if ((this.model?.sketch && !this.customLens) || this.disposed || this.focusQueryInFlight || !(this.settings.fStop > 0) || isOrthographic(camera)) return;
     if (!this.settings.autoFocus) {
       if (this.manualFocus) this.queryFocus(this.manualFocus, now, false, false);
       return;
@@ -1321,17 +1580,34 @@ export class WebEngine implements ViewerEngine {
     this.pointerDown = event.button === 0 ? { x: event.clientX, y: event.clientY } : null;
   };
 
+  private onOrbitMove = (event: PointerEvent) => {
+    const down = this.pointerDown;
+    if (this.model?.sketch && this.dragging && down && Math.hypot(event.clientX - down.x, event.clientY - down.y) > 4) {
+      this.pointerDown = null;
+      this.beginOrbit();
+    }
+  };
+
   private onPointerUp = (event: PointerEvent) => {
     const down = this.pointerDown;
     this.pointerDown = null;
-    if (!down || Math.hypot(event.clientX - down.x, event.clientY - down.y) > 4) return;
+    if (event.defaultPrevented || !down || Math.hypot(event.clientX - down.x, event.clientY - down.y) > 4) return;
     const rect = this.canvas.getBoundingClientRect();
     const x = (event.clientX - rect.left) / rect.width;
     const y = (event.clientY - rect.top) / rect.height;
+    this.viewportClick(x, y, event.altKey);
+  };
+
+  private viewportClick = (x: number, y: number, alt: boolean) => {
     if (x < 0 || x > 1 || y < 0 || y > 1) return;
     if (get().pickingFocus) {
       set({ pickingFocus: false });
       this.pickFocus(x, y);
+      return;
+    }
+    const sketch = this.model?.sketch;
+    if (sketch && !alt && sketch.behavior.click(sketch.scene, this.activeCamera(), x, y)) {
+      set({ paused: false });
       return;
     }
     void this.pickAt(x, y, ++this.pickRequest);
@@ -1363,7 +1639,7 @@ export class WebEngine implements ViewerEngine {
   private clickTarget(meshId: string) {
     const last = this.lastClick, selected = get().selection.objectId;
     if (!last || last.mesh !== meshId || last.selected !== selected || performance.now() - last.time > REPEAT_CLICK_MS) return meshId;
-    const current = this.modelGroup.getObjectByProperty('uuid', selected);
+    const current = this.modelRoot.getObjectByProperty('uuid', selected);
     const parent = current?.parent;
     return parent && parent !== this.modelGroup ? parent.uuid : meshId;
   }
@@ -1387,16 +1663,26 @@ export class WebEngine implements ViewerEngine {
 
   select(objectId: string | null, materialId?: string | null) {
     this.pickRequest++;
-    const object = objectId ? this.modelGroup.getObjectByProperty('uuid', objectId) : null;
+    const object = objectId ? this.modelRoot.getObjectByProperty('uuid', objectId) : null;
     if (objectId && !object) return;
     if (materialId === undefined && object && (object as THREE.Mesh).isMesh) {
       materialId = toArray((object as THREE.Mesh).material)[0]?.uuid ?? null;
     }
-    set({ selection: { objectId, materialId: materialId ?? null } });
+    const light = objectId ? this.lights.describe(objectId) : null;
+    set({ selection: { objectId, materialId: materialId ?? null }, light });
     this.publishMaterial(materialId ?? null, object?.name);
-    if (materialId && window.matchMedia('(max-width: 768px)').matches === false) {
+    if ((materialId || light) && window.matchMedia('(max-width: 768px)').matches === false) {
       useViewer.setState((s) => ({ ui: { ...s.ui, tab: 'material' } }));
     }
+  }
+
+  /** Edits a light; calls with the same `mergeKey` in quick succession collapse into one undo step. */
+  setLightValues(lightId: string, values: Partial<LightValues>, label = 'Edit light', mergeKey?: string) {
+    this.lights.set(lightId, values, label, mergeKey);
+  }
+
+  resetLight(lightId: string) {
+    this.lights.reset(lightId);
   }
 
   selectMaterial(materialId: string, objectId: string) {
@@ -1406,7 +1692,7 @@ export class WebEngine implements ViewerEngine {
   private publishMaterial(materialId: string | null, meshName?: string) {
     const description = materialId ? this.materials.describe(materialId) : null;
     const objectId = get().selection.objectId;
-    const mesh = objectId ? this.modelGroup.getObjectByProperty('uuid', objectId) as THREE.Mesh | undefined : undefined;
+    const mesh = objectId ? this.modelRoot.getObjectByProperty('uuid', objectId) as THREE.Mesh | undefined : undefined;
     set({ material: materialId && description ? {
       id: materialId, meshName: meshName ?? '', ...description,
       displacementRange: displacementHeightRange(mesh?.geometry)
@@ -1612,31 +1898,12 @@ export class WebEngine implements ViewerEngine {
   private flushMaterials = () => this.materials.flush();
 
   setVisible(objectId: string, visible: boolean) {
-    const object = this.modelGroup.getObjectByProperty('uuid', objectId);
+    const object = this.modelRoot.getObjectByProperty('uuid', objectId);
     if (!object) return;
     object.visible = visible;
     const update = (nodes: TreeNode[]): TreeNode[] => nodes.map((node) =>
       node.id === objectId ? { ...node, visible } : { ...node, children: update(node.children) });
     set({ tree: update(get().tree) });
-  }
-
-  private buildTree(object: THREE.Object3D, name?: string): TreeNode {
-    const mesh = object as THREE.Mesh;
-    const kind: TreeNode['kind'] = mesh.isMesh ? 'mesh' : (object as THREE.Light).isLight ? 'light'
-      : (object as THREE.Camera).isCamera ? 'camera' : 'group';
-    return {
-      id: object.uuid,
-      name: name ?? (object.name || defaultName(kind)),
-      kind,
-      visible: object.visible,
-      triangles: mesh.isMesh ? triangleCount(mesh) : 0,
-      materials: mesh.isMesh ? toArray(mesh.material).map((m) => ({
-        id: m.uuid,
-        name: m.name || 'Material',
-        color: (m as THREE.MeshStandardMaterial).color ? '#' + (m as THREE.MeshStandardMaterial).color.getHexString() : '#888'
-      })) : [],
-      children: object.children.filter((child) => !child.userData.mutracerMetadataLightTarget).map((child) => this.buildTree(child))
-    };
   }
 
   /**
@@ -1647,7 +1914,7 @@ export class WebEngine implements ViewerEngine {
   private updateSelection(dt: number, restarted: boolean) {
     const state = get();
     const id = state.dropTarget ?? state.selection.objectId;
-    const object = id && !state.ui.hidden ? this.modelGroup.getObjectByProperty('uuid', id) ?? null : null;
+    const object = id && !state.ui.hidden ? this.modelRoot.getObjectByProperty('uuid', id) ?? null : null;
     // Animation, auto-rotation and focus pulls restart every frame without the user editing anything.
     const autonomous = this.viewSync.active || this.settings.autoRotate;
     const editing = !state.dropTarget && (this.dragging || (restarted && !autonomous));
@@ -1664,6 +1931,11 @@ export class WebEngine implements ViewerEngine {
       return;
     }
     const box = new THREE.Box3().setFromObject(object);
+    // Lights, cameras and empty groups have no extent to mark.
+    if (box.isEmpty()) {
+      if (get().selectionRect) set({ selectionRect: null });
+      return;
+    }
     const camera = this.activeCamera();
     let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
     const corner = new THREE.Vector3();
@@ -1703,15 +1975,33 @@ export class WebEngine implements ViewerEngine {
     this.action.clampWhenFinished = true;
     set({
       animation: {
-        clips: this.model.animations.map((c, i) => c.name || `Clip ${i + 1}`),
+        kind: 'clip', clips: this.model.animations.map((c, i) => c.name || `Clip ${i + 1}`),
         clip: index, playing: false, time: 0, duration: clip.duration,
         speed: get().animation?.speed ?? 1, loop
       }
     });
   }
 
+  private evaluateSketch(sketch: SketchRuntime, time: number, dt = 0) {
+    // A sketch may reset its projection even when only a light changes.
+    if (!sketch.evaluate(time, dt)) return;
+    setAspect(sketch.camera, this.viewAspect());
+    this.lights.reapply();
+    // The script may set its environment again; the viewer's lighting stays.
+    if (this.sketchLook) this.applyBackground();
+  }
+
   setAnimation(patch: Partial<{ playing: boolean; time: number; speed: number; loop: boolean }>) {
     const anim = get().animation;
+    if (anim && this.model?.sketch) {
+      const next = { ...anim, ...patch };
+      if (!next.duration) next.playing = false;
+      if (patch.playing && next.time >= next.duration) next.time = 0;
+      next.time = THREE.MathUtils.clamp(next.time, 0, next.duration);
+      this.evaluateSketch(this.model.sketch, next.time);
+      set({ animation: next });
+      return;
+    }
     if (!anim || !this.action || !this.mixer) return;
     if (patch.time !== undefined) {
       this.action.time = Math.min(Math.max(patch.time, 0), anim.duration);
@@ -1726,6 +2016,11 @@ export class WebEngine implements ViewerEngine {
 
   // ----------------------------------------------------------------- export
 
+  private exportFileName(samples: number, extension: ExportFormat | VideoFormat | 'zip', suffix?: string) {
+    const base = (get().model?.name ?? 'mutracer').replace(/\.[^.]+$/, '');
+    return `mutracer-${base}${suffix ? `-${suffix}` : ''}-${samples}spp.${extension}`;
+  }
+
   /** Downloads the displayed viewport at its current size without restarting accumulation. */
   async downloadViewportImage(format: ExportFormat = 'png') {
     if (this.exporting) return;
@@ -1733,6 +2028,14 @@ export class WebEngine implements ViewerEngine {
       const render = this.displayed ?? this.final;
       const samples = format === 'exr' ? render.samples : this.displaySamples(render);
       if (samples === 0) throw new Error('The viewport has not rendered an image yet');
+      if (format === 'png') {
+        const name = this.exportFileName(samples, 'png', 'viewport');
+        const direct = this.host.saveTargetPng(render, name);
+        if (direct) {
+          if (await direct) showToast(`Saved ${name}`, 'success');
+          return;
+        }
+      }
       const blob = await this.captureImage(format === 'exr' ? EXR_MIME : 'image/png');
       this.downloadImage(blob, samples, 'viewport');
     } catch (error) {
@@ -1740,9 +2043,21 @@ export class WebEngine implements ViewerEngine {
     }
   }
 
-  async exportImage(options: ExportOptions) {
+  async exportImage(options: ExportOptions, motion?: Motion) {
     if (this.exporting) return;
     try {
+      if (motion) {
+        const format = options.format ?? 'png';
+        const blob = await this.renderAnimation(options, motion);
+        this.downloadImage(blob, options.samples, `${motion.kind}-${motion.fps}fps-${format}`);
+        return;
+      }
+      if (options.format !== 'exr' && this.host.isNative) {
+        const name = this.exportFileName(options.samples, 'png');
+        const saved = await this.withExportRender(options, false, (image) => this.host.saveTargetPng(image, name)!);
+        if (saved) showToast(`Saved ${name}`, 'success');
+        return;
+      }
       const blob = await this.renderImage(options);
       this.downloadImage(blob, options.samples);
     } catch (error) {
@@ -1750,21 +2065,62 @@ export class WebEngine implements ViewerEngine {
     }
   }
 
-  private downloadImage(blob: Blob, samples: number, suffix?: string) {
-    const base = (get().model?.name ?? 'mutracer').replace(/\.[^.]+$/, '');
-    const extension = blob.type === EXR_MIME ? 'exr' : 'png';
-    const name = `mutracer-${base}${suffix ? `-${suffix}` : ''}-${samples}spp.${extension}`;
-    if(this.engine instanceof NativeRenderHost){
-      const host=this.engine;
-      void blob.arrayBuffer().then(buffer=>host.upload(new Uint8Array(buffer))).then(payload=>host.transport.request<boolean>('save',{blob:payload,name})).then(saved=>{if(saved)showToast(`Saved ${name}`,'success');}).catch(error=>showToast(error.message,'error'));
+  renderAnimation(options: ExportOptions, motion: Motion): Promise<Blob> {
+    const format = options.format ?? 'png';
+    const exr = format === 'exr';
+    return this.withExportSession(options, signal =>
+      renderSequence(motion, format, signal, count => this.animationFrames(options, motion, count, exr, signal)));
+  }
+
+  async renderVideo(options: ExportOptions, motion: Motion, format: VideoFormat): Promise<VideoResult> {
+    if (options.transparent || options.format === 'exr') throw new Error('Video requires opaque PNG frames.');
+    const name = this.exportFileName(options.samples, format, `${motion.kind}-${motion.fps}fps`);
+    const blob = await this.withExportSession(options, async signal => {
+      set({export: {...get().export!, stage: 'encoder'}});
+      const {encodeVideo} = await import('./videoExport');
+      const frames = checkedFrames(motion, signal, count => this.animationFrames(options, motion, count, false, signal));
+      return encodeVideo(format, options.width, options.height, motion.fps, frames, signal,
+        () => set({export: {...get().export!, stage: 'finishing'}}));
+    });
+    return {name, blob, save: () => this.saveExport(blob, name)};
+  }
+
+  private async *animationFrames(options: ExportOptions, motion: Motion, count: number, exr: boolean, signal: AbortSignal) {
+    if (motion.temporal) {
+      const reason = temporalUnavailable(this.host.isNative ? 'Native' : get().backend.name, this.settings.output, options.transparent);
+      if (exr || reason) throw new Error(reason ?? 'Temporal denoising requires PNG.');
+      const image = this.exportTarget(options, false, true);
+      try {
+        yield* temporalFrames(image, {
+          count, settings: motion.temporal, signal,
+          pose: index => this.exportPose(options, {motion, index, count}),
+          firstOutput: (firstOutput, temporalPlan) => set({export: {...get().export!, firstOutput, temporalPlan}}),
+          filtering: filtered => set({export: {...get().export!, stage: 'filtering', filtered}}),
+          encoded: filtered => set({export: {...get().export!, filtered}})
+        }, OIDN_WEIGHTS);
+      } finally { image.dispose(); }
       return;
     }
-    const link = document.createElement('a');link.download=name;
-    const url = URL.createObjectURL(blob);
-    link.href = url;
-    link.click();
-    setTimeout(() => URL.revokeObjectURL(url), 10_000);
-    showToast(`Saved ${link.download}`, 'success');
+    for (let index = 0; index < count; ++index) {
+      signal.throwIfAborted();
+      yield await this.renderFrame(options, exr, image => exr ? exportExr(image, options.transparent)
+        : this.engine.display.toBlob(image, {type: 'image/png'}), {motion, index, count});
+    }
+  }
+
+  private downloadImage(blob: Blob, samples: number, suffix?: string) {
+    const extension = blob.type === 'application/zip' ? 'zip' : blob.type === EXR_MIME ? 'exr' : 'png';
+    const name = this.exportFileName(samples, extension, suffix);
+    this.saveExport(blob, name);
+  }
+
+  private saveExport(blob: Blob, name: string) {
+    this.host.saveBlob(
+      blob,
+      name,
+      (savedName) => showToast(`Saved ${savedName}`, 'success'),
+      (message) => showToast(message, 'error')
+    );
   }
 
   captureImage(type = 'image/png', quality?: number): Promise<Blob> {
@@ -1773,46 +2129,104 @@ export class WebEngine implements ViewerEngine {
       : this.engine.display.toBlob(render, {type, quality});
   }
 
-  /** Renders an independent fixed-size image without resizing the viewport. */
-  async renderImage(options: ExportOptions, type = options.format === 'exr' ? EXR_MIME : 'image/png', quality?: number): Promise<Blob> {
+  private async withExportRender<T>(options: ExportOptions, exr: boolean, consume: (image: Render) => Promise<T>): Promise<T> {
+    return this.withExportSession(options, () => this.renderFrame(options, exr, consume));
+  }
+
+  private async withExportSession<T>(options: ExportOptions, run: (signal: AbortSignal) => Promise<T>): Promise<T> {
     if (this.exporting) throw new Error('A render is already running');
-    const exr = type === EXR_MIME;
-    this.exporting = true; this.removeUpscale?.(); this.removeUpscale = undefined; this.exportAbort = new AbortController();
+    this.frameTiming?.suspend();
+    this.handoff.cancel();
+    this.temporal?.reset();
+    this.resetNavigationInput();
+    this.exporting = true; this.exportAbort = new AbortController();
     const background = this.settings.background;
     const exportBackground = options.transparent ? 'transparent' : background === 'transparent' ? 'environment' : background;
+    const action = this.action;
+    const time = action?.time;
+    set({export: {stage: 'final', samples: 0, target: options.samples}});
+    try {
+      if (exportBackground !== background) { this.settings = {...this.settings, background: exportBackground}; this.applyBackground(); }
+      return await run(this.exportAbort.signal);
+    } finally {
+      try {
+        if (action && action === this.action && time !== undefined && action.time !== time) {
+          action.time = time;
+          this.mixer?.update(0);
+        }
+        if (!this.disposed) {
+          this.settings = get().settings; this.applyBackground();
+          this.sync.update(); this.viewSync.update(); this.engine.update();
+        }
+      } finally {
+        this.exporting = false; this.exportAbort = null; set({export: null});
+      }
+    }
+  }
+
+  private async renderFrame<T>(options: ExportOptions, exr: boolean, consume: (image: Render) => Promise<T>,
+    sequence?: {motion: Motion; index: number; count: number}): Promise<T> {
+    const pose = this.exportPose(options, sequence);
+    const image = this.exportTarget(options, exr);
+    try {
+      await image.converge(pose);
+      pose.signal?.throwIfAborted();
+      return await consume(image);
+    } finally { image.dispose(); }
+  }
+
+  private exportPose(options: ExportOptions, sequence?: {motion: Motion; index: number; count: number}): ConvergeOptions {
+    const signal = this.exportAbort!.signal;
+    const progress = sequence && {frame: sequence.index + 1, frames: sequence.count,
+      ...(sequence.motion.temporal && {filtered: get().export?.filtered ?? 0, firstOutput: get().export?.firstOutput,
+        temporalPlan: get().export?.temporalPlan})};
+    if (sequence) {
+      set({export: {stage: 'final', samples: 0, target: options.samples, ...progress}});
+      if (sequence.motion.kind === 'clip') {
+        if (!this.action || !this.mixer) throw new Error('Select an animation clip first.');
+        this.action.time = sequence.index / sequence.motion.fps;
+        this.mixer.update(0);
+      }
+    }
     const source = this.activeCamera();
     source.updateWorldMatrix(true, false);
     const camera = source.clone();
     // A detached clone must retain the model camera's full parent transform.
     camera.matrixAutoUpdate = false;
-    camera.matrix.copy(source.matrixWorld);
+    if (sequence?.motion.kind === 'turntable') {
+      const pivot = source === this.camera ? this.controls.target :
+        modelCameraPivot(source, this.modelBounds().getCenter(new THREE.Vector3()));
+      camera.matrix.copy(orbitMatrix(source.matrixWorld, pivot, sequence.index / sequence.count));
+    } else camera.matrix.copy(source.matrixWorld);
+    camera.matrixWorldNeedsUpdate = true;
     setAspect(camera, options.width / options.height);
-    let image: Render | undefined;
-    set({export: {stage: 'final', samples: 0, target: options.samples}});
-    try {
-      if (exportBackground !== background) { this.settings = {...this.settings, background: exportBackground}; this.applyBackground(); }
-      this.sync.update(); this.viewSync.update(); this.engine.update();
-      image = createRender(this.engine, {width: options.width, height: options.height,
-        aovs: exr ? [] : VIEWER_AOVS.filter(kind => kind === this.settings.output), aovSamples: this.final.aovSamples,
-        maxSamples: options.samples, bounces: this.final.bounces, clamping: this.final.clamping, caustics: this.final.caustics,
-        samplingPattern: this.final.samplingPattern, bevel: this.final.bevel, bevelSamples: this.final.bevelSamples,
-        dispersionWavelengths: this.final.dispersionWavelengths, directLightCandidates: this.final.directLightCandidates,
-        alphaBlendStrategy: this.final.alphaBlendStrategy, transmissiveOutputAlphaMin: this.final.transmissiveOutputAlphaMin,
-        denoiser: !exr && this.final.denoiser ? {...this.final.denoiser, schedule: 'converged'} : null});
-      const clayCamera = this.lensCamera(camera, this.pull?.to ?? this.settings.focusDistance);
-      await image.converge({samples: options.samples, camera: clayCamera, signal: this.exportAbort.signal, previewIntervalMs: 250,
-        onProgress: ({stage, samples, targetSamples}) => set({export: {stage, samples, target: targetSamples}})});
+    this.sync.update(); this.viewSync.update(); this.engine.update();
+    return {samples: options.samples, camera: this.lensCamera(camera, this.pull?.to ?? this.settings.focusDistance),
+      signal, previewIntervalMs: 250,
+      onProgress: ({stage, samples, targetSamples}) => set({export: {stage, samples, target: targetSamples, ...progress}})};
+  }
+
+  private exportTarget(options: ExportOptions, exr: boolean, temporal = false) {
+    return createRender(this.engine, {width: options.width, height: options.height,
+      aovs: exr ? [] : VIEWER_AOVS.filter(kind => kind === this.settings.output), aovSamples: this.final.aovSamples,
+      maxSamples: options.samples, bounces: this.final.bounces, clamping: this.final.clamping, caustics: this.final.caustics,
+      samplingPattern: this.final.samplingPattern, bevel: this.final.bevel, bevelSamples: this.final.bevelSamples,
+      dispersionWavelengths: this.final.dispersionWavelengths, directLightCandidates: this.final.directLightCandidates,
+      alphaBlendStrategy: this.final.alphaBlendStrategy, transmissiveOutputAlphaMin: this.final.transmissiveOutputAlphaMin,
+      denoiser: !temporal && !exr && this.final.denoiser ? {...this.final.denoiser, schedule: 'converged'} : null});
+  }
+
+  /** Renders an independent fixed-size image without resizing the viewport. */
+  renderImage(options: ExportOptions, type = options.format === 'exr' ? EXR_MIME : 'image/png', quality?: number): Promise<Blob> {
+    const exr = type === EXR_MIME;
+    return this.withExportRender(options, exr, async (image) => {
       if (exr) {
         const blob = await exportExr(image, options.transparent);
-        this.exportAbort.signal.throwIfAborted();
+        this.exportAbort?.signal.throwIfAborted();
         return blob;
       }
-      return await this.engine.display.toBlob(image, {type, quality});
-    } finally {
-      image?.dispose(); this.settings = get().settings; this.applyBackground();
-      this.sync.update(); this.viewSync.update(); this.engine.update();
-      this.exporting = false; this.configureUpscale(); this.exportAbort = null; set({export: null});
-    }
+      return this.engine.display.toBlob(image, {type, quality});
+    });
   }
 
   cancelExport() {
@@ -1842,7 +2256,6 @@ export class WebEngine implements ViewerEngine {
     });
     return generateCode({
       settings: { ...s, resolutionScale: this.final.resolutionScale },
-      webgpu: this.engine.backend === 'webgpu',
       modelUrl: preset ? preset.url : state.model?.sourceUrl ?? null,
       pbrt: !!this.model?.pbrt,
       environmentUrl: env ? environmentUrl(env, s.envResolution) : null,
@@ -1886,8 +2299,13 @@ export class WebEngine implements ViewerEngine {
 
   private resize() {
     this.needsResize = false;
-    if(this.engine instanceof NativeRenderHost&&this.engine.nativeSize){
-      const [width,height]=this.engine.nativeSize;this.engine.display.setSize(width,height);this.final.resolutionScale=renderResolutionScale(this.settings,height);this.configureUpscale();setAspect(this.activeCamera(),width/Math.max(1,height));return;
+    const nativeSize = this.host.nativeSize();
+    if (nativeSize) {
+      const [width, height] = nativeSize;
+      this.engine.display.setSize(width, height);
+      this.final.resolutionScale = renderResolutionScale(this.settings, height);
+      setAspect(this.activeCamera(), width / Math.max(1, height));
+      return;
     }
     const dpr = Math.min(window.devicePixelRatio || 1, 2);
     const frame = this.canvas.parentElement;
@@ -1900,9 +2318,12 @@ export class WebEngine implements ViewerEngine {
     const width = Math.max(1, Math.round(this.canvas.clientWidth * dpr));
     const height = Math.max(1, Math.round(this.canvas.clientHeight * dpr));
     const size = this.engine.display.canvas;
-    if (size.width !== width || size.height !== height) this.engine.display.setSize(width, height);
+    if (size.width !== width || size.height !== height) {
+      this.handoff.cancel();
+      this.temporal?.reset();
+      this.engine.display.setSize(width, height);
+    }
     this.final.resolutionScale = renderResolutionScale(this.settings, height);
-    this.configureUpscale();
     setAspect(this.activeCamera(), this.viewAspect());
   }
 
@@ -1910,10 +2331,23 @@ export class WebEngine implements ViewerEngine {
     this.raf = requestAnimationFrame(this.frame);
     const dt = Math.min((now - (this.lastTime || now)) / 1000, 0.1);
     this.lastTime = now;
-    if (this.exporting) return;
+    const timing = this.frameTiming;
+    if (this.exporting) { timing?.suspend(); return; }
+    const debug = get().ui.debug;
+    timing?.setDevice(debug || this.temporalAvailable ? this.engine.device : undefined);
     if (this.needsResize) this.resize();
 
     const anim = get().animation;
+    if (anim && this.model?.sketch) {
+      // Several batches can arrive between frames. Rebuild the inspector only once.
+      if (this.sketchDirty) {
+        this.sketchDirty = false;
+        this.refreshSketch(this.model);
+      }
+      const next = anim.playing ? advanceTimeline(anim, dt) : anim;
+      this.evaluateSketch(this.model.sketch, next.time, dt);
+      if (next !== anim) set({ animation: next });
+    }
     if (anim?.playing && this.mixer && this.action) {
       this.mixer.update(dt * anim.speed);
       const finished = !anim.loop && this.action.time >= anim.duration - 1e-3;
@@ -1922,15 +2356,27 @@ export class WebEngine implements ViewerEngine {
       }
     }
 
+    this.updateNavigation(dt);
     if (get().paused) {
+      timing?.suspend();
       this.publishStats('paused', now, true);
       this.updateSelection(dt, false);
       return;
     }
+    if (this.tickTemporal(performance.now())) {
+      const finished = this.stationary.finished(this.settings.maxSamples);
+      this.publishStats(finished ? 'finished' : 'previewing', now, false);
+      this.updateSelection(dt, !finished);
+      return;
+    }
+    timing?.beginProgressive(debug);
+    if (!this.host.isNative) this.final._setProgressiveDenoiseMinSamples(this.handoff.waiting ? this.settings.previewHandoffSamples : 1);
     const phase = this.loop.tick();
+    if (phase === 'error') this.handoff.finalFailed();
+    timing?.endProgressive(phase !== 'previewing' && phase !== 'converging' && phase !== 'denoising');
     this.publishLens(this.activeCamera());
-    const shown = phase === 'previewing' ? this.preview : this.final;
-    if (this.displaySamples(shown) > 0) this.displayed = shown;
+    const shown = phase === 'previewing' || this.host.stationarySamples?.() !== undefined ? this.preview : this.final;
+    if (!this.handoff.waiting && this.displaySamples(shown) > 0) this.displayed = shown;
     // Query only after the renderer uploads the current animation pose and
     // camera. Readback runs alongside subsequent frames.
     if (phase !== 'preparing' && phase !== 'compiling' && phase !== 'error') {
@@ -1944,12 +2390,177 @@ export class WebEngine implements ViewerEngine {
     this.updateSelection(dt, restarted);
   };
 
+  private get interactivePreviewEnabled() {
+    return !this.benchmark;
+  }
+
+  private get temporalEnabled() {
+    return OIDN3_PREVIEW_AVAILABLE && this.interactivePreviewEnabled && temporalDenoiseEnabled(this.settings) &&
+      this.engine.backend === 'webgpu' && !this.host.isNative;
+  }
+
+  /** Whether temporal preview can render: enabled, and its history has not failed for the current shot. */
+  private get temporalAvailable() {
+    return this.temporalEnabled && this.temporal?.state !== 'failed';
+  }
+
+  private cutTemporalPreview() {
+    this.stationary.reset();
+    this.temporalResolution.resetMeasurements();
+    this.temporal?.cut();
+    this.host.cutTemporalPreview();
+  }
+
+  /**
+   * Renders camera and scene motion through the interactive temporal denoiser.
+   * Returns false when the progressive loop can render.
+   */
+  private tickTemporal(now: number): boolean {
+    const enabled = this.temporalEnabled;
+    if (!enabled) this.temporal?.stop();
+    if (this.temporal?.state === 'running') return true;
+    if (!enabled || this.awaitingFirstSample) {
+      this.handoff.cancel();
+      this.setTemporalActive(false);
+      this.temporalResolution.setMoving(false);
+      this.temporalChange = undefined;
+      return false;
+    }
+    const s = this.settings, resolution = this.temporalResolution;
+    const canvas = this.engine.display.canvas;
+    resolution.setViewport(canvas);
+    // Until a temporal frame is measured, size the history from the final render's sample time.
+    const final = this.final, sampleMs = final.gpuSampleTimeMs;
+    resolution.estimate(sampleMs && sampleMs * canvas.width * canvas.height / (final.width * final.height));
+    const dimensions = resolution.resolution;
+    if (!dimensions) {
+      this.temporal?.stop();
+      this.handoff.cancel();
+      this.setTemporalActive(false);
+      resolution.setMoving(false);
+      return false;
+    }
+    const config: TemporalPreviewConfig = {
+      resolutionScale: dimensions.scale, outputScale: dimensions.outputScale, samples: 1, bounces: s.previewBounces,
+      samplingPattern: s.samplingPattern, clamping: s.clamping, caustics: causticOptions(s),
+    };
+    const temporal = this.temporal ??= new TemporalPreview(this.engine, () => {
+      this.displayed = this.temporal!.directPresentationRender;
+      this.stationary.presented(this.temporal!.directPresentationRender.samples);
+      this.handoff.temporalPresented();
+    });
+    if (!this.prepareTemporal(temporal, config)) return false;
+    const before = this.engine._inputs;
+    try {
+      this.sync.update(); this.viewSync.update();
+      this.engine.update();
+    } catch { this.stationary.reset(); return false; }
+    const after = this.engine._inputs;
+    const motion = temporalMotion(this.temporalChange, now, this.loop.idleMs,
+      after.scene !== before.scene, after.camera !== before.camera, this.dragging || this.sync.active || this.viewSync.active);
+    this.temporalChange = motion.change;
+    resolution.setMoving(motion.moving);
+    const action = this.stationary.next(motion.moving, s.keepTemporalPreview, after, s.maxSamples);
+    if (action === 'finished') return true;
+    if (action === 'handoff') {
+      temporal.compile(config, now);
+      this.handoff.motionStopped();
+      return false;
+    }
+    clearTimeout(this.temporalContinuation);
+    const timing = this.frameTiming ??= new FrameTiming(this.engine.display, this.preview, this.final);
+    timing.setDevice(this.engine.device);
+    const start = performance.now();
+    void temporal.step(config, timing.beginTemporal(temporal.directPresentationRender), this.canPresentTemporal, async () => {
+      const gpu = await timing.temporalGpu;
+      // The fence also bounds timing when timestamps are unavailable. Include the
+      // time to read the query and yield between successive preview jobs.
+      const elapsed = performance.now() - start;
+      resolution.record(Math.max(gpu?.totalMs ?? 0, elapsed) + 2, gpu, timing.temporalIntervalMs);
+    }).then(shown => {
+      if (shown && this.canPresentTemporal()) {
+        // Yield to input and rendering tasks between GPU-backed frames.
+        this.temporalContinuation = setTimeout(this.continueTemporal, 0);
+      }
+    }).catch(this.handleTemporalError);
+    this.publishLens(this.activeCamera());
+    this.updateAutofocus(now);
+    return true;
+  }
+
+  private prepareTemporal(temporal: TemporalPreview, config: TemporalPreviewConfig) {
+    void temporal.prepare(config)?.catch(this.handleTemporalError);
+    // The regular preview covers the frames until the history is prepared, and after a failure.
+    const ready = temporal.state !== 'preparing' && temporal.state !== 'failed';
+    this.setTemporalActive(ready);
+    if (!ready) this.handoff.cancel();
+    return ready;
+  }
+
+  private canPresentTemporal = () => !this.disposed && !this.exporting && !get().paused &&
+    !this.awaitingFirstSample && !this.needsResize && this.temporalEnabled;
+
+  private continueTemporal = () => {
+    this.temporalContinuation = undefined;
+    // The display loop owns resize, animation sampling and final handoff.
+    if (this.canPresentTemporal() && !document.hidden) this.tickTemporal(performance.now());
+  };
+
+  private createHandoff() {
+    const display = this.engine.display, canvas = this.canvas;
+    return new TemporalHandoff<Render, HTMLCanvasElement>({
+      final: this.final,
+      now: () => performance.now(),
+      inspect: render => ({complete: render._complete, samples: render.samples, maxSamples: render.maxSamples,
+        denoisedSamples: render._denoisedSampleCount, finished: render.status === 'finished'}),
+      denoise: () => ({enabled: this.settings.denoise, whileConverging: this.settings.denoiseWhileConverging}),
+      minSamples: () => this.settings.previewHandoffSamples,
+      present: render => display.present(render),
+      setPresenter: presenter => this.loop._setTickPresenter(presenter),
+      canFade: () => canvas.isConnected && !display.hdrOutputEnabled && this.settings.background !== 'transparent' &&
+        !window.matchMedia?.('(prefers-reduced-motion: reduce)').matches,
+      capture: () => display._readPresentedSDR()?.then(image => {
+        const snapshot = document.createElement('canvas');
+        snapshot.width = image.width;
+        snapshot.height = image.height;
+        const context = snapshot.getContext('2d');
+        if (!context) return null;
+        context.putImageData(image, 0, 0);
+        snapshot.className = 'viewport__canvas viewport__handoff';
+        snapshot.style.cssText = canvas.style.cssText;
+        snapshot.setAttribute('aria-hidden', 'true');
+        return snapshot;
+      }),
+      fade: (snapshot, duration) => {
+        canvas.after(snapshot);
+        const animation = snapshot.animate([{opacity: 1}, {opacity: 0}], {duration, fill: 'both'});
+        return {finished: animation.finished, cancel() { animation.cancel(); snapshot.remove(); }};
+      },
+    });
+  }
+
+  private setTemporalActive(active: boolean) {
+    if (!active) this.stationary.reset();
+    if (active === this.temporalActive) return;
+    this.temporalActive = active;
+    // Keep regular previews responsive while the temporal history is being prepared.
+    for (const sync of [this.sync, this.viewSync]) active ? this.loop.removeSync(sync) : this.loop.addSync(sync);
+    // A restarted final keeps showing the last temporal frame instead of an older preview.
+    this.final.fallback = this.interactivePreviewEnabled && !active ? this.preview : null;
+  }
+
+  private handleTemporalError = (error: unknown) => {
+    if (this.disposed || this.temporalResolution.rejectPendingTrial()) return;
+    const message = error instanceof Error ? error.message : String(error);
+    showToast(`Temporal preview paused until the size or preview settings change: ${message}`, 'error');
+  };
+
   private displaySamples(render: Render): number {
     return VIEWER_AOVS.some(kind => kind === this.settings.output) ? render.aovSamplesRendered : render.samples;
   }
 
   private publishStats(phase: RenderPhase, now: number, force: boolean) {
-    const samples = phase === 'previewing' ? 0 : this.displaySamples(this.final);
+    const samples = this.stationary.samples ?? this.host.stationarySamples?.() ?? (phase === 'previewing' ? 0 : this.displaySamples(this.final));
     // Restarted accumulation (an edit, a camera move or an animation frame).
     if (samples < this.lastSamples || samples <= 1) this.sampleStart = now;
     // Time stops at the last added sample, so it freezes once rendering finishes.
@@ -1967,7 +2578,7 @@ export class WebEngine implements ViewerEngine {
         if (hasNewSample) void this.applyMaterialXDefaults();
       } else if (loading) {
         const stage = phase === 'compiling' ? 'shaders'
-          : phase === 'preparing' ? 'bvh' : loading.stage;
+          : phase === 'preparing' ? 'bvh' : loading.sketch ? 'firstFrame' : loading.stage;
         if (loading.stage !== stage) set({ loading: { ...loading, stage } });
       }
     }
@@ -1999,22 +2610,11 @@ function isVisible(object: THREE.Object3D) {
   return true;
 }
 
-function triangleCount(mesh: THREE.Mesh) {
-  const geometry = mesh.geometry;
-  const retained=hostThreeGeometries.get(geometry);
-  if(retained)return Math.floor(retained.reference.indices/3);
-  return Math.floor((geometry.index ? geometry.index.count : geometry.getAttribute('position')?.count ?? 0) / 3);
-}
-
 /** "ANGLE (Apple, ANGLE Metal Renderer: Apple M3 Max, …)" -> "Apple M3 Max". */
 function shortAdapterName(name: string) {
   const renderer = /Renderer: ([^,)]+)/.exec(name)?.[1];
   const angle = /^ANGLE \(([^,]+), ([^,(]+)/.exec(name);
   return (renderer ?? angle?.[2] ?? name).trim();
-}
-
-function defaultName(kind: TreeNode['kind']) {
-  return kind === 'mesh' ? 'Mesh' : kind === 'light' ? 'Light' : kind === 'camera' ? 'Camera' : 'Group';
 }
 
 /** Sets the frame aspect, keeping an orthographic camera's height and center. */

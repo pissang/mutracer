@@ -1,6 +1,6 @@
 // MaterialX 1.39.4 official Standard Surface → OpenPBR translation.
 // https://github.com/AcademySoftwareFoundation/MaterialX/blob/v1.39.4/libraries/bxdf/translation/standard_surface_to_open_pbr.mtlx
-// Apache-2.0; see LICENSES/MaterialX-Apache-2.0.txt and THIRD_PARTY_NOTICES.md.
+// Apache-2.0; see THIRD_PARTY_NOTICES.md.
 export default `<?xml version="1.0"?>
 <materialx version="1.39">
 

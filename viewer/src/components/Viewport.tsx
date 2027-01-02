@@ -1,16 +1,17 @@
+import { SketchControls } from './SketchControls';
+import { PlaybackBar } from './PlaybackBar';
 import { useEffect, useRef, useState } from 'react';
-import { Check, ChevronDown, ChevronUp, Move, Pause, Play, Repeat as Loop, Upload } from 'lucide-react';
+import { Check, ChevronDown, ChevronUp, Move, Upload } from 'lucide-react';
 import { MATERIALX_IMPORT, getEngine, setEngine } from '../engine/ViewerEngine';
 import { createEngine } from '#viewer-engine';
 import { HANDOFF_HASH, readDroppedItems, takeStashedFiles } from '../engine/droppedFiles';
 import { FOCUS_AREA_SIZE } from '../engine/areaFocus';
-import { hashModelPreset, setUi, showToast, useViewer } from '../store';
+import { type LoadingState, type SketchAssets, hashModelPreset, setUi, showToast, useViewer } from '../store';
 import { MODEL_PRESETS } from '../engine/presets';
 import { DebugOverlay } from './DebugOverlay';
 import { StatusBar } from './StatusBar';
 import { OIDNLoadingStatus } from './OIDNLoadingStatus';
 import { CameraControls } from './ViewControls';
-import { Select } from './ui/controls';
 import { useMobile } from '../useMobile';
 
 export function Viewport() {
@@ -19,6 +20,8 @@ export function Viewport() {
   const [dropName, setDropName] = useState<string | null>(null);
   const drag = useRef({ active: false, pending: false, last: 0, revision: 0 });
   const picking = useViewer((s) => s.pickingFocus);
+  const navigation = useViewer(s => s.navigationMode);
+  const captured = useViewer(s => s.navigationCaptured);
   const hidden = useViewer((s) => s.ui.hidden);
   const mobile = useMobile();
   const inspectorOpen = useViewer((s) => s.ui.right);
@@ -49,6 +52,8 @@ export function Viewport() {
     <section
       className="panel viewport"
       data-picking={picking || undefined}
+      data-navigation={navigation}
+      data-pointer-captured={captured || undefined}
       data-dropping={dragging || undefined}
       onDragEnter={(e) => { if (e.dataTransfer.types.includes('Files')) { e.preventDefault(); drag.current.active = true; setDragging(true); } }}
       onDragOver={(e) => {
@@ -79,7 +84,10 @@ export function Viewport() {
         } catch (error) { showToast(`Could not open dropped files: ${(error as Error).message}`, 'error'); }
       }}
     >
-      <canvas ref={canvasRef} className="viewport__canvas" aria-label="Path traced view. Drag to orbit, right-drag to pan, scroll to zoom, click to select." />
+      <canvas ref={canvasRef} className="viewport__canvas" tabIndex={0} aria-label={navigation === 'orbit'
+        ? 'Path traced view. Drag to orbit, right-drag to pan, scroll to zoom, click to select.'
+        : 'Path traced view. Click to capture the mouse, use WASD or arrow keys to move, and press Escape to release.'} />
+      {captured && <div className="viewport__capture" role="status"><kbd>Esc</kbd> to release mouse</div>}
       {!hidden && (
         <>
           <SelectionBox />
@@ -87,19 +95,20 @@ export function Viewport() {
           <DebugOverlay />
           <div className="viewport-bottom">
             <OIDNLoadingStatus />
-            <Credit />
-            <AnimationBar />
+            <SketchControls />
+            <PlaybackBar />
             {mobile && <div className="viewport-footer">
               <StatusBar />
-              <CameraControls placement="top" />
+              <CameraControls />
               <button className="btn panel-toggle" aria-label={inspectorOpen ? 'Hide inspector' : 'Show inspector'} aria-expanded={inspectorOpen}
                 onClick={() => setUi({ right: !inspectorOpen })}>
                 {inspectorOpen ? <ChevronDown size={16} /> : <ChevronUp size={16} />}
                 <span className="panel-toggle__label"><b>{inspectorOpen ? 'Hide' : 'Show'}</b><small>Panel</small></span>
               </button>
             </div>}
+            <Credit />
           </div>
-          {!mobile && <CameraControls placement="bottom" />}
+          {!mobile && <CameraControls />}
         </>
       )}
       <LoadingCard />
@@ -119,7 +128,7 @@ export function Viewport() {
  */
 function FocusFrame() {
   const area = useViewer((s) => s.focusArea);
-  const visible = useViewer((s) => s.ui.focusFrame && s.settings.fStop > 0 && s.settings.autoFocus &&
+  const visible = useViewer((s) => (s.animation?.kind !== 'sketch' || s.lens.sketchLens === 'custom') && s.ui.focusFrame && s.settings.fStop > 0 && s.settings.autoFocus &&
     !(s.settings.cameraIndex < 0 && s.settings.projection === 'orthographic'));
   const frameRef = useRef<HTMLDivElement>(null);
   const drag = useRef<{ pointerId: number; offsetX: number; offsetY: number } | null>(null);
@@ -223,47 +232,12 @@ function Credit() {
     <div className="credit">
       {model.sourceUrl ? <a href={model.sourceUrl} target="_blank" rel="noreferrer">{model.credit}</a> : model.credit}
       {preset?.licenseUrl && <> · <a href={preset.licenseUrl} target="_blank" rel="noreferrer">{preset.license}</a></>}
+      {preset?.category === 'research' && <> · <a href={preset.sourceUrl} target="_blank" rel="noreferrer">glTF by ErfanMo77</a></>}
       {preset?.attributionUrl && <> · <a href={preset.attributionUrl} target="_blank" rel="noreferrer">Credits &amp; changes</a></>}
     </div>
   );
 }
 
-function AnimationBar() {
-  const anim = useViewer((s) => s.animation);
-  if (!anim) return null;
-  const engine = getEngine();
-  const progress = anim.duration ? anim.time / anim.duration : 0;
-  return (
-    <div className="float anim">
-      <button className="icon-btn play" aria-label={anim.playing ? 'Pause animation' : 'Play animation'} title="Play / pause (Space)"
-        onClick={() => engine?.setAnimation({ playing: !anim.playing })}>
-        {anim.playing ? <Pause size={15} /> : <Play size={15} />}
-      </button>
-      <input
-        className="timeline"
-        type="range"
-        aria-label="Animation time"
-        min={0}
-        max={anim.duration}
-        step={0.001}
-        value={anim.time}
-        style={{ '--p': `${progress * 100}%` } as React.CSSProperties}
-        onChange={(e) => engine?.setAnimation({ time: Number(e.currentTarget.value), playing: false })}
-      />
-      <span className="time mono">{anim.time.toFixed(2)} / {anim.duration.toFixed(2)} s</span>
-      <span className="sep" />
-      {anim.clips.length > 1 && (
-        <Select label="Animation clip" value={String(anim.clip)} options={anim.clips.map((name, i) => ({ value: String(i), label: name }))}
-          onChange={(v) => engine?.selectClip(Number(v))} />
-      )}
-      <Select label="Playback speed" value={String(anim.speed)}
-        options={['0.25', '0.5', '1', '2'].map((v) => ({ value: v, label: `${v}×` }))}
-        onChange={(v) => engine?.setAnimation({ speed: Number(v) })} />
-      <button className="icon-btn icon-btn--bare" aria-label="Loop" aria-pressed={anim.loop} data-active={anim.loop || undefined}
-        title="Loop" onClick={() => engine?.setAnimation({ loop: !anim.loop })}><Loop size={14} /></button>
-    </div>
-  );
-}
 
 const STAGES = [
   ['download', 'Download'],
@@ -272,9 +246,48 @@ const STAGES = [
   ['shaders', 'Compile shaders']
 ] as const;
 
+const sketchLabels = {
+  module: 'Loading sketch code',
+  libraries: 'Preparing libraries',
+  setup: 'Building scene',
+  behavior: 'Setting up interactions',
+  bvh: 'Preparing geometry',
+  shaders: 'Compiling shaders',
+  firstFrame: 'Rendering first frame'
+};
+
+function SketchLoading({ loading, assets }: { loading: LoadingState; assets: SketchAssets | null }) {
+  const [start] = useState(() => performance.now());
+  const [seconds, setSeconds] = useState(0);
+  useEffect(() => {
+    const timer = setInterval(() => setSeconds(Math.floor((performance.now() - start) / 1000)), 1000);
+    return () => clearInterval(timer);
+  }, [start]);
+  const stage = loading.stage;
+  const label = loading.label ?? (stage === 'download' || stage === 'parse' ? sketchLabels.module : sketchLabels[stage]);
+  const percent = stage === 'setup' && loading.total ? Math.round(100 * loading.loaded / loading.total) : undefined;
+  return (
+    <div className="center-card sketch-loading">
+      <h3>{loading.name}</h3>
+      <div className="sketch-stage">
+        <span role="status" title={label}>{label}</span>
+        <span className="mono">{percent !== undefined && `${percent}% · `}{seconds}s</span>
+      </div>
+      <div className="progress" role="progressbar" aria-label={label} aria-valuenow={percent}>
+        <i style={percent === undefined ? undefined : { width: `${percent}%` }} />
+      </div>
+      {assets && <div className="sketch-stage">Assets<span className="mono">{assets.completed} / {assets.total}</span></div>}
+    </div>
+  );
+}
+
 function LoadingCard() {
   const loading = useViewer((s) => s.loading);
-  if (!loading) return null;
+  const assets = useViewer(s => s.sketchAssets);
+  if (!loading) return assets && assets.completed < assets.total && (
+    <div className="sketch-stream" role="status">Loading assets {assets.completed} / {assets.total}</div>
+  );
+  if (loading.sketch) return <SketchLoading key={loading.name} loading={loading} assets={assets} />;
   const current = STAGES.findIndex(([id]) => id === loading.stage);
   const fraction = loading.stage === 'download' && loading.total ? loading.loaded / loading.total : 0;
   const overall = (current + fraction) / STAGES.length;

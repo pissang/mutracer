@@ -93,12 +93,17 @@ export function packLightsData(
       ]);
     } else if (light.type === 'DirectionalLight') {
       packVec3(off + 2, getLightDirection(light));
-      packVec3(off + 4, [0, 0, CONSTANT_DIRECTIONAL_LIGHT]);
+      packVec3(off + 4, [directionalConeWidth(light), 0, CONSTANT_DIRECTIONAL_LIGHT]);
     }
     packVec3(off + 5, getRigidLightFrame(light).x);
   }
 
   return data;
+}
+
+// 1 - cos(half angle), evaluated without cancellation for small solar disks.
+export function directionalConeWidth(light: DirectionalLight) {
+  return 2 * Math.sin(light.angularDiameter / 4) ** 2;
 }
 
 export function getRigidLightFrame(light: AnalyticLight) {
@@ -192,6 +197,7 @@ export function validateSceneLights(lights: readonly SceneLight[], onError?: (er
       }
       light.spread = clamp(light.spread,0,1,1);
     }
+    if (light.type === 'DirectionalLight') light.angularDiameter = clamp(light.angularDiameter,0,Math.PI,0);
     if (light.type === 'SphereLight') light.radius = clamp(light.radius,0,Number.MAX_VALUE,1);
     if (light.type === 'DiskLight') light.radius = clamp(light.radius,Number.EPSILON,Number.MAX_VALUE,.5);
     if (light.type === 'CylinderLight') {

@@ -1,7 +1,7 @@
 import {Engine, Render, Camera, Mesh, InstancedMesh, Geometry, GeometryAttribute as Attribute, OpenPBRMaterial, RectLight, Texture} from '../../src/main.js';
 import {generateVertexNormals, generateVertexTangents} from '../../src/util/geometry.js';
 
-type Backend = 'webgpu' | 'webgl';
+type Backend = 'webgpu';
 type Profile = {stages: Record<string, {ms: number; calls: number}>; uploadBytes: number; uploadMs: number; uploadCalls: number};
 let profile: Profile;
 function reset() { profile = {stages: {}, uploadBytes: 0, uploadMs: 0, uploadCalls: 0}; }
@@ -32,10 +32,9 @@ async function context(backend: Backend, f: ReturnType<typeof createUpdateFixtur
   const canvas=document.createElement('canvas'),engine=new Engine({canvas,backend});engine.display.setSize(width,height);engine.scene=f.scene;engine.camera=f.camera;
   const errors:string[]=[];engine.on('error',e=>errors.push(e.message));await engine.init();
   // API enqueue time and bytes; queue completion is measured separately below.
-  if(backend==='webgpu') {const q=engine.device!.queue,original=q.writeBuffer.bind(q);q.writeBuffer=((...args: Parameters<GPUQueue['writeBuffer']>)=>{const t=performance.now();original(...args);const data=args[2],element=ArrayBuffer.isView(data)?('BYTES_PER_ELEMENT' in data?Number(data.BYTES_PER_ELEMENT):1):1;profile.uploadBytes+=(args[4]??(data.byteLength/element-(args[3]??0)))*element;profile.uploadCalls++;profile.uploadMs+=performance.now()-t;}) as GPUQueue['writeBuffer'];}
-  else {const gl=canvas.getContext('webgl2')!;let pendingUploads=0;const original=gl.texSubImage2D.bind(gl);gl.texSubImage2D=((...args:any[])=>{const t=performance.now();(original as Function)(...args);const data=args[8];if(ArrayBuffer.isView(data)){const channels=args[6]===gl.RGBA||args[6]===gl.RGBA_INTEGER?4:args[6]===gl.RGB||args[6]===gl.RGB_INTEGER?3:args[6]===gl.RG||args[6]===gl.RG_INTEGER?2:1;const bytes=args[7]===gl.FLOAT||args[7]===gl.UNSIGNED_INT?4:args[7]===gl.HALF_FLOAT||args[7]===gl.UNSIGNED_SHORT?2:1;profile.uploadBytes+=args[4]*args[5]*channels*bytes;profile.uploadCalls++;if((globalThis as any).__p02hDrainGL&&++pendingUploads%128===0)gl.finish();profile.uploadMs+=performance.now()-t;}}) as typeof gl.texSubImage2D;}
+  const q=engine.device!.queue,original=q.writeBuffer.bind(q);q.writeBuffer=((...args: Parameters<GPUQueue['writeBuffer']>)=>{const t=performance.now();original(...args);const data=args[2],element=ArrayBuffer.isView(data)?('BYTES_PER_ELEMENT' in data?Number(data.BYTES_PER_ELEMENT):1):1;profile.uploadBytes+=(args[4]??(data.byteLength/element-(args[3]??0)))*element;profile.uploadCalls++;profile.uploadMs+=performance.now()-t;}) as GPUQueue['writeBuffer'];
   const render=new Render(engine,{width,height,maxSamples:1,bounces:4,aovs});engine.update();await render.converge({samples:1,timeoutMs:180000});
-  return {engine,render,errors,async complete(){if(backend==='webgpu')await engine.device!.queue.onSubmittedWorkDone();else canvas.getContext('webgl2')!.finish();},dispose(){render.dispose();engine.dispose();}};
+  return {engine,render,errors,async complete(){await engine.device!.queue.onSubmittedWorkDone();},dispose(){render.dispose();engine.dispose();}};
 }
 async function timed(c: Awaited<ReturnType<typeof context>>, edit:()=>void) {
   await c.complete(); reset();const start=performance.now();edit();const edited=performance.now();c.engine.update();const updated=performance.now();

@@ -9,9 +9,7 @@ import {
   sphereSolidAnglePdf
 } from '../../src/renderer/lightSampling';
 import sampleLightWGSL from '../../src/renderer/wgsl/chunks/sampleLight.wgsl';
-import sampleLightGLSL from '../../src/renderer/glsl/chunks/sampleLight.glsl';
 import intersectLightWGSL from '../../src/renderer/wgsl/chunks/intersect.wgsl';
-import intersectLightGLSL from '../../src/renderer/glsl/chunks/intersect.glsl';
 
 function makeIES(horizontalAngles = [0, 90], rows = [[100, 50, 0], [20, 10, 0]]) {
   return [
@@ -129,18 +127,13 @@ describe('spot light and IES semantics', () => {
     expect(Number.isFinite(estimateAnalyticLightPower(light))).toBe(true);
     expect(sampleLightWGSL).toContain('(*lightSample).isDelta = true');
     expect(sampleLightWGSL).toContain('evaluateSpotEmissionMultiplier');
-    expect(sampleLightGLSL).toContain('result.isDelta = true');
-    expect(sampleLightGLSL).toContain('evaluateSpotEmissionMultiplier');
     expect(intersectLightWGSL({ hasDisplacement: false })).toContain(
       'light.radiusOrSpread <= 0.0'
     );
-    expect(intersectLightGLSL.main).toContain('light.radius <= 0.0');
   });
 
   it('wires spot sampling through both shader backends', () => {
     expect(sampleLightWGSL).toContain('evaluateSpotEmissionMultiplier');
     expect(sampleLightWGSL).toContain('lightType == SPOT_LIGHT');
-    expect(sampleLightGLSL).toContain('evaluateSpotEmissionMultiplier');
-    expect(sampleLightGLSL).toContain('lightType == SPOT_LIGHT');
   });
 });

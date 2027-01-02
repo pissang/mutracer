@@ -1,11 +1,10 @@
 {
   "name": "@meimu/mutracer",
   "version": "0.4.0",
-  "description": "MuTracer: a physically based WebGPU path tracer with WebGL 2 fallback, OpenPBR materials, TinyBVH and OIDN denoising.",
+  "description": "MuTracer: a physically based WebGPU path tracer, OpenPBR materials, TinyBVH and OIDN denoising.",
   "keywords": [
     "path tracing",
     "webgpu",
-    "webgl",
     "raytracing",
     "pbr",
     "openpbr",
@@ -52,6 +51,21 @@
       "import": "./lib/oidn.js",
       "default": "./lib/oidn.js"
     },
+    "./video": {
+      "types": "./lib/video.d.ts",
+      "import": "./lib/video.js",
+      "default": "./lib/video.js"
+    },
+    "./video/frames": {
+      "types": "./lib/video/frames.d.ts",
+      "import": "./lib/video/frames.js",
+      "default": "./lib/video/frames.js"
+    },
+    "./temporal": {
+      "types": "./lib/temporal.d.ts",
+      "import": "./lib/temporal.js",
+      "default": "./lib/temporal.js"
+    },
     "./oidn/weights/*": "./oidn/weights/*",
     "./package.json": "./package.json"
   },
@@ -64,7 +78,14 @@
     "oidn/weights/LICENSE.txt",
     "oidn/weights/README.md",
     "LICENSE",
-    "LICENSES",
+    "LICENSES/FidelityFX-FSR.txt",
+    "LICENSES/Float16-MIT.txt",
+    "LICENSES/GLSL-PathTracer-MIT.txt",
+    "LICENSES/GlMatrix-MIT.txt",
+    "LICENSES/KinoBloom-MIT.txt",
+    "LICENSES/MaterialX-OSL-BSD-3-Clause.txt",
+    "LICENSES/OIDNWeb-MIT.txt",
+    "LICENSES/RayTracingRenderer-MIT.txt",
     "THIRD_PARTY_NOTICES.md",
     "README.md",
     "CHANGELOG.md",
@@ -77,7 +98,7 @@
     "native:check": "node native/validation/compiler/check.mjs",
     "dev": "vite",
     "build": "npm run typecheck && vite build && node scripts/check-research-artifacts.mjs dist",
-    "typecheck": "node scripts/generate-aov-reflectance-samples.mjs --check && node native/scripts/generate-layout-schema.mjs --check && node native/scripts/generate-material-graph-schema.mjs --check && node native/scripts/generate-display.mjs --check && node native/scripts/generate-sky.mjs --check && npm run check:material-comparison && tsc --noEmit",
+    "typecheck": "node scripts/generate-video-presets.mjs --check && node scripts/generate-aov-reflectance-samples.mjs --check && node native/scripts/generate-layout-schema.mjs --check && node native/scripts/generate-material-graph-schema.mjs --check && node native/scripts/generate-display.mjs --check && node native/scripts/generate-sky.mjs --check && npm run check:material-comparison && tsc --noEmit",
     "test": "vitest run",
     "test:watch": "vitest",
     "test:related": "vitest related --run --passWithNoTests=false",
@@ -100,7 +121,8 @@
     "deploy": "wrangler deploy",
     "deploy:dev": "wrangler deploy --env dev",
     "pack:oidn-weights": "node scripts/pack-oidn-weights.mjs",
-    "check:lib-esm": "node scripts/check-lib-esm.mjs",
+    "check:lib-esm": "node scripts/check-lib-esm.mjs && tsc --noEmit -p tests/docExamples",
+    "test:video": "node tests/scripts/video-export.mjs",
     "test:viewer": "vitest run --config viewer/vitest.config.ts",
     "test:viewer:related": "vitest related --run --config viewer/vitest.config.ts --passWithNoTests=false",
     "generate:material-comparison": "node scripts/generate-material-comparison.mjs",
@@ -111,33 +133,41 @@
     "native:jobs": "node native/validation/job-render.mjs",
     "native:context": "node native/validation/context-render.mjs",
     "native:edit-cost": "node native/validation/edit-cost.mjs",
+    "native:orbit-perf": "node native/validation/orbit-perf.mjs",
     "native:scene": "node native/validation/scene-render.mjs",
     "native:scene:static": "node native/validation/scene-render.mjs --static",
     "native:scene:verify": "node native/validation/scene-verify.mjs",
     "native:viewer": "node native/scripts/viewer-build.mjs",
+    "native:apps:build": "node native/scripts/viewer-build.mjs --build-only --with-cli",
     "native:viewer:build": "node native/scripts/viewer-build.mjs --build-only",
     "native:viewer:package": "node native/scripts/viewer-package.mjs",
     "native:sdk:package": "node native/scripts/sdk-package.mjs",
+    "native:cli:package": "node native/scripts/cli-package.mjs",
+    "native:release:sign": "node native/scripts/macos-release-sign.mjs",
     "native:settings": "node native/validation/settings-render.mjs",
     "native:engine": "node native/validation/engine-render.mjs",
     "native:ci": "node native/scripts/ci.mjs",
     "native:ci:gpu": "node native/scripts/ci.mjs --gpu",
     "native:ci:hosts": "node native/scripts/ci.mjs --gpu --hosts",
-    "test:parity": "node scripts/test-parity.mjs",
-    "test:editing-queries": "node scripts/test-editing-queries.mjs",
+    "test:parity": "node tests/scripts/test-parity.mjs",
+    "test:editing-queries": "node tests/scripts/test-editing-queries.mjs",
     "pbrt:inspect": "node scripts/pbrt-inspect.mjs",
-    "pbrt:compare": "node scripts/pbrt-compare.mjs",
+    "pbrt:compare": "node tests/scripts/pbrt-compare.mjs",
     "check:consumer-bundle": "node scripts/check-consumer-bundle.mjs"
   },
   "dependencies": {
     "@webgpu/types": "^0.1.40",
-    "oidn-webgpu": "^0.6.1"
+    "oidn-webgpu": "0.8.0-alpha.1"
   },
   "peerDependencies": {
+    "mp4box": "^2.6.0",
     "@types/three": ">=0.150.0",
     "three": ">=0.150.0"
   },
   "peerDependenciesMeta": {
+    "mp4box": {
+      "optional": true
+    },
     "@types/three": {
       "optional": true
     },
@@ -156,6 +186,8 @@
     "fflate": "^0.8.3",
     "gl-matrix": "^3.4.4",
     "lucide-react": "^1.54.0",
+    "mediabunny": "^1.66.7",
+    "mp4box": "^2.6.0",
     "react": "^18.3.1",
     "react-aria-components": "^1.22.0",
     "react-dom": "^18.3.1",

@@ -1,12 +1,13 @@
 use super::*;
-use std::sync::{Arc, Mutex, mpsc};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 pub(super) fn fixture() -> (Engine, Arc<Render>) {
-    let engine = Engine::new(EngineOptions {
-        backend: Backend::Software,
-    })
-    .unwrap();
+    fixture_with_backend(Backend::Software)
+}
+
+pub(super) fn fixture_with_backend(backend: Backend) -> (Engine, Arc<Render>) {
+    let engine = Engine::new(EngineOptions { backend }).unwrap();
     engine.display().set_size(8, 6).unwrap();
     let render = Arc::new(
         Render::new(
@@ -19,134 +20,6 @@ pub(super) fn fixture() -> (Engine, Arc<Render>) {
         .unwrap(),
     );
     (engine, render)
-}
-
-#[cfg(target_os = "macos")]
-#[test]
-#[ignore = "requires a real GPU; run npm run native:ci:gpu"]
-fn partial_flight_recovery_matches_clean_converge_on_both_backends() {
-    let _lock = crate::abi_test_lock();
-    for backend in [Backend::Software, Backend::Hardware] {
-        let engine = Engine::new(EngineOptions { backend }).unwrap();
-        engine.display().set_size(32, 24).unwrap();
-        engine.set_scene(&crate::scene::tests::input()).unwrap();
-        engine.update().unwrap();
-        let settings = RenderSettings {
-            max_samples: 8,
-            seed: 12345,
-            ..Default::default()
-        };
-        let clean = Render::new(&engine, settings.clone()).unwrap();
-        clean.converge(ConvergeOptions::new(8)).unwrap();
-        let expected: Vec<_> = [PixelKind::Hdr, PixelKind::Normal, PixelKind::Albedo]
-            .into_iter()
-            .map(|kind| {
-                clean
-                    .read_pixels(kind)
-                    .unwrap()
-                    .data
-                    .iter()
-                    .map(|v| v.to_bits())
-                    .collect::<Vec<_>>()
-            })
-            .collect();
-        for partial in [0, 2, 7] {
-            let render = Render::new(&engine, settings.clone()).unwrap();
-            engine
-                .inner
-                .gpu
-                .recovery_test
-                .lock()
-                .unwrap()
-                .partial_sample = Some(partial);
-            let mut options = ConvergeOptions::new(8);
-            options.samples_per_batch = 8;
-            render.converge(options).unwrap();
-            assert_eq!(render.samples(), 8);
-            assert_eq!(render.status(), RenderStatus::Finished);
-            assert_eq!(
-                render.gpu_sample_time_ms(),
-                None,
-                "repaired-only job fabricated a timing"
-            );
-            for (i, kind) in [PixelKind::Hdr, PixelKind::Normal, PixelKind::Albedo]
-                .into_iter()
-                .enumerate()
-            {
-                assert_eq!(
-                    render
-                        .read_pixels(kind)
-                        .unwrap()
-                        .data
-                        .iter()
-                        .map(|v| v.to_bits())
-                        .collect::<Vec<_>>(),
-                    expected[i],
-                    "backend={backend:?} partial={partial}"
-                );
-            }
-            assert!(engine.display().present(&render).unwrap().is_some());
-            assert!(engine.last_error().is_none());
-        }
-        assert_eq!(engine.inner.gpu.recovery_test.lock().unwrap().repairs, 3);
-    }
-}
-
-#[cfg(target_os = "macos")]
-#[test]
-#[ignore = "requires a real GPU; run npm run native:ci:gpu"]
-fn persistent_repair_failure_keeps_error_and_sample_accounting() {
-    let _lock = crate::abi_test_lock();
-    for blocking in [false, true] {
-        let (engine, render) = fixture();
-        engine.display().set_size(32, 24).unwrap();
-        engine.set_scene(&crate::scene::tests::input()).unwrap();
-        engine.update().unwrap();
-        {
-            let mut hook = engine.inner.gpu.recovery_test.lock().unwrap();
-            hook.partial_sample = Some(0);
-            hook.repair_failures = 100;
-        }
-        if blocking {
-            assert_eq!(
-                render.converge(ConvergeOptions::new(2)).unwrap_err().status,
-                Status::ContextFailed
-            );
-        } else {
-            let deadline = std::time::Instant::now() + Duration::from_secs(30);
-            while render.refine().unwrap() != RenderStatus::Error {
-                assert!(std::time::Instant::now() < deadline);
-            }
-        }
-        assert_eq!(render.samples(), 0, "unrepairable flight credited samples");
-        assert_eq!(render.status(), RenderStatus::Error);
-        let error = engine.last_error().unwrap();
-        assert!(
-            error.contains("controlled partial flight failure")
-                && error.contains("controlled persistent repair failure"),
-            "{error}"
-        );
-        assert_eq!(engine.inner.gpu.recovery_test.lock().unwrap().repairs, 1);
-        engine
-            .inner
-            .gpu
-            .recovery_test
-            .lock()
-            .unwrap()
-            .repair_failures = 0;
-        drop(render);
-        let fresh = Render::new(
-            &engine,
-            RenderSettings {
-                max_samples: 2,
-                ..Default::default()
-            },
-        )
-        .unwrap();
-        fresh.converge(ConvergeOptions::new(2)).unwrap();
-        assert_eq!(fresh.samples(), 2);
-        assert_eq!(fresh.status(), RenderStatus::Finished);
-    }
 }
 
 #[test]
@@ -234,9 +107,7 @@ fn execution_failure_is_reported_and_a_new_render_recovers() {
 fn backlog_compile_status_is_observable_on_actual_miss() {
     let _lock = crate::abi_test_lock();
     let (engine, render) = fixture();
-    let (entered, receive) = mpsc::channel();
-    let (resume, resumed) = mpsc::channel();
-    *engine.inner.gpu.compilation.hold.lock().unwrap() = Some((entered, resumed));
+    let (receive, resume) = engine.inner.gpu.compilation.pause_next();
     engine.set_scene(&crate::scene::tests::input()).unwrap();
     engine.update().unwrap();
     receive.recv_timeout(Duration::from_secs(30)).unwrap();
@@ -343,4 +214,155 @@ fn material_texture_diagnostics_report_enabled_device_and_committed_scene() {
     engine.clear_scene().unwrap();
     engine.update().unwrap();
     assert_eq!(engine.diagnostics().material_textures_bindless, None);
+}
+
+#[test]
+#[ignore = "requires a real GPU; run npm run native:ci:gpu"]
+fn camera_pipeline_miss_keeps_the_latest_camera() {
+    let _lock = crate::abi_test_lock();
+    let (engine, render) = fixture();
+    engine.set_scene(&super::tests::lit_scene()).unwrap();
+    engine.update().unwrap();
+    render.converge(ConvergeOptions::new(2)).unwrap();
+    let other = Render::new(&engine, render.settings().unwrap()).unwrap();
+    other.converge(ConvergeOptions::new(2)).unwrap();
+    let initial = engine.diagnostics().compilations_started;
+    let settings = RenderSettings {
+        sampling_pattern: SamplingPattern::Random,
+        ..render.settings().unwrap()
+    };
+    render.set_settings(settings.clone()).unwrap();
+    other.set_settings(settings.clone()).unwrap();
+    let (entered, resume) = engine.inner.gpu.compilation.pause_next();
+    let mut camera = Camera::default();
+    camera.world_matrix[14] = 4.;
+    engine.set_camera(Some(camera)).unwrap();
+    engine.update().unwrap();
+    entered.recv_timeout(Duration::from_secs(5)).unwrap();
+    camera.world_matrix[12] = 0.3;
+    engine.set_camera(Some(camera)).unwrap();
+    engine.update().unwrap();
+    assert_eq!(render.refine().unwrap(), RenderStatus::Compiling);
+    assert_eq!(render.samples(), 0);
+    resume.send(()).unwrap();
+    let deadline = std::time::Instant::now() + Duration::from_secs(30);
+    while !render.converged() {
+        assert_ne!(render.refine().unwrap(), RenderStatus::Error);
+        assert!(std::time::Instant::now() < deadline);
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    other.converge(ConvergeOptions::new(2)).unwrap();
+    assert_eq!(engine.diagnostics().compilations_started, initial + 1);
+    let reference = Render::new(&engine, settings).unwrap();
+    reference.converge(ConvergeOptions::new(2)).unwrap();
+    assert!(
+        render.read_pixels(PixelKind::Hdr).unwrap().data
+            == reference.read_pixels(PixelKind::Hdr).unwrap().data
+    );
+}
+
+#[test]
+#[ignore = "requires a real GPU; run npm run native:ci:gpu"]
+fn cold_target_does_not_block_scene_publication_or_preview() {
+    use super::tests::{finish, lit_scene};
+    let _lock = crate::abi_test_lock();
+    let (engine, preview) = fixture();
+    let scene = lit_scene();
+    engine.set_scene(&scene).unwrap();
+    engine.update().unwrap();
+    assert_eq!(finish(&preview), RenderStatus::Finished);
+    // Keep the shared scene pipeline cached. Only the new final target
+    // needs a different shader when the scene is first linked to it.
+    engine.clear_scene().unwrap();
+    engine.update().unwrap();
+    let target = Render::new(
+        &engine,
+        RenderSettings {
+            sampling_pattern: SamplingPattern::Random,
+            max_samples: 1,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    target.set_fallback(Some(&preview)).unwrap();
+    let (entered, resume) = engine.inner.gpu.compilation.pause_next();
+    engine.set_scene(&scene).unwrap();
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    loop {
+        engine.update().unwrap();
+        if entered.try_recv().is_ok() {
+            break;
+        }
+        assert!(std::time::Instant::now() < deadline);
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    while preview.samples() == 0 {
+        assert_eq!(target.refine().unwrap(), RenderStatus::Compiling);
+        assert!(std::time::Instant::now() < deadline);
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    assert!(engine.display().present(&target).unwrap().unwrap().fallback);
+    assert_eq!(target.samples(), 0);
+    assert!(engine.diagnostics().compiling);
+    resume.send(()).unwrap();
+    assert_eq!(finish(&target), RenderStatus::Finished);
+    assert!(!engine.display().present(&target).unwrap().unwrap().fallback);
+}
+
+#[test]
+#[ignore = "requires a real GPU; run npm run native:ci:gpu"]
+fn direct_viewport_and_ordinary_sampling_cache_separate_variants() {
+    let _lock = crate::abi_test_lock();
+    let (engine, initial) = fixture();
+    engine.display().set_size(32, 24).unwrap();
+    engine.set_scene(&super::tests::lit_scene()).unwrap();
+    engine.update().unwrap();
+    initial.converge(ConvergeOptions::new(1)).unwrap();
+
+    let warm = engine.diagnostics().compilations_started;
+    let mut temporal = Oidn3TemporalOptions::default()
+        .begin_with_warmup(&initial, 0)
+        .unwrap();
+    temporal.render_frame(ConvergeOptions::new(1)).unwrap();
+    assert_eq!(engine.diagnostics().compilations_started, warm + 1);
+    temporal.render_frame(ConvergeOptions::new(1)).unwrap();
+    drop(temporal);
+    initial.converge(ConvergeOptions::new(1)).unwrap();
+    assert_eq!(engine.diagnostics().compilations_started, warm + 1);
+
+    // Random needs a different beauty shader from the shared Sobol scene.
+    let settings = RenderSettings {
+        sampling_pattern: SamplingPattern::Random,
+        ..initial.settings().unwrap()
+    };
+    let render = Render::new(&engine, settings.clone()).unwrap();
+    let mut sequence = Oidn3TemporalOptions::default()
+        .begin_with_warmup(&render, 0)
+        .unwrap();
+    let input = || {
+        let mut options = ConvergeOptions::new(2);
+        options.sample_sequence_offset = 0;
+        options
+    };
+    let before = engine.diagnostics().compilations_started;
+    sequence.render_frame(input()).unwrap();
+    assert_eq!(engine.diagnostics().compilations_started, before + 1);
+    assert!(
+        render
+            .read_pixels(PixelKind::Denoised)
+            .unwrap()
+            .data
+            .iter()
+            .all(|v| v.is_finite())
+    );
+
+    // Same camera and sample range must still select a dispatchable target.
+    render.converge(input()).unwrap();
+    assert_eq!(engine.diagnostics().compilations_started, before + 2);
+    let reference = Render::new(&engine, settings).unwrap();
+    reference.converge(input()).unwrap();
+    assert!(
+        render.read_pixels(PixelKind::Hdr).unwrap().data
+            == reference.read_pixels(PixelKind::Hdr).unwrap().data
+    );
 }

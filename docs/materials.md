@@ -96,6 +96,25 @@ the approximate coat model. Dispersion adjusts the base IOR before these rules.
 material using its white directional albedo, so colored fuzz does not tint
 the substrate through the attenuation term.
 
+**Windows.** For a flat, single-surface pane, set `geometryThinWalled` and
+`doubleSided` to `true`, `transmissionWeight` to `1` and `specularRoughness`
+to `0`. Use `transmissionColor` for tint. Lower `transmissionWeight` or
+use a UV-based `transmissionMap` for partial transmission.
+
+WebGPU and both native ray tracing backends can sample lights and emissive
+surfaces directly through these panes, even without an environment light.
+This can reduce noise from small lights behind glass and let direct sunlight
+reach previously shadowed areas. The extra work may bring little benefit when indoor
+lights dominate. Noise can increase under uniform lighting.
+
+This also works with uniform thin films and very low roughness. The limit
+depends on the IOR. At `specularIor: 1.5`, roughness `0.004` qualifies
+and `0.005` does not. For a coated pane, use a smooth coat, full transmission
+and no maps. Rough glass can require substantially more samples when a
+small light shines through it. Rough or solid glass, material graphs and
+other texture maps use ordinary scattering. Spectral and volume rendering
+also use ordinary scattering.
+
 **Interior media.** Transmission describes a homogeneous volume:
 `transmissionColor` is the color that survives one `transmissionDepth`, and
 `transmissionScatter` is the scattering albedo. With `transmissionDepth = 0`
@@ -104,6 +123,12 @@ radius. A positive `transmissionDispersionScale` enables
 wavelength-dependent refraction; values above `1` increase color separation,
 and `0` disables it. Lower `transmissionDispersionAbbeNumber` values also
 increase color separation.
+
+For liquid in a glass, use a closed liquid mesh and a hollow glass mesh with
+an inward-facing inner wall. The liquid can touch that wall or sit across an
+air gap. Touching faces still refract independently. Give absorbing materials
+separate volumes because leaving an overlapping volume can end absorption in
+the enclosing material.
 
 ## Compatibility names
 
@@ -188,7 +213,7 @@ tile sizes are resampled to the largest width and height, and mixing byte and
 float/integer tiles promotes the set to float storage.
 
 Each tile is filtered only within its own boundary, so missing or adjacent tiles
-do not bleed into it. Material textures currently sample LOD 0 on both backends;
+do not bleed into it. Material textures currently sample LOD 0;
 UDIM follows the same filtering rule and does not create a mip chain.
 
 Construction allocates a full 10×10 image in CPU memory, including missing
@@ -207,7 +232,7 @@ composite while the previous one is still allocated. Replace the
 `'mask'` (alpha test against `alphaCutoff`) or `'blend'`. `mapAlphaUsage`
 selects how `map`'s alpha channel is used:
 `'opaque'` (default), `'alpha'` or `'transmission'`. Blended primary rays follow
-`render.alphaBlendStrategy`. Both WebGPU and WebGL 2 apply these modes to
+`render.alphaBlendStrategy`. These modes apply to
 surface hits and shadow rays: `opaque` ignores opacity and alpha textures;
 `mask` resolves coverage to 0 below `alphaCutoff` and 1 at or above it;
 `blend` retains fractional coverage. In `auto`, a positive cutoff selects
@@ -222,6 +247,12 @@ selects `blend`. With none of these inputs, `auto` selects `opaque`.
 | `unlit` | Shows emission without scattering or lighting other surfaces |
 | `bevelSize` | Rounded-edge shading radius in scene units; `0` disables (see below) |
 
+Where a shadow catcher and a regular surface are coplanar in the camera's
+direct view, the regular surface takes precedence. To keep part of the ground
+transparent while retaining shadows, use only the catcher there. In
+reflections and refractions, either coplanar surface can appear. Separate the
+surfaces to get a consistent result.
+
 **Shader bevel.** `bevelSize > 0` rounds hard edges in shading only, without
 changing geometry or silhouettes. It samples nearby surface normals of the same
 instance, similar to Blender Cycles' Bevel node. `render.bevelSamples`
@@ -234,9 +265,7 @@ Assign a `displacementMap` and adjust `displacementScale` (height) and
 `displacementBias`. The red channel supplies linear height; the offset along
 the normal is `red × displacementScale + displacementBias`. Bias defaults to
 `0`, so black leaves the surface in place and white uses the full height.
-For centered displacement, use a bias of `-displacementScale / 2`. Displacement
-requires WebGPU; WebGL 2 renders the original surface. No extra triangles are
-generated.
+For centered displacement, use a bias of `-displacementScale / 2`. No extra triangles are generated.
 
 `displacementScale` defaults to `0.1`; both height and bias use mesh-local
 units. Height `0` removes map variation while bias still offsets the surface;
@@ -259,10 +288,6 @@ physical units or resize the model. Changing displacement settings can trigger
 an expensive [full mesh update](updates.md#full-mesh-updates).
 
 ## Known limitations
-
-Data-backed material atlases require RGBA8 `Uint8Array` sources. WebGL 2 can
-currently resolve zero for data-backed material maps; use DOM image or canvas
-sources on that backend. Float data remains supported for environments.
 
 Rough thin-wall glass can appear too dark because its reflection/transmission
 model includes only single microfacet scattering. Adobe's reference has no
@@ -288,6 +313,7 @@ original isotropic alpha and turns off below roughness 0.04. Its transmission
 scale follows the reference; single refraction retains the renderer's existing
 radiance IOR scaling. The combined model can retain an energy error, including
 with coat, and the finite path-event budget can truncate deep glass paths.
+The implementation is described in [OpenPBR implementation](./technical/openpbr.md).
 
 ## Coat normals
 

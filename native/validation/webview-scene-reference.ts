@@ -3,7 +3,7 @@ import * as THREE from 'three';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { Engine, Render, MaterialGraph, Texture, RectLight, EnvironmentLight, OpenPBRMaterial } from '../../src/main';
 import { THREESync } from '../../src/three';
-import { NativeSceneEncoder } from '../../viewer/src/engine/nativeScene';
+import { NativeSceneEncoder } from '../src/scene-descriptor';
 import { parseMaterialXGraph } from '../../viewer/src/engine/materialxGraph';
 const save = async (name: string, body: BodyInit) => { const r = await fetch('/evidence/' + name, { method: 'POST', body }); if (!r.ok)
     throw Error('Evidence write failed'); };
@@ -11,7 +11,7 @@ async function run() {
     const params = new URLSearchParams(location.search);
     const samples = Number(params.get("spp") ?? 16);
     if (!Number.isInteger(samples) || samples < 1 || samples > 16384) throw Error("SPP must be 1..16384");
-    const backend = params.has("webgl") ? "webgl" : "webgpu";
+    const backend = "webgpu";
     const canvas = document.querySelector('canvas')!;
     canvas.width = 96;
     canvas.height = 64;

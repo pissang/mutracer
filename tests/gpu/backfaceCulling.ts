@@ -1,4 +1,4 @@
-// Open backfaceCulling.html on a real GPU, with ?webgl for WebGL 2.
+// Open backfaceCulling.html on a real GPU.
 import {
   Camera, DirectionalLight, Engine, Geometry, GeometryAttribute as Attribute, Mesh, OpenPBRMaterial, Render
 } from '../../src/main.js';
@@ -35,7 +35,7 @@ const wall = quad([[-3, -1, 1.5], [3, -1, 1.5], [-3, 4, 1.5], [3, 4, 1.5]], [0, 
 export async function capture() {
   const canvas = document.createElement('canvas');
   document.body.append(canvas);
-  const engine = new Engine({canvas, backend: location.search.includes('webgl') ? 'webgl' : 'webgpu'});
+  const engine = new Engine({canvas, backend: 'webgpu'});
   const render = new Render(engine, {width: 16, height: 16, bounces: 1, bevel: false});
   render.aovs = ['depth'];
   const camera = new Camera({projection: 'orthographic', left: -.5, right: .5, bottom: -.5, top: .5});
@@ -75,6 +75,18 @@ export async function capture() {
           if (bad >= 0) failures.push(`${name} ${layout} ${kind}[${bad}] = ${actual[kind][bad]}, expected ${reference[kind][bad]}`);
         }
       }
+    }
+    // A two-sided opaque sheet has the same air interface on both sides.
+    // Grazing incidence exposes the spurious total internal reflection.
+    const sheet = new OpenPBRMaterial({baseColor: [.06, .225, .09], specularRoughness: .6, doubleSided: true});
+    const up = new Mesh(fronts.flat, sheet);
+    const down = new Mesh(quad([[-1, 0, -1], [1, 0, -1], [-1, 0, 1], [1, 0, 1]], [0, -1, 0]), sheet);
+    camera.position = [4, 1, 0]; camera.lookAt([0, 0, 0], [0, 1, 0]);
+    light.position = [-4, 1, 0]; light.lookAt([0, 0, 0]);
+    const a = (await frame([up])).hdr, b = (await frame([down])).hdr;
+    const center = (8 * 16 + 8) * 4;
+    if (!(a[center] > .01 && Math.abs(a[center] - b[center]) < .001)) {
+      failures.push(`Opaque sheet radiance: front ${a[center]}, back ${b[center]}`);
     }
     return {backend: engine.backend, adapter: info.adapterName, failures};
   } finally {

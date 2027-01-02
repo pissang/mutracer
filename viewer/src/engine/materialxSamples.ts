@@ -7,7 +7,7 @@ export interface MaterialXSample {
   text: string;
 }
 
-const sources = import.meta.glob<string>('../assets/materialx/*.mtlx', { query: '?raw', import: 'default', eager: true });
+const sources = import.meta.glob<string>('../../../cli/skills/mutracer-render/assets/studio/materials/*.mtlx', { query: '?raw', import: 'default', eager: true });
 
 // Panel order and short labels; the documents name their materials in full.
 const LABELS: Record<string, string> = {

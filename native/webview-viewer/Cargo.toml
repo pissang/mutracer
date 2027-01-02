@@ -23,6 +23,9 @@ wry = { version = "=0.57.2", features = ["linux-body"] }
 wgpu = { version = "=30.0.1", default-features = false, features = ["std", "wgsl"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "=0.6.5"
+objc2-foundation = { version = "=0.3.2", default-features = false, features = ["NSProcessInfo", "NSString"] }
+objc2-app-kit = { version = "0.3.2", default-features = false, features = ["NSButton", "NSView", "NSWindow"] }
 wgpu = { version = "=30.0.1", default-features = false, features = ["metal"] }
 
 [target.'cfg(target_os = "windows")'.dependencies]
@@ -34,5 +37,5 @@ wgpu = { version = "=30.0.1", default-features = false, features = ["dx12", "vul
 wgpu = { version = "=30.0.1", default-features = false, features = ["vulkan"] }
 gtk = "0.18"
 
-[dev-dependencies]
+[target.'cfg(target_os = "windows")'.dev-dependencies]
 naga = { version = "=30.0.1", features = ["spv-out"] }

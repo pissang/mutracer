@@ -1,17 +1,18 @@
 // Reproducible native CI, with outputs isolated from the Web install/build.
 import {buildWebviewUI} from './webview-ui-build.mjs';
-import {ciOptions,steps} from './ci-options.mjs';
+import {ciOptions,ciTargets,steps} from './ci-options.mjs';
+import {prepareHostedCargo} from './cargo-inputs.mjs';
 import {prepareTinyBvh} from '../../scripts/fetch-tinybvh.mjs';
 import {finalizeHostLibrary} from './finalize-host-library.mjs';
 import {spawn,spawnSync} from 'node:child_process';
-import {closeSync,mkdirSync,openSync,readFileSync,writeFileSync,mkdtempSync} from 'node:fs';
+import {appendFileSync,closeSync,mkdirSync,openSync,readFileSync,writeFileSync,mkdtempSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {resolve,dirname} from 'node:path';
 import {fileURLToPath} from 'node:url';
-import {spawnCompiler} from './compiler.mjs';
-import {classifyHostGpuResult,hwrtLoopIterations} from './host-gpu-results.mjs';
+import {scriptcVersion,spawnCachedCompiler} from './compiler.mjs';
+import {classifyHostGpuResult,hwrtLoopIterations,manualHostGpuTestSkips} from './host-gpu-results.mjs';
 import {gpuValidationCoverage} from './ci-gpu-summary.mjs';
-import {archiveName,executable,nativeToolchainEnv,windows} from './platform.mjs';
+import {executable,nativeToolchainEnv,sdkBuildFlags,windows} from './platform.mjs';
 const root=resolve(dirname(fileURLToPath(import.meta.url)), '../..');
 const {only,skip,filter,gpuFilter,batch,subset,enabled}=ciOptions(process.argv.slice(2));
 const gpuValidation=process.argv.includes('--gpu')||process.argv.includes('--hosts');
@@ -21,7 +22,7 @@ const out=resolve(process.env.MUTRACER_NATIVE_OUTPUT??mkdtempSync(resolve(tmpdir
 mkdirSync(out,{recursive:true});
 const compiler=process.env.MUTRACER_SCRIPTC??spawnSync(process.execPath,['native/toolchain/compiler.mjs'],{cwd:root,encoding:'utf8'}).stdout?.trim();
 if(!compiler)throw Error('Install native/toolchain optional dependencies or set MUTRACER_SCRIPTC.');
-const hostTarget=resolve(process.env.CARGO_TARGET_DIR??resolve(out,'host-target')),viewerTarget=resolve(out,'viewer-target'),archive=resolve(process.env.MUTRACER_AOT_ARCHIVE??resolve(out,archiveName('render-core')));
+const {archive,hostTarget,viewerTarget,viewerReleaseTarget}=ciTargets(root,process.env);
 const env={...nativeToolchainEnv(),MUTRACER_SCRIPTC:compiler,MUTRACER_AOT_ARCHIVE:archive,CARGO_TARGET_DIR:hostTarget,MUTRACER_NATIVE_OUTPUT:out};
 // Scene and viewer builds link the archive built here instead of recompiling it.
 const prebuilt={MUTRACER_AOT_PREBUILT:archive};
@@ -36,9 +37,9 @@ function record(name,command,args,exitCode,started,fields={}){
 function runSync(name,command,args){
  if(!enabled(name))return undefined;
  console.log(`${name}...`);const started=performance.now();
- const result=(command===compiler?spawnCompiler:spawnSync)(command,args,{cwd:root,env,encoding:'utf8',maxBuffer:64*1024*1024,timeout:900000});
+ const result=(command===compiler?spawnCachedCompiler:spawnSync)(command,args,{cwd:root,env,encoding:'utf8',maxBuffer:64*1024*1024,timeout:900000});
  writeFileSync(resolve(out,name+'.log'),(result.stdout??'')+(result.stderr??''));
- record(name,command,args,result.status,started);
+ record(name,command,args,result.status,started,{cache:result.cache});
  if(result.error||result.signal||result.status!==0)throw result.error??Error(`${name} failed; see ${out}/${name}.log`);
  return result;
 }
@@ -56,14 +57,40 @@ async function run(name,command,args,extra={},{allowFailure=false,timeout=900000
  closeSync(fd);
  const check=record(name,command,args,result.status,started,fields);
  if(result.error||result.signal||result.status!==0&&!allowFailure)throw result.error??Error(`${name} failed; see ${log}`);
- return {...result,check,output:readFileSync(log,'utf8')};
+ const output=readFileSync(log,'utf8');
+ if(command==='cargo'&&['native-build','host-tests','viewer-tests'].includes(name))
+  console.log(name+' host compilations: '+(output.match(/Compiling.*mutracer-native v/g)??[]).length);
+ return {...result,check,output};
 }
 const version=runSync('compiler-version',compiler,['--version']);
-if(version&&version.stdout.trim()!=='0.4.4')throw Error('Native CI requires scriptc0.4.4.');
+if(version&&version.stdout.trim()!==scriptcVersion)throw Error(`Native CI requires scriptc ${scriptcVersion}.`);
 if(windows)runSync('windows-msvc-runtime',process.execPath,['native/validation/windows-msvc-runtime.mjs']);
+if(enabled('aot-build'))mkdirSync(dirname(archive),{recursive:true});
 runSync('aot-build',compiler,['build','--lib','--profile','native/src/render-core-profile.json','-o',archive]);
-if(enabled('native-build'))await prepareTinyBvh();
-await run('native-build','cargo',['build','--release','--locked','--manifest-path','native/host/Cargo.toml']);
+if(enabled('native-build')){
+ const include=await prepareTinyBvh();
+ if(process.env.GITHUB_ACTIONS==='true'&&process.env.MUTRACER_CARGO_SNAPSHOT==='1'&&!subset)
+  prepareHostedCargo(root,hostTarget,archive,include);
+}
+// The module probes use their own compiler staging and no Cargo or GPU resources.
+// Start them alongside the host build. Only module verification imports lib/.
+const lane=work=>work().then(()=>null,error=>error);
+const joinLane=async pending=>{const error=await pending;if(error)throw error;};
+const modulesLane=lane(async()=>{
+ await run('build-lib','npm',['run','build:lib']);
+ await run('modules-build',process.execPath,['native/validation/module-check.mjs'],{},{allowFailure:true});
+ if(enabled('modules-build')){
+ const matrix=JSON.parse(readFileSync(resolve(out,'modules/summary.json'),'utf8'));
+ console.log(`AOT modules: ${matrix.results.filter(r=>r.archive.cache==='hit').length}/${matrix.results.length} archives reused`);
+ const required=matrix.results.filter(r=>r.name!=='materials');
+ if(required.length!==15||required.some(r=>r.status!=='archive-built'))throw Error('Required AOT module failed.');
+ }
+ await run('modules-verify','npm',['run','native:modules:verify']);
+ await run('storage-verify','npm',['run','native:storage:verify'],{MUTRACER_NATIVE_OUTPUT:resolve(out,'storage')});
+});
+// The incremental oracle and ray-query probe are executed only by the GPU lane.
+const sdkTargets=hostGpuValidation?[]:['--lib','--bin','gpu-availability'];
+const sdk=await run('native-build','cargo',['build','--release','--locked','--manifest-path','native/host/Cargo.toml',...sdkTargets],sdkBuildFlags(env));
 if(enabled('native-build'))finalizeHostLibrary(hostTarget);
 if(windows)await run('windows-dll-exit',process.execPath,['native/validation/windows-dll-exit.mjs']);
 await run('adapter-info',resolve(hostTarget,'release',executable('gpu-availability')),['--adapter-only']);
@@ -73,6 +100,9 @@ if(hostGpuValidation&&enabled('gpu-availability')){
  gpu=JSON.parse(probe.stdout);
  if(!gpu.hardware||!gpu.rayQuery)throw Error('Full GPU validation requires a real GPU with ray-query support.');
 }
+// Static checks and CPU tests only read the finalized SDK and use separate outputs.
+const staticLane=!gpuValidation&&lane(()=>run('scene-static','npm',['run','native:scene:static'],
+ {MUTRACER_NATIVE_OUTPUT:resolve(out,'fixtures'),...prebuilt,...(sdk?{MUTRACER_SDK_PREBUILT:'1'}:{})}));
 if(!gpuFilter&&!batch)await run('host-tests','cargo',['test','--locked','--manifest-path','native/host/Cargo.toml','--','--test-threads=1'],
  {MUTRACER_TEST_CPU_ONLY:gpuValidation?'0':'1'});
 await run('postprocess-shaders',process.execPath,['native/validation/postprocess-shaders.mjs'],
@@ -83,26 +113,18 @@ await run('scene-picking',process.execPath,['native/validation/scene-picking.mjs
  {CARGO_TARGET_DIR:hostTarget,MUTRACER_NATIVE_OUTPUT:resolve(out,'picking')});
 // Separate target dirs avoid an unhashed multi-crate-type rlib being reused with
 // a different wgpu feature graph by the independent viewer manifest.
-if(enabled('viewer-tests'))env.MUTRACER_WEBVIEW_ASSETS=buildWebviewUI(root,resolve(out,'viewer-ui'),env);
+if(enabled('viewer-tests')){
+ env.MUTRACER_WEBVIEW_ASSETS=buildWebviewUI(root,resolve(out,'viewer-ui'),env);
+ // Publish the actual paths, including scriptc's platform-specific suffix.
+ if(process.env.GITHUB_OUTPUT&&enabled('aot-build'))
+  appendFileSync(process.env.GITHUB_OUTPUT,`archive=${archive}\nassets=${env.MUTRACER_WEBVIEW_ASSETS}\n`);
+}
 await run('viewer-tests','cargo',['test','--locked','--manifest-path','native/webview-viewer/Cargo.toml'],{CARGO_TARGET_DIR:viewerTarget});
-// CPU-only work runs beside the GPU steps; no GPU work ever runs concurrently.
-const lane=work=>work().then(()=>null,error=>error);
-const modulesLane=lane(async()=>{
- await run('build-lib','npm',['run','build:lib']);
- await run('modules-build',process.execPath,['native/validation/module-check.mjs'],{},{allowFailure:true});
- if(enabled('modules-build')){
- const matrix=JSON.parse(readFileSync(resolve(out,'modules/summary.json'),'utf8'));
- const required=matrix.results.filter(r=>r.name!=='materials');
- if(required.length!==15||required.some(r=>r.status!=='archive-built'))throw Error('Required AOT module failed.');
- }
- await run('modules-verify','npm',['run','native:modules:verify']);
- await run('storage-verify','npm',['run','native:storage:verify'],{MUTRACER_NATIVE_OUTPUT:resolve(out,'storage')});
- return 15;
-});
+if(staticLane)await joinLane(staticLane);
 // The release viewer has its own target dir, so it never waits on the test builds' lock.
 const viewerLane=gpuValidation&&lane(()=>run('viewer-build','npm',['run','native:viewer:build'],
- {MUTRACER_NATIVE_OUTPUT:resolve(out,'viewer'),CARGO_TARGET_DIR:resolve(out,'viewer-release-target'),...prebuilt}));
-const joinLane=async pending=>{const error=await pending;if(error)throw error;};
+ {MUTRACER_NATIVE_OUTPUT:resolve(out,'viewer'),CARGO_TARGET_DIR:viewerReleaseTarget,
+  MUTRACER_WEBVIEW_PREBUILT:env.MUTRACER_WEBVIEW_ASSETS,...prebuilt}));
 let hostGpuTests;
 if(hostGpuValidation&&enabled('host-tests'))hostGpuTests=await runHostGpuTests();
 if(gpuValidation){
@@ -146,26 +168,31 @@ if(gpuValidation){
  }
  console.log(`GPU validation coverage: ${JSON.stringify(gpu)}`);
 }else{
- await run('scene-static','npm',['run','native:scene:static'],{MUTRACER_NATIVE_OUTPUT:resolve(out,'fixtures'),...prebuilt});
  console.log('GPU rendering, HWRT execution and windows NOT VALIDATED (CPU-only CI).');
 }
 await joinLane(modulesLane);
+// Host GPU test failures are reported after the remaining steps have run.
+const hostGpuFailure=hostGpuTests?.failed?`Host GPU tests failed: ${hostGpuTests.results.filter(r=>r.status==='failed').map(r=>r.test).join(', ')}; see ${resolve(out,'host-gpu-tests')}`:undefined;
+if(hostGpuFailure)gpu={...gpu,validated:false,reason:hostGpuFailure};
 if(subset)gpu={...gpu,validated:false,reason:'Partial iteration run; full native CI is required'};
 const totalSeconds=seconds(ciStarted);
 console.log(`Native CI: ${totalSeconds} s`);
 const completed=new Set(checks.map(check=>check.name));
 const skippedSteps=[...steps].filter(name=>!completed.has(name));
-writeFileSync(resolve(out,'summary.json'),JSON.stringify({passed:true,validated:!subset&&gpu.validated,subset,skippedSteps,gpuTestsSkipped:hostGpuTests?.skipped??[],scriptc:'0.4.4',gpu,hostGpuTests,requiredModules:15,totalSeconds,checks},null,2)+'\n');
+writeFileSync(resolve(out,'summary.json'),JSON.stringify({passed:!hostGpuFailure,validated:!subset&&gpu.validated,subset,skippedSteps,gpuTestsSkipped:hostGpuTests?.skipped??[],scriptc:scriptcVersion,gpu,hostGpuTests,requiredModules:15,totalSeconds,checks},null,2)+'\n');
+if(hostGpuFailure)throw Error(hostGpuFailure);
 
 // Each ignored test runs in its own process, so a panic cannot poison the shared
 // test lock for the rest. The HWRT loop runs fewer iterations than its default.
+// Manual replay tools without their inputs are skipped and listed in the summary.
 async function runHostGpuTests(){
  const cargo=['test','--locked','--manifest-path','native/host/Cargo.toml','--lib'];
  const started=performance.now(),logs=resolve(out,'host-gpu-tests');mkdirSync(logs,{recursive:true});
  const listing=await run('host-gpu-tests-list','cargo',[...cargo,'--','--ignored','--list','--format=terse'],{},{log:resolve(logs,'list.log')});
  const allTests=[...listing.output.matchAll(/^(\S+): test$/gm)].map(match=>match[1]);
- const tests=allTests.filter(test=>!gpuFilter||gpuFilter.test(test));
- if(!tests.length)throw Error('No ignored host GPU tests were listed.');
+ const manual=manualHostGpuTestSkips(allTests,env);
+ const tests=allTests.filter(test=>!manual.has(test)&&(!gpuFilter||gpuFilter.test(test)));
+ if(!tests.length)throw Error('No ignored host GPU tests were selected.');
  const results=[];
  if(batch){
   const log=resolve(logs,'batch.log');
@@ -183,11 +210,11 @@ async function runHostGpuTests(){
   results.push({test,...classifyHostGpuResult(test,result,gpu),seconds:result.check.seconds,log});
  }
  const failed=results.filter(r=>r.status==='failed'),open=results.filter(r=>r.status==='known-open-hwrt-failure');
- const summary={batch,filter,skipped:allTests.filter(test=>!tests.includes(test)),tests:results.length,passed:results.length-failed.length-open.length,failed:failed.length,knownOpenHwrtFailures:open.length,
+ const summary={batch,filter,skipped:allTests.filter(test=>!tests.includes(test)),manual:Object.fromEntries(manual),tests:results.length,passed:results.length-failed.length-open.length,failed:failed.length,knownOpenHwrtFailures:open.length,
   hwrtLoopIterations:loopIterations,seconds:seconds(started),results};
  writeFileSync(resolve(logs,'summary.json'),JSON.stringify(summary,null,2)+'\n');
  for(const r of open)console.log(`host-gpu-tests: known-open HWRT failure in ${r.test}: ${r.failure}`);
  console.log(`host-gpu-tests: ${summary.passed}/${summary.tests} passed, ${open.length} known-open HWRT failures (${summary.seconds} s)`);
- if(failed.length)throw Error(`Host GPU tests failed: ${failed.map(r=>r.test).join(', ')}; see ${logs}`);
+ for(const r of failed)console.log(`host-gpu-tests: FAILED ${r.test}: ${r.failure??'see '+r.log}`);
  return summary;
 }

@@ -59,3 +59,14 @@ fn causticAdvance(path: ptr<function, Path>, m: OpenPbrResolvedMaterial, transmi
 }
 `;
 }
+
+// Only unscattered paths reach a surface caustic. Trace backwards from
+// the endpoint: the launch disk of a distant light can lie inside the fog.
+// A null alpha hit preserves the origin, so the next accepted hit owns
+// the entire segment, including the prefix before the skipped hit.
+export const causticFogWgsl = /* wgsl */ `
+fn causticFog(position: vec3f, direction: vec3f, distanceToEnd: f32, distant: bool, inside: bool) -> f32 {
+  if (inside) { return 1.0; }
+  return volumeTransmittance(makeRay(position, direction), select(distanceToEnd, INF, distant));
+}
+`;

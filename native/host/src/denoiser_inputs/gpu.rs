@@ -6,10 +6,10 @@ use std::sync::{
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-/// Separate one-sample guide textures, top row first. Use the validity texture
+/// Separate guide textures, top row first. Use the validity texture
 /// before consuming surface data; missing guides return None.
 pub enum Guide {
-    /// Linear HDR radiance, alpha 1, before display exposure.
+    /// Linear HDR radiance before display exposure. First-surface inputs have alpha 1.
     NoisyColor,
     /// Oriented world shading normal xyz (not encoded), specular roughness w.
     NormalRoughness,
@@ -21,6 +21,10 @@ pub enum Guide {
     LinearDepth,
     /// Previous-current unjittered input pixels, x right and y down.
     Motion,
+    /// Raw backward XY in input pixels and previous-minus-current linear depth in Z.
+    /// On a miss, XY may track the background or fog. Z stays zero and the
+    /// motion validity bit stays clear.
+    ViewportMotion,
     /// Not currently produced; consult capabilities before requesting it.
     SpecularHitDistance,
     /// `temporal_validity` bit flags, not an SDK-specific validity encoding.
@@ -33,7 +37,8 @@ impl Guide {
             Self::NoisyColor
             | Self::NormalRoughness
             | Self::DiffuseAlbedo
-            | Self::SpecularAlbedo => Rgba32Float,
+            | Self::SpecularAlbedo
+            | Self::ViewportMotion => Rgba32Float,
             Self::LinearDepth | Self::SpecularHitDistance => R32Float,
             Self::Motion => Rg32Float,
             Self::Validity => R32Uint,
@@ -49,6 +54,7 @@ pub(crate) struct GpuFrameResources {
     device: DeviceKey,
     pub extent: [u32; 2],
     pub stable_ids: Option<wgpu::Buffer>,
+    pub pixel_records: Option<wgpu::Buffer>,
     pub guides: Vec<GuideTexture>,
     /// Only allocated for explicitly requested optical records.
     pub glass: Option<wgpu::Buffer>,
@@ -58,6 +64,13 @@ pub(crate) struct GpuFrameResources {
     pub producer_buffers: Vec<wgpu::Buffer>,
 }
 impl GpuFrameResources {
+    /// The independent trace stores its outputs after the two frame uniforms.
+    pub(crate) fn independent_sums(&self) -> [&wgpu::Buffer; 3] {
+        debug_assert!(self.producer_buffers.len() >= 6);
+        let buffers = &self.producer_buffers;
+        [&buffers[2], &buffers[3], &buffers[4]]
+    }
+
     pub fn allocate(
         gpu: &GpuDevice,
         extent: [u32; 2],
@@ -140,6 +153,7 @@ impl GpuFrameResources {
         Ok(Self {
             device: gpu.frame_device,
             stable_ids: None,
+            pixel_records: None,
             extent,
             guides,
             glass: buffer(glass_bytes),
@@ -147,6 +161,24 @@ impl GpuFrameResources {
             gpu_bytes,
             producer_buffers: Vec::new(),
         })
+    }
+    /// Retain only the buffers needed to reproject the next frame (`stable_ids`
+    /// and `pixel_records`), releasing guide textures and intermediate beauty
+    /// buffers once a frame moves into temporal history.
+    pub fn compact_for_history(&self) -> Self {
+        let gpu_bytes = self.stable_ids.as_ref().map_or(0, wgpu::Buffer::size)
+            + self.pixel_records.as_ref().map_or(0, wgpu::Buffer::size);
+        Self {
+            device: self.device,
+            extent: self.extent,
+            stable_ids: self.stable_ids.clone(),
+            pixel_records: self.pixel_records.clone(),
+            guides: Vec::new(),
+            glass: None,
+            optical_events: None,
+            gpu_bytes,
+            producer_buffers: Vec::new(),
+        }
     }
     pub fn guide(&self, kind: Guide) -> Option<&GuideTexture> {
         self.guides.iter().find(|g| g.kind == kind)
@@ -228,6 +260,63 @@ fn check_device(gpu: &GpuDevice, frame: &GpuFrame) -> Result<()> {
 }
 
 impl GpuFrameHistory {
+    pub(super) fn correspondence_buffer(
+        &mut self,
+        gpu: &GpuDevice,
+        geometry: &GeometrySnapshot,
+        metadata: &FrameMetadata,
+        previous: Option<&Snapshot<GpuFrameResources>>,
+        viewport: bool,
+    ) -> crate::Result<wgpu::Buffer> {
+        use wgpu::util::DeviceExt;
+        let size = metadata.input_extent;
+        // The independent resolve reads only offsets and instance records.
+        // The viewport additionally reads jittered camera matrices.
+        let correspondence = if let Some(frame) = &geometry.aov {
+            let prior = previous.and_then(|p| p.geometry.aov.as_ref());
+            let next = crate::aov::metadata::Resident::sync(
+                gpu,
+                self.correspondence.as_ref(),
+                frame.clone(),
+                prior,
+                false,
+                |header| {
+                    if viewport {
+                        super::viewport::shift_projection(
+                            &mut header[20..36],
+                            metadata.jitter_pixels,
+                            size,
+                        );
+                        if let Some(old) = previous {
+                            super::viewport::shift_projection(
+                                &mut header[..16],
+                                old.metadata.jitter_pixels,
+                                size,
+                            );
+                        }
+                    }
+                },
+            )?;
+            let buffer = next.buffer.clone();
+            self.correspondence = Some(next);
+            buffer
+        } else {
+            gpu.device
+                .create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                    label: Some("Frame without AOV identities"),
+                    contents: &[0; crate::aov::metadata::HEADER_WORDS * 4],
+                    usage: wgpu::BufferUsages::STORAGE,
+                })
+        };
+
+        Ok(correspondence)
+    }
+
+    /// Accept a pending GPU frame while compacting its retained history snapshot
+    /// to only the buffers needed for next-frame reprojection.
+    pub fn accept_gpu(&mut self, receipt: &FrameSubmission<GpuFrameResources>) -> Result<()> {
+        self.accept_with(receipt, |resources| Some(resources.compact_for_history()))
+    }
     /// Evaluate/encode errors reject the pending frame and invalidate backend
     /// history. A previously submitted producer retains its lease until done.
     pub fn evaluate_and_submit(
@@ -288,7 +377,7 @@ impl GpuFrameHistory {
                     return Err(error);
                 }
                 if accept {
-                    self.accept(&receipt)?;
+                    self.accept_gpu(&receipt)?;
                 }
                 Ok(receipt)
             }

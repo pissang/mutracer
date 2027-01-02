@@ -4,7 +4,7 @@ The static site at <https://mutracer.meimu-studio.com>:
 
 | Path | Source |
 | --- | --- |
-| `/` | Home page (`site/`): drop zone and example model cards |
+| `/` | Home page (`site/`): features, gallery, MaterialX samples and example scenes |
 | `/viewer/` | [Viewer](../viewer/README.md) |
 | `/examples/` | [Examples](../examples/README.md) |
 | `/oidn/weights/` | OIDN weights shared by the viewer and the examples |
@@ -15,10 +15,13 @@ npm run build:site      # everything in dist-site/
 npm run typecheck:site
 ```
 
-The home page has no Three.js or renderer code. Example cards link to
-`viewer/#model=<id>` and use the viewer's presets and thumbnails. Dropped or
-picked files are stored in IndexedDB (same origin) and the viewer opens with
-`#open=files`, loads them and clears the store.
+Gallery tiles and example cards open `viewer/#model=<id>`. Hover over
+**Pulse Press** or focus it with the keyboard to play a two-second preview.
+With reduced motion enabled, the preview stays still. Only opening the
+sketch loads the physics engine.
+
+Dropped or selected files open in the viewer. The browser stores them locally
+until the viewer loads them, then clears the temporary copies.
 
 ## Cloudflare deployment
 

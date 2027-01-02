@@ -10,3 +10,6 @@ export {default as SpotLight} from '../scene/SpotLight.js';
 export {default as AmbientLight} from '../scene/AmbientLight.js';
 export * from './lightSampling.js';
 export * from './lightsData.js';
+export {default as DiskLight} from '../scene/DiskLight.js';
+export {default as CylinderLight} from '../scene/CylinderLight.js';
+export {default as Geometry} from '../scene/Geometry.js';

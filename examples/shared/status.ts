@@ -5,6 +5,6 @@ const labels: Record<Render['status'] | 'previewing', string> = {
 };
 /** Application status; only the final render contributes formal samples. */
 export function showStatus(element: HTMLElement, engine: Engine, final: Render, status: Render['status'] | 'previewing') {
-  const backend = engine.backend === 'webgpu' ? 'WebGPU' : engine.backend === 'webgl' ? 'WebGL 2' : 'Initializing';
+  const backend = engine.backend === 'webgpu' ? 'WebGPU' : 'Initializing';
   element.textContent = `${labels[status]} · ${final.samples} / ${final.maxSamples} spp · ${backend}`;
 }

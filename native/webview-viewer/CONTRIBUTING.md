@@ -3,7 +3,7 @@
 The app shares WebEngine and the React UI with the web viewer. The
 private NativeRenderHost subclasses the library data/settings containers but
 replaces device initialization, commits, target execution, readback and display
-export. No browser GPU is created. NativeSceneEncoder uses the generated v8
+export. No browser GPU is created. NativeSceneEncoder uses the generated SDK
 layout, material IDs and existing graph normalization. SceneChangeDetector
 accepts its pending state only after host acknowledgement. Custom-protocol POST
 and one-shot GET mailboxes carry scene deltas, pixels and large glTF manifests;
@@ -71,6 +71,15 @@ studio, OIDN and independent-export workflow through WebEngine's public actions.
 It writes `workflow.json` and per-stage captures, then exits. It is opt-in and
 uses an ephemeral WebView session; it does not alter the normal app cache.
 
+Omit the model (`--workflow-evidence DIR`) to test catalog sketches, control
+buttons, camera reset, playback, seeking and a scripted viewport hit.
+This workflow needs network access. Check the HDR captures and `workflow.json`.
+
+Sketch code runs in the WebView with IPC access. Review every module and
+behavior library before updating `viewer/src/engine/nativeSketches.json`.
+Pin the full asset commit and list only approved module paths. Keep the
+script policy restricted to the app origin.
+
 The internal `MUTRACER_VIEWER_BENCHMARK` JSON workflow supports `editOnly` for
 material-edit first-sample timing and `captureScene` for compact scene, resource
 reference and camera/settings replay artifacts. Rehydrate native references and
@@ -102,17 +111,11 @@ node native/validation/hwrt-hang-regression.mjs
 Pass `chess` or `sanmiguel` as the script's optional argument to run one scene.
 The SanMiguel directory contains `native-ui.bin` and `refs.json`; its descriptor
 must already include the captured host camera. Keep other GPU tests stopped.
-Metal execution-error checks are always active on these SDK-created devices.
-Retryable sampling errors are repaired automatically, including during RenderLoop
-tick/refill; repair temporarily blocks that caller. Queue replacement preserves
-the viewer's wgpu device, display textures and surface configuration. Only a
-failed or unsupported repair reaches the error state and Restart renderer action.
-See [sampling recovery limits](../CONTRIBUTING.md#metal-hwrt-sample-miss).
+A reported Metal execution error or a second [probe miss](../CONTRIBUTING.md#metal-hwrt-sample-miss)
+fails the render. Use Restart renderer to start again.
 `MUTRACER_NATIVE_COMMAND_STATUS=1` adds per-buffer logs and can change timing.
-The regression summary counts completed runs and records every recovery's range,
-retry count, queue replacement and duration. Runs without a recovery establish
-completion only; compare real-hang images separately from the known intermittent
-HWRT excess-energy state.
+Compare HDR images even after successful runs because some misses go undetected.
+
 For focused isolation, run the ignored `hwrt_hang_replay` test directly with
 `MUTRACER_HWRT_SCENE`, optional `MUTRACER_HWRT_MODEL`/`MUTRACER_HWRT_REFS`,
 `MUTRACER_HWRT_OUTPUT`, `WIDTH`, `HEIGHT`, `SPP`, `BOUNCES`, `BATCH`, `CANDIDATES`,

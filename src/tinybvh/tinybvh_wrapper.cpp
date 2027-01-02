@@ -571,7 +571,7 @@ bool flattenCwbvh(
   const uint32_t nodeCount = compressed.usedBlocks / 5;
   for (uint32_t nodeIndex = 0; nodeIndex < nodeCount; ++nodeIndex) {
     const size_t wordOffset = static_cast<size_t>(nodeIndex) * 20;
-    // Upstream 1.9 stores IEEE-biased exponents. MuTracer's existing WGSL/GLSL
+    // Upstream 1.9 stores IEEE-biased exponents. MuTracer's existing WGSL
     // contract uses signed exponent bytes, including the direct tiny-root path.
     const uint32_t biased = output[wordOffset + 3];
     output[wordOffset + 3] = (biased & 0xff000000u) |

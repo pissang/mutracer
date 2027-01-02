@@ -1,7 +1,7 @@
 import {Engine,Render,Camera,Mesh,OpenPBRMaterial,MaterialGraph,Texture,DirectionalLight,createPlaneGeometry} from '../../src/main.js';
 const pause=()=>new Promise(resolve=>setTimeout(resolve,5));
 const image=(rgb:number[])=>{const texture=new Texture({width:4,height:4,data:new Uint8Array(Array.from({length:16},()=>[...rgb,255]).flat())});texture.colorSpace='linear';return texture;};
-async function scene(backend:'webgpu'|'webgl',material:OpenPBRMaterial) {
+async function scene(backend:'webgpu',material:OpenPBRMaterial) {
     const engine=new Engine({canvas:document.createElement('canvas'),backend});engine.display.setSize(32,32);
     const camera=new Camera({projection:'orthographic',left:-.3,right:.3,bottom:-.3,top:.3});camera.position=[0,0,3];camera.lookAt([0,0,0]);
     const light=new DirectionalLight({intensity:1});light.position=[1,2,4];light.lookAt([0,0,0]);
@@ -21,7 +21,7 @@ async function scene(backend:'webgpu'|'webgl',material:OpenPBRMaterial) {
 function difference(a:Float32Array,b:Float32Array){if(a.length!==b.length)throw Error('Image sizes differ');let max=0;for(let i=0;i<a.length;i++)max=Math.max(max,Math.abs(a[i]-b[i]));return max;}
 async function run(){
     const rows=[];
-    for(const backend of ['webgpu','webgl'] as const){
+    for(const backend of ['webgpu'] as const){
         const source=image([220,40,25]),fallback=image([25,180,60]);
         const graph=new MaterialGraph({nodes:[{id:'i',category:'image',type:'color3',inputs:{file:{type:'filename',value:source}}}],terminal:{baseColor:{node:'i'}}});
         const material=new OpenPBRMaterial({graph,baseColor:[.6,.4,.2],map:fallback,mapAlphaUsage:'opaque',specularRoughness:.4});
@@ -47,13 +47,12 @@ async function run(){
         ],terminal:{coatWeight:{node:'gain'}}});
         const test=await scene(backend,new OpenPBRMaterial({graph:weighted,coatRoughness:.2}));
         let compiles=0;
-        const gpu=GPUDevice.prototype.createComputePipelineAsync,gl=WebGL2RenderingContext.prototype.createProgram;
+        const gpu=GPUDevice.prototype.createComputePipelineAsync;
         GPUDevice.prototype.createComputePipelineAsync=function(this:GPUDevice,descriptor){if(descriptor.label==='Ray Trace')compiles++;return gpu.call(this,descriptor);};
-        WebGL2RenderingContext.prototype.createProgram=function(this:WebGL2RenderingContext){compiles++;return gl.call(this);};
         try{
             await test.capture();const before=compiles;weighted.setInput('gain','in2',{type:'float',value:.5});const pixels=await test.capture();
             rows.push({backend,case:'zero-gain-edit',compiles:compiles-before,passed:compiles===before&&pixels.every(Number.isFinite)});
-        }finally{GPUDevice.prototype.createComputePipelineAsync=gpu;WebGL2RenderingContext.prototype.createProgram=gl;test.dispose();}
+        }finally{GPUDevice.prototype.createComputePipelineAsync=gpu;test.dispose();}
     }
     return {rows,passed:rows.every(row=>row.passed)};
 }

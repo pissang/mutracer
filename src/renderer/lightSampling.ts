@@ -1,3 +1,4 @@
+import {EMITTER_TEXELS, EMITTER_GRAPH_TEXELS, EMITTER_INDEX_BIAS} from './lightConstants.js';
 import {matrixStorage} from '../math/storage.js';
 import { pixelLength, pixelValue } from '../scene/texturePixels.js';
 import { materialEmission } from './materialEmission.js';
@@ -6,6 +7,7 @@ import { getRectLightArea, getSphereLightArea, getSpotLightArea, getSpotLightRad
 import { localMaterialIndex } from './materialIndices.js';
 import { attributeLength, attributeValue } from '../scene/attributeData.js';
 import { type TexturePixelSource, vec3 } from '../math.js';
+import { set as setVec3, subtract as subtractVec3, cross as crossVec3 } from '../math/sceneVec3.js';
 import DirectionalLight from '../scene/DirectionalLight.js';
 import Geometry from '../scene/Geometry.js';
 import type Mesh from '../scene/MeshState.js';
@@ -34,6 +36,8 @@ export interface EmissiveTriangle {
   materialIndex: number;
   /** Source mesh instance ordinal; remapped to a GPU slot by the browser. */
   instanceIndex?: number;
+  vertices?: number[];
+  vertexOffset?: number;
   area: number;
   samplingLuminance: number;
   selectionPmf: number;
@@ -44,6 +48,7 @@ export interface EmissiveMeshBinding {
   geometry: Geometry;
   materialIndices: number[];
   instanceSlots?: number[];
+  vertexOffset?: number;
 }
 
 export interface LightChoiceInput {
@@ -168,6 +173,14 @@ export class LightChoiceBuffer {
   }
 }
 
+export function lightProbabilities(active: LightChoiceBuffer) {
+  let totalWeight = 0;
+  for (let i = 0; i < active.count; i++) totalWeight += active.weights[i];
+  const pmfs = new Float32Array(active.count);
+  for (let i = 0; i < active.count; i++) pmfs[i] = active.weights[i] / totalWeight;
+  return {totalWeight, pmfs};
+}
+
 /** Builds a Walker alias table. Each 16-byte entry is probability/alias/type/index. */
 export function buildLightAliasTable(inputs: LightChoiceInput[] | LightChoiceBuffer): LightSamplingDistribution {
   let active: LightChoiceBuffer;
@@ -177,15 +190,12 @@ export function buildLightAliasTable(inputs: LightChoiceInput[] | LightChoiceBuf
     for (const input of inputs) active.push(input.sourceType, input.sourceIndex, input.weight);
   }
   const count = active.count;
-  let totalWeight = 0;
-  for (let i = 0; i < count; i++) totalWeight += active.weights[i];
-  if (!count || !(totalWeight > 0)) return { choices: new Uint32Array(4), pmfs: new Float32Array(0), totalWeight: 0 };
-  const pmfs = new Float32Array(count);
+  const {pmfs, totalWeight} = lightProbabilities(active);
+  if (!count) return {choices: new Uint32Array(4), pmfs, totalWeight};
   const scaled = new Float64Array(count);
   const small = new Uint32Array(count), large = new Uint32Array(count);
   let smallCount = 0, largeCount = 0;
   for (let i = 0; i < count; i++) {
-    pmfs[i] = active.weights[i] / totalWeight;
     scaled[i] = pmfs[i] * count;
     if (scaled[i] < 1) small[smallCount++] = i; else large[largeCount++] = i;
   }
@@ -215,14 +225,19 @@ export function buildShadowCatcherLightAliasTable(
   choices: LightChoiceBuffer,
   scratch = new LightChoiceBuffer()
 ): LightSamplingDistribution | undefined {
-  let emissive = 0;
+  return filteredLightTable(choices, LIGHT_CHOICE_EMISSIVE_TRIANGLE, scratch);
+}
+
+// Undefined means all entries survived, so the caller can reuse a full table.
+export function filteredLightTable(choices: LightChoiceBuffer, exclude: number, scratch = new LightChoiceBuffer()) {
+  let removed = 0;
   for (let i = 0; i < choices.count; i++) {
-    if (choices.sourceTypes[i] === LIGHT_CHOICE_EMISSIVE_TRIANGLE) emissive++;
+    if (choices.sourceTypes[i] === exclude) removed++;
   }
-  if (!emissive) return undefined;
-  scratch.reserve(choices.count - emissive);
+  if (!removed) return undefined;
+  scratch.reserve(choices.count - removed);
   for (let i = 0; i < choices.count; i++) {
-    if (choices.sourceTypes[i] !== LIGHT_CHOICE_EMISSIVE_TRIANGLE) {
+    if (choices.sourceTypes[i] !== exclude) {
       scratch.push(choices.sourceTypes[i], choices.sourceIndices[i], choices.weights[i]);
     }
   }
@@ -275,7 +290,7 @@ export function collectEmissiveTriangles(
         ];
         for (let corner = 0; corner < 3; corner++) {
           const vertex = triangleIndices[corner];
-          vec3.set(
+          setVec3(
             local[corner],
             positions[vertex * geometry.position.itemSize],
             positions[vertex * geometry.position.itemSize + 1],
@@ -283,9 +298,9 @@ export function collectEmissiveTriangles(
           );
           vec3.transformMat4(world[corner], local[corner], matrix);
         }
-        vec3.sub(edge0, world[1], world[0]);
-        vec3.sub(edge1, world[2], world[0]);
-        vec3.cross(cross, edge0, edge1);
+        subtractVec3(edge0, world[1], world[0]);
+        subtractVec3(edge1, world[2], world[0]);
+        crossVec3(cross, edge0, edge1);
         const area = 0.5 * vec3.length(cross);
         if (!(area > 1e-10) || !isFinite(area)) continue;
 
@@ -311,6 +326,7 @@ export function collectEmissiveTriangles(
           secondaryUv2: triangleSecondaryUvs[2],
           materialIndex,
           instanceIndex: instance,
+          vertices: triangleIndices,
           area,
           samplingLuminance,
           selectionPmf: 0
@@ -327,9 +343,11 @@ function packEmissivePoint(data: Float32Array, offset: number, point: Float32Arr
   data[offset] = point[0]; data[offset + 1] = point[1]; data[offset + 2] = point[2];
 }
 export function packEmissiveTriangles(triangles: EmissiveTriangle[], data?: Float32Array, instanceIndices = false) {
-  const packed = data ?? new Float32Array(Math.max(triangles.length, 1) * (instanceIndices ? 28 : 24));
+  const stride = (instanceIndices ? EMITTER_GRAPH_TEXELS : EMITTER_TEXELS) * 4;
+  const packed = data ?? new Float32Array(Math.max(triangles.length, 1) * stride);
+  const words = new Uint32Array(packed.buffer, packed.byteOffset, packed.length);
   triangles.forEach((triangle, index) => {
-    const offset = index * (instanceIndices ? 28 : 24);
+    const offset = index * stride;
     packEmissivePoint(packed, offset, triangle.p0);
     packed[offset + 3] = triangle.selectionPmf;
     packEmissivePoint(packed, offset + 4, triangle.p1);
@@ -342,7 +360,12 @@ export function packEmissiveTriangles(triangles: EmissiveTriangle[], data?: Floa
     packed[offset + 18] = triangle.secondaryUv0[0]; packed[offset + 19] = triangle.secondaryUv0[1];
     packed[offset + 20] = triangle.secondaryUv1[0]; packed[offset + 21] = triangle.secondaryUv1[1];
     packed[offset + 22] = triangle.secondaryUv2[0]; packed[offset + 23] = triangle.secondaryUv2[1];
-    if(instanceIndices)packed[offset+24]=triangle.instanceIndex ?? -1;
+    if (instanceIndices) {
+      const tail = offset + EMITTER_TEXELS * 4;
+      packed[tail] = triangle.instanceIndex ?? -1;
+      for (let corner = 0; corner < 3; corner++)
+        words[tail + 1 + corner] = EMITTER_INDEX_BIAS + (triangle.vertexOffset ?? 0) + (triangle.vertices?.[corner] ?? 0);
+    }
   });
   return packed;
 }
@@ -389,6 +412,7 @@ export class EmissiveTriangleCache {
       }
       for (let i=0;i<cached.triangles.length;i++) {
         const triangle=cached.triangles[i],local=cached.localInstances[i];
+        triangle.vertexOffset=binding.vertexOffset;
         triangle.instanceIndex=binding.instanceSlots ? binding.instanceSlots[local] ?? -1 : local;
         if(binding.instanceSlots && triangle.instanceIndex<0)continue;
         this._triangles.push(triangle);

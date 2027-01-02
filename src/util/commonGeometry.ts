@@ -132,7 +132,7 @@ export function createPlaneGeometry(
   return geo;
 }
 
-/** 2x2x2 cube centered at the origin. */
+/** Unit cube centered at the origin, spanning −0.5 to 0.5 on each axis. */
 export function createCubeGeometry(
   widthSegments: number = 1,
   heightSegments: number = 1,
@@ -243,8 +243,8 @@ export function createCubeGeometry(
     normal: new Attribute(new Float32Array(normals), 3),
     indices: new Attribute(new Uint32Array(faces), 1)
   });
-  vec3.set(geo.boundingBox.min, -1, -1, -1);
-  vec3.set(geo.boundingBox.max, 1, 1, 1);
+  vec3.set(geo.boundingBox.min, -w / 2, -h / 2, -d / 2);
+  vec3.set(geo.boundingBox.max, w / 2, h / 2, d / 2);
   return geo;
 }
 

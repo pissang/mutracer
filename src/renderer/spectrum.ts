@@ -140,21 +140,3 @@ fn spectrumCameraWavelength(channel:u32,u:f32)->f32 {
   return spectrumIorWavelength(spectrumSample(channel,u,&pdf));
 }
 `;
-
-export const spectrumGlsl = /* glsl */ `
-const float SPECTRUM_CDF[${(SAMPLE_BINS + 1) * 4}]=float[${(SAMPLE_BINS + 1) * 4}](${CDF_LITERALS});
-// Refracting wavelength of a camera path that carries one RGB channel.
-float spectrumCameraWavelength(int channel,float u) {
-  int first=channel*${SAMPLE_BINS + 1};
-  int low=0;
-  int high=${SAMPLE_BINS};
-  while(high-low>1) {
-    int middle=(low+high)/2;
-    if(SPECTRUM_CDF[first+middle]<=u) { low=middle; } else { high=middle; }
-  }
-  float start=SPECTRUM_CDF[first+low];
-  float wavelength=${SPECTRUM_WAVELENGTH_MIN}.0+${SAMPLE_BIN_WIDTH}.0*(float(low)+(u-start)/(SPECTRUM_CDF[first+low+1]-start));
-  if(wavelength>=${IOR_KNEE}.0) { return wavelength; }
-  return ${IOR_KNEE}.0-${IOR_KNEE_WIDTH}.0*(1.0-exp((wavelength-${IOR_KNEE}.0)/${IOR_KNEE_WIDTH}.0));
-}
-`;

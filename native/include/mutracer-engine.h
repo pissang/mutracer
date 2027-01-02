@@ -23,12 +23,10 @@ extern "C" {
  * Threads: an engine and everything created from it may be called from any
  * thread, one thread at a time. Only mt_render_cancel may be called concurrently,
  * from any thread. Full scene preparation and denoising run on library threads.
- * Event/progress callbacks run synchronously on the calling thread inside
- * mt_engine_update,
- * mt_engine_read_depth_samples,
- * mt_render_refine, mt_render_refine_until, mt_render_converge and the render loop calls, and may call
- * back into this API, except into the render loop that is running them
- * (MT_ERROR_INVALID_STATE).
+ * Event and progress callbacks run synchronously on the calling thread during
+ * mt_engine_update, mt_engine_read_depth_samples, all mt_render_refine variants,
+ * mt_render_converge and render loop calls. They may call back into this API
+ * except into the loop that is running them (MT_ERROR_INVALID_STATE).
  *
  * Handles are unique until process exit. mt_engine_destroy releases the
  * engine's display, renders and loops; their handles then return
@@ -165,8 +163,12 @@ int32_t mt_engine_set_camera(mt_engine engine, const mt_camera_v4 *camera, char 
  * changed. Incremental edits are applied to every render on this thread, except
  * new geometry appends. New geometry and full preparation run on a library
  * thread; affected renders report MT_RENDER_PREPARING or MT_RENDER_COMPILING
- * until the scene is published. A failing render reports an error event and
- * does not stop the others. */
+ * until the scene is published. A failing render reports an error event.
+ * Other renders continue.
+ * Eligible Metal hardware matrix batches with stable membership refit the TLAS
+ * through half the active instances and rebuild for larger edits. Referenced
+ * BLASes are resident during the TLAS update, which completes before
+ * publication. Camera-only updates skip TLAS work. */
 int32_t mt_engine_update(mt_engine engine, uint32_t *changed, char *error, size_t capacity);
 
 enum { MT_DEPTH_SAMPLE_GRID = 7, MT_DEPTH_SAMPLE_COUNT = 49 };
@@ -291,7 +293,39 @@ int32_t mt_display_settings_default(mt_display_settings *output);
  * Default 300x150 (the browser canvas default). */
 int32_t mt_display_set_size(mt_display display, uint32_t width, uint32_t height, char *error, size_t capacity);
 int32_t mt_display_set_settings(mt_display display, const mt_display_settings *settings, char *error, size_t capacity);
+/* Restore all display settings, including AgX contrast and AOV mapping.
+ * Keeps the display size. Applies on next presentation or export. Changing
+ * HDR during a display pass returns MT_ERROR_INVALID_STATE. */
+int32_t mt_display_reset_settings(mt_display display, char *error, size_t capacity);
 int32_t mt_display_get_settings(mt_display display, mt_display_settings *output, char *error, size_t capacity);
+
+/* Optional automatic exposure, off by default. Initialize with mt_auto_exposure_default. */
+typedef struct mt_auto_exposure {
+  uint32_t struct_size; /* sizeof(mt_auto_exposure) */
+  uint32_t metering; /* 0 average, 1 center weighted (default), 2 focus */
+  float focus_point[2]; /* Top-left origin, each in [0,1]. Default center. */
+  float compensation, min_ev, max_ev; /* Bias and ordered relative limits in stops. Defaults 0, -6, 6. */
+  float speed_up, speed_down; /* Nonnegative darkening and brightening EV/s. Defaults 3, 1.5. */
+  float highlight_protection; /* [0,1], default 0.5. */
+  uint32_t locked; /* 1 holds the initialized offset. Default 0. */
+  uint32_t timeline; /* 1 uses time. Default 0 uses elapsed time. */
+  double time; /* Frame time in seconds, default 0. */
+} mt_auto_exposure;
+int32_t mt_auto_exposure_default(mt_auto_exposure *output);
+/* Copies options or disables with NULL. Invalid options preserve settings and return
+ * MT_ERROR_INVALID_ARGUMENT. mt_display_set_settings preserves automatic exposure. */
+int32_t mt_display_set_auto_exposure(mt_display display, const mt_auto_exposure *options, char *error, size_t capacity);
+/* Writes the current linear multiplier. Null output returns MT_ERROR_INVALID_ARGUMENT. */
+int32_t mt_display_get_actual_exposure(mt_display display, float *output, char *error, size_t capacity);
+/* Initialize on the next presentation or export after a cut. */
+int32_t mt_display_reset_exposure(mt_display display, char *error, size_t capacity);
+
+/* SDR AgX contrast around 18% gray, clamped to 0.5–2. Default and non-finite
+ * fallback 1. Takes effect on the next presentation or export. Other tone
+ * mappers ignore it. mt_display_set_settings preserves this value. */
+int32_t mt_display_set_agx_contrast(mt_display display, float contrast, char *error, size_t capacity);
+/* Writes the stored contrast. Null output returns MT_ERROR_INVALID_ARGUMENT. */
+int32_t mt_display_get_agx_contrast(mt_display display, float *output, char *error, size_t capacity);
 
 /* Edge-adaptive display upscale (AMD FidelityFX FSR 1 EASU) without
  * sharpening, shared with the browser library. Initialize with
@@ -395,7 +429,7 @@ typedef struct mt_render_options {
    * light-to-camera paths can be longer than this depth. */
   uint32_t bounces;
   uint32_t sampling_pattern; /* mt_sampling_pattern. Default MT_SAMPLING_SOBOL. */
-  uint32_t direct_light_candidates; /* Clamped to 1..16. Default 4. */
+  uint32_t direct_light_candidates; /* Fixed count, clamped to 1..16. Default 4. See mt_render_set_auto_direct_light_candidates. */
   uint32_t bevel; /* Rounded material edges. Default 1. */
   uint32_t bevel_samples; /* Clamped to 1..32. Default 8. */
   uint32_t dispersion_wavelengths; /* 1 or 3. Default 3. */
@@ -433,11 +467,16 @@ typedef struct mt_render_options {
   /* Nonnegative first-batch radius in scene units, independent of photon_map_photons;
      shrinks with accumulated batches. 0 selects 3% of caster sphere radius. Default 0. */
   float photon_map_radius;
+  /* Reserved for ABI compatibility. Ignored on input, zero on output. */
+  uint32_t reserved_tail[2];
 } mt_render_options;
-MT_ENGINE_LAYOUT(mt_render_options, 128);
-/* Initializes the full current record, including struct_size. Other render
- * option calls require struct_size == sizeof(mt_render_options). */
-int32_t mt_render_options_default(mt_render_options *output);
+MT_ENGINE_LAYOUT(mt_render_options, 136);
+/* Writes exactly size bytes and sets struct_size. Accepts 128-byte legacy and
+ * current records. */
+int32_t mt_render_options_default_sized(mt_render_options *output, size_t size);
+static inline int32_t mt_render_options_default(mt_render_options *output) {
+  return mt_render_options_default_sized(output, sizeof(*output));
+}
 /* The renders of an engine share one prepared scene. Changing a render's size or
  * settings restarts only its accumulation. */
 int32_t mt_render_create(mt_engine engine, const mt_render_options *options, mt_render *output,
@@ -445,7 +484,43 @@ int32_t mt_render_create(mt_engine engine, const mt_render_options *options, mt_
 /* Renders owned by a render loop return MT_ERROR_INVALID_STATE. */
 int32_t mt_render_destroy(mt_render render, char *error, size_t capacity);
 int32_t mt_render_set_options(mt_render render, const mt_render_options *options, char *error, size_t capacity);
+/* Restore all render options, including display-relative sizing, the full frame
+ * and lighting overrides. Keeps the denoiser and fallback. Applies at the
+ * next update or render.
+ * An incompatible temporal preview returns MT_ERROR_INVALID_ARGUMENT and
+ * leaves the settings unchanged. */
+int32_t mt_render_reset_options(mt_render render, char *error, size_t capacity);
+/* Select an output rectangle in top-left full-frame pixels. Pass four zeros
+ * for the default whole frame. The rectangle persists across set_options.
+ * Requires fixed dimensions, render-resolution AOVs and disabled caustics.
+ * Both edges must be positive and the rectangle must fit in the frame.
+ * Invalid combinations return MT_ERROR_INVALID_ARGUMENT without changing settings.
+ * The next refine or engine update applies the change. Readback and display
+ * use the rectangle. The camera and sampling use the full-frame grid. Image
+ * buffers and filters use the region plus automatic context. OIDN and temporal
+ * stabilization can differ from a full-frame crop when run on regional input. */
+int32_t mt_render_set_region(mt_render render, uint32_t x, uint32_t y, uint32_t width, uint32_t height, char *error, size_t capacity);
+/* Writes the configured rectangle in top-left full-frame pixels. The default
+ * whole frame returns four zeros. A NULL coordinate or size output returns
+ * MT_ERROR_INVALID_ARGUMENT without writing any output. */
+int32_t mt_render_get_region(mt_render render, uint32_t *x, uint32_t *y, uint32_t *width, uint32_t *height,
+  char *error, size_t capacity);
 int32_t mt_render_get_options(mt_render render, mt_render_options *output, char *error, size_t capacity);
+/* 1 selects 1, 4 or 8 candidates from the sampled lights after each lighting edit.
+ * 0 (default) uses direct_light_candidates. Applies at the next update or render.
+ * The mode persists across mt_render_set_options. Other values return MT_ERROR_INVALID_ARGUMENT. */
+int32_t mt_render_set_auto_direct_light_candidates(mt_render render, uint32_t enabled, char *error, size_t capacity);
+/* Writes the current mode (0 or 1) to output, which must be non-NULL. */
+int32_t mt_render_get_auto_direct_light_candidates(mt_render render, uint32_t *output, char *error, size_t capacity);
+/* Direct fog lighting samples per camera ray, clamped to 1..4 (default 2).
+ * Pass 0 for one or two based on optical thickness. Higher counts cost more
+ * shadow rays without increasing camera samples. Applies at the next update or
+ * render and persists across mt_render_set_options. Requires Sobol or ZSobol,
+ * RGB and disabled caustics. Rays must reach an opaque background or an
+ * opaque, non-transmitting standard or unlit surface. */
+int32_t mt_render_set_volume_light_samples(mt_render render, uint32_t samples, char *error, size_t capacity);
+/* Writes the configured count (0 for adaptive) to output, which must be non-NULL. */
+int32_t mt_render_get_volume_light_samples(mt_render render, uint32_t *output, char *error, size_t capacity);
 /* Presents fallback (0 for none) until this render has a complete image. One
  * level only, on the same engine. Default none. */
 int32_t mt_render_set_fallback(mt_render render, mt_render fallback, char *error, size_t capacity);
@@ -462,25 +537,56 @@ typedef enum mt_denoise_schedule {
 } mt_denoise_schedule;
 /* Render-only backend using the included oidn-webgpu Rust runtime.
  * mt_denoiser_* continues to accept only mt_denoise_backend. */
-enum { MT_DENOISE_OIDN_WEBGPU = 5 };
+enum { MT_DENOISE_OIDN_WEBGPU = 5, MT_DENOISE_OIDN3_TEMPORAL = 6 };
 /* OIDN on a library thread, or oidn-webgpu on the rendering device. */
 typedef struct mt_render_denoiser {
   uint32_t struct_size;
-  uint32_t backend; /* mt_denoise_backend or MT_DENOISE_OIDN_WEBGPU. Default MT_DENOISE_AUTO. */
+  uint32_t backend; /* mt_denoise_backend, MT_DENOISE_OIDN_WEBGPU or MT_DENOISE_OIDN3_TEMPORAL. Default MT_DENOISE_AUTO. */
   uint32_t schedule; /* mt_denoise_schedule. Default MT_DENOISE_CONVERGED. */
   uint32_t reserved; /* Must be 0. */
   const char *library; /* OIDN library path; NULL uses the mutracer-denoise.h search.
     * For MT_DENOISE_OIDN_WEBGPU, a TZA weights path; NULL uses rt_hdr_alb_nrm.
+    * For MT_DENOISE_OIDN3_TEMPORAL, a Temporal TZA path; NULL uses the bundled model.
     * Default NULL. */
 } mt_render_denoiser;
 MT_ENGINE_LAYOUT(mt_render_denoiser, 16 + sizeof(void *));
 int32_t mt_render_denoiser_default(mt_render_denoiser *output);
-/* Replaces the denoiser; NULL disables denoising. Default none. */
+/* Replaces the denoiser; NULL disables denoising. Default none.
+ * Entering or leaving OIDN restarts accumulation at the next update or render. */
 int32_t mt_render_set_denoiser(mt_render render, const mt_render_denoiser *denoiser, char *error, size_t capacity);
+/* OIDN 3 Temporal on the rendering GPU. NULL weights selects the bundled model.
+ * Both dimensions zero select the tracing extent; otherwise specify exact output
+ * dimensions between 1 and 3 times the input. Full-frame rendering required;
+ * perspective depth of field is supported.
+ * Ordinary refinement and convergence can trace a separate sample for inference.
+ * Loop previews and mt_render_refine_preview can share the jittered sample.
+ * Scene and camera edits keep history. Call mt_render_reset_temporal_history before a cut. */
+int32_t mt_render_set_oidn3_temporal(mt_render render, const char *weights, uint32_t width, uint32_t height,
+  uint32_t schedule, char *error, size_t capacity);
+/* Begin explicit export before convergence on a render without another filter.
+ * Weights, dimensions and camera restrictions are as above. One sequence per render.
+ * The first push traces eight extra inputs at the initial pose with the first convergence's sample count. */
+int32_t mt_render_begin_oidn3_temporal(mt_render render, const char *weights, uint32_t width, uint32_t height,
+  char *error, size_t capacity);
+/* Same export with a configurable initial warmup of 0–64 extra inputs. Zero disables it.
+ * Warmup advances automatic sample offsets and preserves zero-based output indices. */
+int32_t mt_render_begin_oidn3_temporal_with_warmup(mt_render render, const char *weights, uint32_t width, uint32_t height,
+  uint32_t warmup_frames, char *error, size_t capacity);
+/* Filter one fresh convergence. index may be NULL or receives the zero-based
+ * frame index. Read the denoised image before updating, converging or ending.
+ * Missing or repeated input returns MT_ERROR_INVALID_STATE. */
+int32_t mt_render_push_oidn3_temporal(mt_render render, uint32_t *index, char *error, size_t capacity);
+/* Release the active export. OIDN 3 has no delayed frames. */
+int32_t mt_render_end_oidn3_temporal(mt_render render, char *error, size_t capacity);
+/* Clear the temporal history before the next frame without replacing the model. */
+int32_t mt_render_reset_temporal_history(mt_render render, char *error, size_t capacity);
+
 
 /* Custom filters replace built-in denoisers. Worker inputs/output are linear RGBA32F,
  * bottom row first, raw per-sample color (including background) + path coverage
- * alpha; normal/albedo are L0 guides. count is floats (width*height*4).
+ * alpha. The normal and albedo arrays are L0 guides. Width and height describe
+ * the supplied input and output buffers in pixels, including regional padding.
+ * count is the number of floats per color or guide array (width * height * 4).
  * Fill every output float; return 0, or a nonzero error and a bounded UTF-8
  * message. Input, output, error and cancel pointers expire on callback return.
  * Inputs are copied on the GPU and read back on the worker. C callbacks receive CPU memory;
@@ -519,10 +625,19 @@ int32_t mt_render_set_custom_denoiser(mt_render render, const mt_custom_denoiser
 
 /* Collects a finished batch without waiting for it, submits the next one and
  * starts a due filter. Preparation, shader compilation, target changes and
- * denoising input readback may block; the frame budget is not a hard deadline.
+ * denoising input readback or recovery can exceed the frame budget.
  * status (optional) receives mt_render_status. A render failure returns MT_OK
  * with MT_RENDER_ERROR and an error event. */
 int32_t mt_render_refine(mt_render render, uint32_t *status, char *error, size_t capacity);
+/* Like mt_render_refine for interactive previews. With OIDN 3 Temporal and
+ * max_samples = 1, full frames without extra AOVs, caustics or JNLM share
+ * one jittered sample for HDR and reconstruction. With caustics enabled,
+ * one-sample OIDN 3 previews advance the sampling sequence on camera or
+ * scene changes. Polling an unchanged view keeps its sample.
+ * During preparation a pose can finish with raw HDR only.
+ * Ordinary refinement restarts shared samples.
+ * mt_render_loop_tick selects this behavior for its preview automatically. */
+int32_t mt_render_refine_preview(mt_render render, uint32_t *status, char *error, size_t capacity);
 /* Runs one ordinary refine, then blocks collecting/refilling queued samples until
  * a monotonic deadline budget_ms milliseconds after entry. budget_ms must be finite and >=0;
  * 0 runs only the initial refine. Invalid input returns MT_ERROR_INVALID_ARGUMENT
@@ -592,7 +707,7 @@ typedef void (*mt_converge_callback)(uint32_t stage, uint32_t samples, uint32_t 
 typedef struct mt_converge_options {
   uint32_t struct_size;
   uint32_t samples; /* Final complete samples, 1..16384. Required. */
-  uint32_t sample_sequence_offset; /* Default 0. */
+  uint32_t sample_sequence_offset; /* Default UINT32_MAX selects the next temporal range or 0 outside a sequence. */
   uint32_t samples_per_batch; /* Clamped to 1..64. Default 8. */
   uint32_t use_camera; /* 1 renders this output with camera. Default 0 (engine camera). */
   uint32_t reserved; /* Must be 0. */
@@ -605,6 +720,12 @@ MT_ENGINE_LAYOUT(mt_converge_options, 160 + 2 * sizeof(void *));
 int32_t mt_converge_options_default(uint32_t samples, mt_converge_options *output);
 /* Renders exactly options->samples samples, blocking until they complete, then
  * denoises when a denoiser is set. samples (optional) receives the count.
+ * Uses the scene and camera committed by mt_engine_update when convergence begins.
+ * Waits for preparation as needed. New input commits interrupt convergence.
+ * Metal HWRT allows one retry per accumulation for a detected miss or reported
+ * tracing hang. Completing a sampling batch after a reported sampling hang
+ * allows one more retry. Retrying separate surface AOVs preserves beauty samples.
+ * Unrecovered execution errors on observed Metal queues return MT_ERROR_CONTEXT_FAILED.
  * mt_render_cancel from another thread returns MT_ERROR_CANCELLED. refine on the
  * same render returns MT_ERROR_INVALID_STATE meanwhile. */
 int32_t mt_render_converge(mt_render render, const mt_converge_options *options, uint32_t *samples,
@@ -679,7 +800,7 @@ typedef struct mt_render_loop_options {
   /* 1 creates a preview render (preview_options, or the browser preview
    * defaults when NULL); 0 none. Default 1. */
   uint32_t preview;
-  /* Hold preview inference before committing the latest camera/scene. Default 0. */
+  /* Wait for preview filtering before committing edits. Default 0. OIDN 3 always waits. */
   uint32_t coalesce_scene_updates;
   uint32_t reserved; /* Must be 0. */
   /* Idle delay for consecutive edits without sync activity. Default 150. */

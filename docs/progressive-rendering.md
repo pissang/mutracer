@@ -108,7 +108,7 @@ Prefer RenderLoop for between-frame refilling. For a custom loop, use
 `refineUntil(deadline, {signal})`. It synchronously calls `refine()` once, so
 `present()` belongs immediately after the call. On WebGPU it then refills short
 batches until the deadline, cancellation, a hidden page or sampling/display
-conditions prevent more work. WebGL performs only the synchronous call.
+conditions prevent more work.
 
 This example assumes `engine` and `render` are created with
 `render.batchSamples = true` and the final beauty channel selected. Adjust the
@@ -172,6 +172,34 @@ input revisions change during a convergence task, the task rejects. Only that
 render rejects `refine()` while convergence is running; other renders remain
 usable.
 
+### Render a region
+
+Pass the full image dimensions and a rectangle in top-left pixel coordinates.
+
+```ts
+const detail = new Render(engine, {
+  width: 1280,
+  height: 720,
+  region: { x: 570, y: 510, width: 140, height: 110 },
+});
+await detail.converge({ samples: 64 });
+const hdr = await detail.readPixels('hdr');
+const png = await engine.display.toBlob(detail);
+```
+
+The camera keeps its full-frame framing and depth of field. With the same
+render settings and sample sequence, raw HDR matches the corresponding
+full-frame pixels. Readback, presentation, export and builtin temporal output
+use the region dimensions. Display passes may resize the result.
+
+Regions require fixed dimensions and render-resolution AOVs. Disable adaptive
+sampling and caustics. OIDN 3 Temporal and custom temporal filters require
+full frames.
+
+A smaller region can save memory and time, though filtering still needs
+surrounding pixels. Denoising, temporal history and bloom can differ near
+the edges. For an exact crop of a filtered image, render the full frame first.
+
 ## Options and ownership
 
 - RenderLoop: preview/final selection, syncs, idleMs and coalesceSceneUpdates.
@@ -193,8 +221,8 @@ only renders it created; dispose supplied renders, syncs and controls yourself.
 
 The default render scale is 1 and adaptive resolution is disabled. Alternatively,
 provide both fixed width and height at construction; fixed dimensions cannot be
-changed through `resolutionScale`. `width` and `height` report the actual GPU
-image, including WebGPU's 16-pixel alignment. See [API options](api.md).
+changed through `resolutionScale`. For scale-based renders, `width` and `height`
+include WebGPU's target alignment. See [API options](api.md).
 
 Keep the display canvas at the viewport's drawing-buffer size and set
 `resolutionScale` on each render independently. Lowering final's scale does not
@@ -205,8 +233,7 @@ configuration. The schedules are `converged` (default), `progressive` (first
 sample, then doubling counts at least 500 ms apart; see [scheduling](./denoising.md#scheduling)),
 and `every-sample`. Same-engine
 renders share equal filter configurations and OIDN weight downloads. The engine
-releases a network when its last render lease is released. OIDN is ignored with
-a warning on WebGL; JNLM works on both backends.
+releases a network when its last render lease is released.
 
 ## Caveats
 

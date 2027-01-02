@@ -14,6 +14,46 @@ class Source extends Sync {
 afterEach(() => {vi.useRealTimers(); vi.restoreAllMocks(); vi.unstubAllGlobals();});
 
 describe('RenderLoop selection and presentation', () => {
+  it('only releases a completed final image for prefetch, never an interaction preview', () => {
+    const {engine, targets} = renderFixture();
+    const loop = new RenderLoop(engine, {preview: {maxSamples: 1}, final: {maxSamples: 2}});
+    loop.select = () => 'preview';
+    loop.tick();
+    expect(targets[0].setRenderFinished).not.toHaveBeenCalledWith(true);
+    loop.select = () => 'final';
+    loop.tick();
+    expect(targets[1].setRenderFinished).not.toHaveBeenCalledWith(true);
+    loop.tick();
+    expect(targets[1].setRenderFinished).toHaveBeenCalledWith(true);
+    loop.dispose(); engine.dispose();
+  });
+
+  it('only signals offline completion after the final sample, never between batches', async () => {
+    const {engine, targets} = renderFixture();
+    const render = new Render(engine, {maxSamples: 16});
+    await render.converge({samples: 3, samplesPerBatch: 1});
+    expect(targets[0].setRenderFinished).toHaveBeenCalledTimes(1);
+    expect(targets[0].setRenderFinished).toHaveBeenCalledWith('offline');
+    render.dispose(); engine.dispose();
+  });
+
+  it('accumulates behind a held canvas image and presents a finished final after release', () => {
+    const {engine, operations} = renderFixture();
+    const loop = new RenderLoop(engine, {final: {maxSamples: 3}, preview: false});
+    loop.tick();
+    const before = operations.filter(operation => operation.kind === 'present').length;
+    const held = vi.fn(() => undefined);
+    loop._setTickPresenter(held);
+    for (let i = 0; i < 5; i++) loop.tick();
+    expect(loop.final.samples).toBe(3);
+    expect(held).toHaveBeenCalledWith(loop.final);
+    expect(operations.filter(operation => operation.kind === 'present')).toHaveLength(before);
+    loop._setTickPresenter();
+    loop.tick();
+    expect(operations.filter(operation => operation.kind === 'present')).toHaveLength(before + 1);
+    loop.dispose(); engine.dispose();
+  });
+
   it('uses an 80 ms adaptive preview budget with an independent final budget', () => {
     const {engine} = renderFixture(); const loop = new RenderLoop(engine);
     expect(loop.preview!.timeBudgetMs).toBe(80);
@@ -159,6 +199,8 @@ describe('RenderLoop selection and presentation', () => {
     loop.tick(); loop.tick(); expect(sync.update).toHaveBeenCalledTimes(3); expect(update).toHaveBeenCalledTimes(3);
     expect(targets[0].trace).toHaveBeenCalledOnce(); expect(targets[0].present).toHaveBeenCalledTimes(present);
     engine.display.toneMappingExposure = 2; loop.tick(); expect(targets[0].present).toHaveBeenCalledTimes(present + 2);
+    engine.display.agxContrast = 1.1; loop.tick(); loop.tick();
+    expect(targets[0].present).toHaveBeenCalledTimes(present + 4);
     expect(targets[0].trace).toHaveBeenCalledOnce(); loop.dispose(); engine.dispose();
   });
 });
@@ -294,6 +336,86 @@ describe('RenderLoop events and inference', () => {
 });
 
 describe('RenderLoop sampling between display frames', () => {
+  function receiptFixture(tiles = 1) {
+    vi.stubGlobal('requestAnimationFrame', vi.fn(() => 1));
+    vi.stubGlobal('cancelAnimationFrame', vi.fn());
+    const {engine, targets, operations} = renderFixture({backend: 'webgpu', tiles});
+    const sync = new Source(engine);
+    const loop = new RenderLoop(engine, {preview: false, sync, final: {batchSamples: tiles > 1}});
+    loop.tick();
+    const target = targets[0], draw = target.trace.bind(target);
+    let batch: Promise<void> | undefined, release!: () => void;
+    let ready = false;
+    const submit = vi.fn(() => {
+      ready = false;
+      batch = new Promise<void>(resolve => { release = () => { ready = true; resolve(); }; });
+    });
+    target.pendingTraceBatch = () => batch;
+    target.trace = vi.fn((camera, limit) => {
+      if (!batch) submit();
+      if (!ready) return 'converging' as const;
+      batch = undefined;
+      return draw(camera, limit);
+    });
+    loop.tick();
+    return {loop, sync, submit, target, operations, async complete() {release(); await settle();},
+      dispose() {loop.dispose(); engine.dispose();}};
+  }
+  it.each([false, true])('reports first-sample readback as convergence and respects new input (moving %s)', async moving => {
+    const f = receiptFixture(2);
+    expect(f.loop.final.status).toBe('converging');
+    expect(f.loop.status).toBe('converging');
+    expect(f.loop.samples).toBe(0);
+    f.sync.moving = moving;
+    await f.complete();
+    expect(f.loop.samples).toBe(moving ? 0 : 1);
+    expect(f.submit).toHaveBeenCalledOnce();
+    f.dispose();
+  });
+  it('publishes a checked batch before the next tick without presenting or scheduling another sample', async () => {
+    const f = receiptFixture();
+    const presents = () => f.operations.filter(o => o.kind === 'present').length;
+    const count = presents();
+    expect(f.loop.status).toBe('converging');
+    expect(f.loop.samples).toBe(1);
+    await f.complete();
+    expect(f.loop.samples).toBe(2);
+    expect(f.submit).toHaveBeenCalledTimes(1);
+    expect(f.sync.update).toHaveBeenCalledTimes(2);
+    expect(presents()).toBe(count);
+    f.dispose();
+  });
+  it('recovers one submission when a tick waited for the previous batch', async () => {
+    const f = receiptFixture();
+    f.loop.tick();
+    await f.complete();
+    expect(f.loop.samples).toBe(2);
+    expect(f.submit).toHaveBeenCalledTimes(2);
+    await f.complete();
+    expect(f.loop.samples).toBe(3);
+    expect(f.submit).toHaveBeenCalledTimes(2);
+    f.dispose();
+  });
+  it.each(['stop', 'restart', 'replace'] as const)('ignores stale receipt completion after %s', async action => {
+    const f = receiptFixture();
+    if (action === 'stop') f.loop.stop();
+    if (action === 'restart') f.loop.final.restart();
+    if (action === 'replace') f.target.pendingTraceBatch = () => Promise.resolve();
+    await f.complete();
+    expect(f.target.trace).toHaveBeenCalledTimes(1);
+    expect(f.loop.samples).toBe(action === 'restart' ? 0 : 1);
+    f.dispose();
+  });
+  it('honors cancellation from a sample callback before spending a recovered submission', async () => {
+    const f = receiptFixture();
+    f.loop.tick();
+    f.loop.on('sample', () => f.loop.stop());
+    await f.complete();
+    expect(f.loop.samples).toBe(2);
+    expect(f.submit).toHaveBeenCalledTimes(1);
+    f.dispose();
+  });
+
   function refillFixture() {
     let id = 0; const frames = new Map<number, FrameRequestCallback>();
     vi.stubGlobal('requestAnimationFrame', (callback: FrameRequestCallback) => {frames.set(++id, callback); return id;});
@@ -480,7 +602,7 @@ it('reports preview inference as previewing even when its own sample budget is c
 it('keeps fallback presentation through final shader compilation and tiled sampling', () => {
   const {engine, targets} = renderFixture({tiles: 2, fits: false}); const sync = new Source(engine); sync.moving = true;
   const loop = new RenderLoop(engine, {sync, final: {maxSamples: 2}}); loop.tick(); loop.tick(); sync.moving = false;
-  expect(loop.tick()).toBe('previewing'); vi.mocked(targets[1].trace).mockReturnValueOnce(true);
+  expect(loop.tick()).toBe('previewing'); vi.mocked(targets[1].trace).mockReturnValueOnce('compiling');
   expect(loop.tick()).toBe('previewing'); expect(loop.final.status).toBe('compiling'); expect(loop.samples).toBe(0);
   expect(loop.tick()).toBe('converging'); expect(loop.samples).toBe(1); loop.dispose(); engine.dispose();
 });

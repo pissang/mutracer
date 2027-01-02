@@ -20,10 +20,6 @@ describe('MaterialTable texture arrays', () => {
 
   function stubCanvas() {
     const drawImage = vi.fn();
-    vi.stubGlobal('WebGL2RenderingContext', {
-      TEXTURE_2D: 0x0de1,
-      TEXTURE_2D_ARRAY: 0x8c1a
-    });
     vi.stubGlobal('document', {
       createElement: () => ({
         width: 0,
@@ -131,7 +127,7 @@ describe('MaterialTable texture arrays', () => {
     const page = materialData.texture!.source[0];
 
     expect(page).toMatchObject({ width: 2, height: 2 });
-    expect(Array.from(page.data)).toEqual([
+    expect(Array.from((page as {data: Uint8Array}).data)).toEqual([
       0, 0, 255, 255,
       255, 255, 255, 255,
       255, 0, 0, 255,

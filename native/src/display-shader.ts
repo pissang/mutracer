@@ -1,11 +1,11 @@
 // Native presentation reuses the Web display functions without changing Web code.
-import {composeDefine} from '../../src/renderer/wgsl/compose.frag.wgsl.js';
+import {composeDefine, foregroundWGSL} from '../../src/renderer/wgsl/compose.frag.wgsl.js';
 export function nativeDisplayShader(): string {
   return `
 struct Params {
   size: vec2u, samples: f32, exposure: f32,
   toneMode: u32, outputKind: u32, flags: u32, originalSamples: f32,
-  grading: vec4f
+  grading: vec4f, agx: vec2f
 }
 @group(0) @binding(0) var<storage, read> accumulation: array<vec4f>;
 @group(0) @binding(1) var output: texture_storage_2d<rgba8unorm, write>;
@@ -15,11 +15,13 @@ struct Params {
 
 var<private> toneMappingParams: vec4f;
 var<private> colorGradingParams: vec4f;
+var<private> agxParams: vec2f;
 ${composeDefine}
 @compute @workgroup_size(8,8) fn main(@builtin(global_invocation_id) id: vec3u) {
   if (any(id.xy >= params.size)) { return; }
   toneMappingParams = vec4f(f32(params.toneMode), 0.0, 0.0, 0.0);
   colorGradingParams = params.grading;
+  agxParams = params.agx;
   let index = (params.size.y - 1u - id.y) * params.size.x + id.x;
   let rgba = accumulation[index] / params.samples;
   var alpha = select(1.0, clamp(rgba.a, 0.0, 1.0), (params.flags & 1u) != 0u);
@@ -45,13 +47,13 @@ ${composeDefine}
 
 // Share the browser's layer composition and sRGB display transfer.
 import {createComposeMain, createCompositeDenoiseColorMain, createCompositeDenoiseAlbedoMain} from '../../src/renderer/wgsl/compose.frag.wgsl.js';
-export function nativeDisplayEffectsShader(hdr = false, output: 'display' | 'linear' | 'albedo' = 'display'): string {
-  const main = createComposeMain('srgb');
+export function nativeDisplayEffectsShader(hdr = false, output: 'display' | 'linear' | 'albedo' = 'display', region = false): string {
+  const main = createComposeMain('srgb', region);
   return `
 struct Params {
   size: vec2u, samples: f32, exposure: f32,
   toneMode: u32, outputKind: u32, flags: u32, originalSamples: f32,
-  grading: vec4f, effects: vec4f, catcher: vec4f, background: vec4f, scene: vec4u
+  grading: vec4f, effects: vec4f, catcher: vec4f, background: vec4f, scene: vec2u, agx: vec2f${region ? ', raster: vec4f' : ''}
 }
 struct ShadowCatcherAccumulation { mask: vec4f, background: vec4f, moments: vec4f }
 @group(0) @binding(0) var<storage, read> filtered: array<vec4f>;
@@ -65,13 +67,19 @@ struct ShadowCatcherAccumulation { mask: vec4f, background: vec4f, moments: vec4
 @group(0) @binding(8) var normalizedImage: texture_storage_2d<rgba32float, write>;
 var<private> toneMappingParams: vec4f;
 var<private> colorGradingParams: vec4f;
+var<private> agxParams: vec2f;
 ${composeDefine}
+${foregroundWGSL}
 fn indexOf(uv: vec2i) -> u32 { return (params.size.y - 1u - u32(uv.y)) * params.size.x + u32(uv.x); }
 fn colorTexRegion() -> vec2u { return params.size; }
 fn load_colorTex(uv: vec2i, level: i32) -> vec4f {
   let i = indexOf(uv);
   var rgba = filtered[i] / params.samples;
   let coverage = albedos[i].a / params.originalSamples;
+  // Filtered previews already contain the coverage-weighted foreground.
+  if (params.scene.y == 0u) {
+    rgba = vec4f(foreground_sum(rgba.rgb, 1.0, coverage, params.background.rgb), rgba.a);
+  }
   if (coverage > 0.0) { rgba = vec4f(rgba.rgb / coverage, rgba.a); }
   return rgba;
 }
@@ -83,7 +91,11 @@ fn rawColor(uv: vec2i) -> vec3f {
 fn load_flatBackgroundMaskTex(uv: vec2i, level: i32) -> vec4f { return albedos[indexOf(uv)] / params.originalSamples; }
 fn load_shadowCatcherTex(uv: vec2i, level: i32) -> vec4f {
   if (params.scene.x == 0u) { return vec4f(0.0); }
-  return shadows[indexOf(uv)].mask / params.originalSamples;
+  let shadow = shadows[indexOf(uv)];
+  let total = params.originalSamples;
+  let coverage = shadow.mask.r / total;
+  let opacity = select(0.0, shadow.moments.z / max(shadow.moments.w, 0.000001), shadow.moments.w > 0.0);
+  return vec4f(shadow.mask.rgb / total, coverage * opacity);
 }
 fn correctLayer(value: vec4f, uv: vec2i, background: bool) -> vec4f {
   if (params.scene.y == 0u) { return value; }
@@ -103,8 +115,11 @@ fn load_foregroundTex(uv: vec2i, level: i32) -> vec4f {
   return correctLayer(vec4f((original[i].rgb - shadow.background.rgb) / select(params.originalSamples, hit, hit > 0.0),
     clamp((original[i].a - shadow.mask.g) / params.originalSamples, 0.0, 1.0)), uv, false);
 }
+fn load_guideBackgroundTex(uv: vec2i, level: i32) -> vec4f {
+  return shadows[indexOf(uv)].background / params.originalSamples;
+}
 fn load_catcherBackgroundTex(uv: vec2i, level: i32) -> vec4f {
-  return correctLayer(shadows[indexOf(uv)].background / params.originalSamples, uv, true);
+  return correctLayer(load_guideBackgroundTex(uv, level), uv, true);
 }
 fn load_bloomTex(uv: vec2i, level: i32) -> vec4f { return textureLoad(bloom, uv, 0); }
 struct FSOutput { color: vec4f }
@@ -117,8 +132,9 @@ fn normalize(@builtin(global_invocation_id) id: vec3u) {
 fn main(@builtin(global_invocation_id) id: vec3u) {
   if (any(id.xy >= params.size)) { return; }
   let uv = vec2i(id.xy);
-  toneMappingParams = vec4f(f32(params.toneMode), params.effects.x, 0.0, 0.0);
+${region ? '  let rasterWindow = params.raster;\n' : ''}  toneMappingParams = vec4f(f32(params.toneMode), params.effects.x, 0.0, 0.0);
   colorGradingParams = params.grading;
+  agxParams = params.agx;
   let bloomIntensity = params.effects.y;
   let exposure = params.exposure;
   let hdrOutputEnabled = ${hdr ? '1.0' : '0.0'};

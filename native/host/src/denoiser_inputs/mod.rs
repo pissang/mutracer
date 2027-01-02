@@ -10,6 +10,8 @@ mod glass;
 mod gpu;
 mod history;
 mod producer;
+mod strips;
+mod viewport;
 
 pub use glass::*;
 pub use gpu::Guide;
@@ -17,6 +19,7 @@ pub(crate) use gpu::*;
 pub(crate) use history::*;
 pub use producer::FramePixelRecord;
 pub(crate) use producer::*;
+pub(crate) use strips::Dispatch;
 
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -69,7 +72,9 @@ pub enum Projection {
     Orthographic,
 }
 
-/// Column-major, unjittered matrices. Native camera clip Z is [-1, 1].
+/// Column-major, unjittered matrices. `view` maps world to camera space.
+/// Projection covers the input buffer, including regional padding.
+/// Native camera clip Z is [-1, 1].
 #[derive(Clone, Debug)]
 pub struct CameraSnapshot {
     pub view: [f32; 16],
@@ -94,8 +99,8 @@ impl CameraSnapshot {
             })
     }
     fn validate(&self) -> crate::Result<()> {
-        if self.aperture_radius != 0.0 {
-            return Err("Frame inputs require a pinhole camera".into());
+        if !self.aperture_radius.is_finite() || self.aperture_radius < 0.0 {
+            return Err("Invalid frame camera aperture radius".into());
         }
         if !self.near.is_finite()
             || !self.far.is_finite()
@@ -126,10 +131,13 @@ pub struct FrameMetadata {
     pub camera_revision: u64,
     pub seed: u32,
     pub sample_index: u32,
+    /// Beauty samples in this frame. Custom first-surface inputs use one sample.
     pub sample_count: u32,
-    /// Offset from pixel centers, input pixels, x right and y down.
+    /// Offset from pixel centers in input pixels, x right and y down.
     pub jitter_pixels: [f32; 2],
+    /// Width and height of the supplied buffers in pixels, including regional padding.
     pub input_extent: [u32; 2],
+    /// Output buffer dimensions in pixels, equal to `input_extent`.
     pub output_extent: [u32; 2],
     pub camera: CameraSnapshot,
     pub delta_seconds: f32,
@@ -143,8 +151,13 @@ impl FrameMetadata {
         if self.input_extent.contains(&0) || self.output_extent != self.input_extent {
             return Err("Initial frame inputs require nonempty DLAA extents".into());
         }
-        if self.sample_count != 1 {
-            return Err("Initial frame inputs require exactly one sample".into());
+        if self.sample_count == 0
+            || self
+                .sample_index
+                .checked_add(self.sample_count - 1)
+                .is_none()
+        {
+            return Err("Frame inputs require a nonempty sample range in the u32 sequence".into());
         }
         if self.pre_exposure != 1.0
             || !self.delta_seconds.is_finite()
@@ -224,3 +237,5 @@ mod motion_tests;
 mod producer_tests;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod viewport_tests;

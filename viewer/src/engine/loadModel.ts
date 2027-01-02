@@ -8,11 +8,12 @@ import * as meshopt from 'three/examples/jsm/libs/meshopt_decoder.module.js';
 import { fetchWithProgress } from './fetchWithProgress';
 import type { PathedFile } from './droppedFiles';
 import { loadModelLighting, modelEnvironmentPaths, type ModelLighting } from './modelLighting';
-import { createMaterialShapes, createShaderBall } from './shaderBall';
+import { createMaterialShapes } from './shaderBall';
 
 export { isHDRFile, isModelFile, readDroppedItems, toPathedFiles, type PathedFile } from './droppedFiles';
 
 export interface LoadedModel {
+  sketch?: import("./sketchModule").SketchRuntime;
   name: string;
   /** Exact imported world-space grounding offset when vertex data stays native. */
   groundOffset?: [number,number,number];
@@ -37,12 +38,12 @@ export interface ModelSource {
   base: string;
 }
 
-export type ModelBackend = 'webgpu' | 'webgl' | (() => Promise<'webgpu' | 'webgl'>);
+export type ModelBackend = 'webgpu' | (() => Promise<'webgpu'>);
 
 export type LoadProgress = (stage: 'download' | 'parse', loaded?: number, total?: number) => void;
 
 let draco: DRACOLoader | undefined;
-function createLoader(manager?: THREE.LoadingManager) {
+export function createLoader(manager?: THREE.LoadingManager) {
   const loader = new GLTFLoader(manager);
   // three's DRACOLoader defaults to its bundled decoder, fetched only for Draco files.
   draco ??= new DRACOLoader();
@@ -244,4 +245,4 @@ export function createMaterialSpheres(): LoadedModel {
 
 /** Scenes built in code: the presets without a URL. */
 export const createProceduralModel = (presetId: string | null): LoadedModel =>
-  presetId === 'shader-ball' ? createShaderBall() : presetId === 'material-shapes' ? createMaterialShapes() : createMaterialSpheres();
+  presetId === 'material-shapes' ? createMaterialShapes() : createMaterialSpheres();

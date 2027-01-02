@@ -1,5 +1,5 @@
 import {expect, it} from 'vitest';
-import {publicApiSymbols, checkSdkExports, nativeLinkArguments} from '../../native/scripts/sdk-symbols.mjs';
+import {publicApiSymbols, checkSdkExports, nativeLinkArguments, sdkLinkArguments} from '../../native/scripts/sdk-symbols.mjs';
 
 it('normalizes only the MSVC default libraries compatible with /MD consumers', () => {
   expect(nativeLinkArguments('note: native-static-libs: /defaultlib:msvcrt /DEFAULTLIB:OLDNAMES.lib kernel32.lib\n', 'win32'))
@@ -44,4 +44,12 @@ it('removes terminal formatting from rustc linker arguments', () => {
     .toEqual(['-lc++', '-framework', 'Metal', '-lc++']);
   expect(nativeLinkArguments('\u001b[92mnote: native-static-libs: kernel32.lib "C:\\SDK path\\runtime.lib"\u001b[0m\r\n'))
     .toEqual(['kernel32.lib', 'C:\\SDK path\\runtime.lib']);
+});
+
+it('extracts only the SDK link libraries when Cargo replays dependency diagnostics', () => {
+  const note = (name: string) => JSON.stringify({reason: 'compiler-message', target: {name},
+    message: {message: 'native-static-libs: -l' + name}});
+  expect(sdkLinkArguments([note('dependency'), note('mutracer_native'), 'Finished'].join('\n')))
+    .toEqual(['-lmutracer_native']);
+  expect(() => sdkLinkArguments(note('dependency'))).toThrow('native-static-libs');
 });

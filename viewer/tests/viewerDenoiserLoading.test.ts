@@ -72,8 +72,8 @@ describe('OIDN loading state', () => {
     expect(useViewer.getState().oidnLoading).toBe(false);
   });
 
-  it.each(['off', 'jnlm', 'webgl'])('does not show OIDN loading for %s', async (mode) => {
-    const { engine, final, preview } = viewer(mode === 'webgl' ? 'webgl' : 'webgpu');
+  it.each(['off', 'jnlm'])('does not show OIDN loading for %s', async (mode) => {
+    const { engine, final, preview } = viewer();
     if (mode === 'off') engine.settings.denoise = false;
     if (mode === 'jnlm') engine.settings.denoiseModel = 'jnlm';
     const ready = engine.updateDenoiser();

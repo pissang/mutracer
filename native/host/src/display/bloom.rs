@@ -123,8 +123,8 @@ impl Bloom {
                     b: &wgpu::Texture,
                     out: &wgpu::Texture,
                     dir: [f32; 2]| {
-            let params = super::effects::uniform(
-                &gpu.device,
+            let params = gpu.uniform(
+                "Display pass parameters",
                 &[
                     settings.bloom_threshold,
                     size,
@@ -162,7 +162,7 @@ impl Bloom {
                     },
                 ],
             });
-            let mut pass = encoder.begin_compute_pass(&Default::default());
+            let mut pass = crate::profiling::viewer::present(encoder);
             pass.set_pipeline(&self.pipelines[kind]);
             pass.set_bind_group(0, &group, &[]);
             pass.dispatch_workgroups(out.width().div_ceil(8), out.height().div_ceil(8), 1);

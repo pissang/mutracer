@@ -1,0 +1,864 @@
+mod locks;
+mod manifest;
+mod png_frames;
+mod worker;
+use crate::{
+    assets::{self, Assets},
+    encode::{self, Rate},
+    error::{Error, Result},
+    lifetime, progress, quality,
+    render_settings::{self, RenderOptions, SampleSequence},
+    report,
+    scene::{MaterialGraphTarget, Prepared},
+    shot::{self, Denoise, Seed, Shot, Tracer},
+    warnings::{self, Warning},
+};
+use clap::{Args, ValueEnum};
+pub(crate) use locks::gpu_permit;
+use locks::lock;
+use manifest::{verify_manifest, verify_window};
+use mutracer_native::api;
+use serde::{Deserialize, Serialize};
+use serde_json::json;
+use std::{
+    collections::HashSet,
+    fs::{self, File},
+    io::{Read, Write},
+    path::{Path, PathBuf},
+    time::{Duration, Instant},
+};
+
+#[derive(Clone, Copy, Debug, ValueEnum, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum Format {
+    Png,
+    Exr,
+}
+
+impl Format {
+    fn extension(self) -> &'static str {
+        match self {
+            Self::Png => "png",
+            Self::Exr => "exr",
+        }
+    }
+}
+
+#[derive(Args, Debug)]
+pub struct Overrides {
+    #[arg(long, value_name = "WxH", value_parser = parse_size)]
+    /// Frame size, 1–8192 per edge and at most 16,777,216 pixels. MP4 needs even edges. Defaults to shot size or 384x216 for preview.
+    pub size: Option<[u32; 2]>,
+    #[arg(long)]
+    /// Samples per pixel, 1–16,384 within the shot's sample sequence range. Defaults to shot spp or 8 for preview.
+    pub spp: Option<u32>,
+    #[arg(long)]
+    /// OIDN 3 Temporal reconstruction scale, 1 through 3. Size remains the exported dimensions.
+    pub upscale: Option<f32>,
+    #[arg(long, value_enum)]
+    /// Use the shot seed for every frame (fixed) or add the frame index (frame). Defaults to the shot's seed mode.
+    pub seed: Option<Seed>,
+    #[arg(long, value_enum)]
+    /// Select the same sample indices each frame or advance by one frame's spp.
+    pub sample_sequence: Option<SampleSequence>,
+    #[arg(long)]
+    /// Scattering depth from 1 to 20. Defaults to shot render settings or 6.
+    pub bounces: Option<u32>,
+    #[arg(long, value_enum)]
+    /// Use oidn, cleanAuxLarge, temporal, oidn3-temporal or none. Defaults to the shot setting or none for preview.
+    pub denoise: Option<Denoise>,
+    #[arg(long, value_enum, default_value = "png")]
+    /// Write display PNG or linear HDR EXR frames. Sequences also keep display PNGs.
+    pub format: Format,
+    #[arg(long)]
+    /// Write temporal-filter surface guides with EXR frames. Disabled by default.
+    pub aovs: bool,
+    #[arg(long, value_enum)]
+    /// Ray traversal: hardware ray queries when available, or software. Software can be slower but avoids an intermittent Metal hardware miss that can change single frames. Defaults to the shot setting.
+    pub tracer: Option<Tracer>,
+    #[arg(long)]
+    /// Zero-based GPU adapter index. Omit for automatic selection.
+    pub gpu: Option<usize>,
+}
+
+#[derive(Args, Debug)]
+pub struct Still {
+    /// Path to a v1 shot JSON file.
+    pub file: PathBuf,
+    #[arg(short, long)]
+    /// Required image path with the extension selected by --format.
+    pub output: PathBuf,
+    #[arg(long, value_name = "SECONDS", default_value_t = 0.)]
+    /// Time in seconds from 0 through the shot duration.
+    pub t: f64,
+    #[command(flatten)]
+    pub options: Overrides,
+}
+
+#[derive(Args, Debug)]
+pub struct Sequence {
+    #[command(flatten)]
+    pub video: crate::preset::Video,
+    /// Path to a v1 shot JSON file.
+    pub file: PathBuf,
+    #[arg(short, long)]
+    /// Required destination ending in .mp4.
+    pub output: PathBuf,
+    #[arg(long, value_name = "DIR")]
+    /// Directory for completed and resumable frames. Defaults to <output>.frames.
+    pub keep_frames: Option<PathBuf>,
+    #[arg(long)]
+    /// Positive render time budget in minutes, before encoding. Default is unlimited.
+    pub max_minutes: Option<f64>,
+    #[arg(long, value_name = "FILE.png")]
+    /// Write a PNG contact sheet of up to 16 selected frames. Omit to skip.
+    pub contact_sheet: Option<PathBuf>,
+    #[arg(long, default_value = "fast", value_parser = png_frames::parse_compression)]
+    /// Lossless PNG compression: fast, balanced, high, or none.
+    pub png_compression: api::PngCompression,
+    #[command(flatten)]
+    pub options: Overrides,
+}
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq)]
+pub struct Settings {
+    pub size: [u32; 2],
+    pub spp: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub upscale: Option<f32>,
+    pub fps: u32,
+    pub stride: u32,
+    pub seed: Seed,
+    pub seed_value: u32,
+    pub sample_sequence_offset: u32,
+    pub sample_sequence: SampleSequence,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sequence_stride: Option<u32>,
+    pub render: RenderOptions,
+    pub denoise: Denoise,
+    pub format: Format,
+    pub aovs: bool,
+    pub tracer: Tracer,
+    pub gpu: Option<usize>,
+}
+
+mod settings;
+
+fn parse_size(value: &str) -> std::result::Result<[u32; 2], String> {
+    let (w, h) = value.split_once(['x', 'X']).ok_or("expected WxH")?;
+    Ok([
+        w.parse().map_err(|_| "invalid width")?,
+        h.parse().map_err(|_| "invalid height")?,
+    ])
+}
+pub(crate) fn parse_range(value: &str) -> std::result::Result<[u32; 2], String> {
+    let (a, b) = value.split_once('-').unwrap_or((value, value));
+    Ok([
+        a.parse().map_err(|_| "invalid first frame")?,
+        b.parse().map_err(|_| "invalid last frame")?,
+    ])
+}
+
+pub struct Input {
+    pub shot: Shot,
+    pub prepared: Prepared,
+    assets: Assets,
+    hash: String,
+}
+
+impl Input {
+    pub fn load(file: &Path) -> Result<Self> {
+        let base = file
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .unwrap_or(Path::new("."));
+        let input =
+            File::open(file).map_err(|e| Error::asset("", format!("{}: {e}", file.display())))?;
+        let mut bytes = vec![];
+        input
+            .take(shot::MAX_SHOT_BYTES + 1)
+            .read_to_end(&mut bytes)
+            .map_err(|e| Error::asset("", e.to_string()))?;
+        if bytes.len() as u64 > shot::MAX_SHOT_BYTES {
+            return Err(Error::budget(
+                "Shot JSON exceeds 32 MiB. Move large arrays to binary sidecars.",
+            ));
+        }
+        Self::from_bytes(&bytes, base)
+    }
+
+    pub fn from_bytes(bytes: &[u8], base: &Path) -> Result<Self> {
+        if bytes.len() as u64 > shot::MAX_SHOT_BYTES {
+            return Err(Error::budget("Shot JSON exceeds 32 MiB."));
+        }
+        let shot = shot::parse(bytes)?;
+        let mut assets = Assets::load(&shot, base)?;
+        let prepared = Prepared::new(&shot, &mut assets)?;
+        Ok(Self {
+            shot,
+            prepared,
+            assets,
+            hash: assets::digest(bytes),
+        })
+    }
+
+    fn write_credits(&self, path: &Path) -> Result<()> {
+        if self.assets.credits.is_empty() {
+            return Ok(());
+        }
+        encode::atomic_bytes(path, |file| {
+            for line in &self.assets.credits {
+                writeln!(file, "{line}")?;
+            }
+            Ok(())
+        })
+        .map_err(|error| encode::failure(error.to_string()))
+    }
+
+    pub fn scene_identity(&self) -> serde_json::Value {
+        json!({
+            "build": env!("MUTRACER_CLI_BUILD_ID"),
+            "shotSha256": self.hash,
+            "assets": self.assets.fingerprints().collect::<Vec<_>>(),
+        })
+    }
+
+    fn manifest(&self, settings: Settings) -> Result<serde_json::Value> {
+        let mut manifest = self.scene_identity();
+        manifest["version"] = json!(1);
+        manifest["settings"] = json!(settings);
+        if let Some(weights) =
+            render_settings::denoiser_identity(settings.denoise, "/output/denoise")?
+        {
+            manifest["denoiserWeights"] = json!(weights);
+        }
+        if let Some(preset) = &self.shot.output.preset {
+            manifest["preset"] = json!([crate::preset::version(), preset]);
+        }
+        if settings.denoise == Denoise::Temporal || settings.denoise == Denoise::Oidn3Temporal && (self.shot.output.preset.is_some() || self.shot.output.temporal.warmup_frames.is_some()) {
+            manifest["temporal"] = json!(self.shot.output.temporal);
+        }
+        Ok(manifest)
+    }
+
+}
+
+mod cost;
+
+pub fn validate(file: &Path, video: &crate::preset::Video, options: &Overrides) -> Result<()> {
+    let mut input = Input::load(file)?;
+    video.apply(&mut input.shot.output, options, false)?;
+    let settings = Settings::resolve(&input.shot, options, video.fps, false)?;
+    if input.shot.output.preset.is_some() && settings.size.iter().any(|n| n % 2 != 0) {
+        return Err(Error::validation("/output/size", "Odd MP4 dimensions", "Use even edges."));
+    }
+    warnings::emit_file(warnings::preview_risk(settings, "/output"), &mut HashSet::new());
+    if warnings::caustics_enabled(settings.render) {
+        let targets = input.prepared.material_graph_targets(&input.shot);
+        warnings::emit_file(
+            warnings::predicted_caustic_graph_warnings(&targets),
+            &mut HashSet::new(),
+        );
+    }
+    warnings::emit_file(
+        crate::temporal::fallback(settings.denoise, "/output/denoise"),
+        &mut HashSet::new(),
+    );
+    for (pointer, replacement) in &input.shot.deprecated_fields {
+        eprintln!("Warning {pointer}: Deprecated field. {replacement}");
+        warnings::emit_file(
+            [warnings::deprecated_field(pointer, replacement)],
+            &mut HashSet::new(),
+        );
+    }
+    let frames = shot::frame_count(input.shot.output.duration, settings.fps)?;
+    progress(
+        json!({"event":"validated","shot":file,"preset":input.shot.output.preset,"presetVersion":crate::preset::version(),
+            "settings":settings,"traceSize":settings.trace_size(),"warmupFrames":input.shot.output.temporal.warmup_count(settings.denoise),
+            "denoiserWeights":render_settings::denoiser_identity(settings.denoise,"/output/denoise")?,"directLightCandidates":settings.render.direct_light_candidates(),"assets":input.assets.fingerprints().count(),"cost":input.estimate(settings,frames,video.range(frames)?)}),
+    );
+    Ok(())
+}
+
+pub struct Renderer {
+    pub engine: api::Engine,
+    pub render: api::Render,
+    pub(crate) camera: Option<api::Camera>,
+    pub(crate) last_time: Option<f64>,
+    pub(crate) oidn3: Option<crate::temporal::Oidn3Export>,
+    pub(crate) tracker: Option<report::Tracker>,
+}
+impl Renderer {
+    pub fn new(settings: Settings) -> Result<Self> {
+        let options = api::EngineOptions {
+            backend: settings.tracer.into(),
+        };
+        let engine = if let Some(index) = settings.gpu {
+            let adapters = api::Engine::adapters();
+            let adapter = adapters.get(index).ok_or_else(|| {
+                Error::gpu(format!(
+                    "GPU index {index} out of range. Available adapters: {}",
+                    adapters
+                        .iter()
+                        .enumerate()
+                        .map(|(i, a)| format!("{i}: {}", a.get_info().name))
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                ))
+            })?;
+            api::Engine::on_adapter(adapter, options)
+        } else {
+            api::Engine::new(options)
+        }
+        .map_err(|e| Error::gpu(e.to_string()))?;
+        let [width, height] = settings.trace_size();
+        let render = api::Render::new(
+            &engine,
+            settings.render.apply(api::RenderSettings {
+                max_samples: settings.spp,
+                aovs: quality::aov_mask(&settings, false, false),
+                seed: settings.seed_value,
+                ..api::RenderSettings::fixed(width, height)
+            }),
+        )
+        .map_err(|e| Error::gpu(e.to_string()))?;
+        if settings.render.direct_light_candidates() == render_settings::DirectLightCandidates::Auto
+        {
+            render
+                .set_auto_direct_light_candidates(true)
+                .map_err(|e| Error::gpu(e.to_string()))?;
+        }
+        if matches!(settings.denoise, Denoise::Oidn | Denoise::CleanAuxLarge) {
+            render
+                .set_denoiser(Some(api::DenoiserOptions {
+                    backend: api::DENOISE_OIDN_WEBGPU,
+                    library: render_settings::denoiser_library(
+                        settings.denoise,
+                        "/output/denoise",
+                    )?,
+                    ..Default::default()
+                }))
+                .map_err(|e| Error::gpu(e.to_string()))?;
+        }
+        Ok(Self {
+            engine,
+            render,
+            camera: None,
+            last_time: None,
+            oidn3: None,
+            tracker: None,
+        })
+    }
+
+    pub fn shot_frame(
+        &mut self,
+        input: &mut Input,
+        settings: Settings,
+        frame: u32,
+        t: f64,
+    ) -> Result<Vec<u8>> {
+        self.shot_frame_with_display(input, settings, frame, t, None)
+    }
+
+    pub fn shot_frame_with_display(
+        &mut self,
+        input: &mut Input,
+        settings: Settings,
+        frame: u32,
+        t: f64,
+        display: Option<api::DisplaySettings>,
+    ) -> Result<Vec<u8>> {
+        self.prepare_oidn3(settings, &input.shot.output.temporal, frame, t)?;
+        self.prepare_shot(input, settings, t, display)?;
+        self.converge(settings, frame)?;
+        self.encode(settings)
+    }
+    pub fn prepare_shot(
+        &mut self,
+        input: &mut Input,
+        settings: Settings,
+        t: f64,
+        display: Option<api::DisplaySettings>,
+    ) -> Result<()> {
+        let (camera, shot_display) = input.prepared.evaluate(&input.shot, t, settings.size)?;
+        self.engine
+            .set_scene_object(&input.prepared.scene)
+            .map_err(|e| Error::gpu(e.to_string()))?;
+        if self.camera != Some(camera) {
+            self.engine
+                .set_camera(Some(camera))
+                .map_err(|e| Error::gpu(e.to_string()))?;
+            self.camera = Some(camera);
+        }
+        self.engine
+            .display()
+            .set_settings(display.unwrap_or(shot_display))
+            .map_err(|e| Error::gpu(e.to_string()))?;
+        self.engine
+            .update()
+            .map_err(|e| Error::gpu(e.to_string()))?;
+        Ok(())
+    }
+
+    pub fn encode(&self, settings: Settings) -> Result<Vec<u8>> {
+        match settings.format {
+            Format::Exr => quality::hdr(&self.render),
+            Format::Png => self.png(),
+        }
+    }
+    /// Converges the main render to per-pixel targets, top row first. `extra`
+    /// shifts the sample sequence past samples traced elsewhere for this frame.
+    pub fn converge_pixels(
+        &self,
+        settings: Settings,
+        frame: u32,
+        targets: Vec<u32>,
+        temporal: &api::TemporalDenoiser,
+    ) -> Result<()> {
+        converge_pixels(&self.render, settings, frame, 0, targets, false, temporal)
+    }
+
+    /// A render on this engine for experimental supplemental samples. It keeps
+    /// its own accumulation and traces no AOVs.
+    pub fn supplement_render(
+        &self,
+        settings: Settings,
+        capture_reflections: bool,
+    ) -> Result<api::Render> {
+        let [width, height] = settings.size;
+        let render = api::Render::new(
+            &self.engine,
+            settings.render.apply(api::RenderSettings {
+                max_samples: 64,
+                capture_reflections,
+                aovs: 0,
+                seed: settings.seed_value,
+                ..api::RenderSettings::fixed(width, height)
+            }),
+        )
+        .map_err(|e| Error::gpu(e.to_string()))?;
+        if settings.render.direct_light_candidates() == render_settings::DirectLightCandidates::Auto
+        {
+            render
+                .set_auto_direct_light_candidates(true)
+                .map_err(|e| Error::gpu(e.to_string()))?;
+        }
+        Ok(render)
+    }
+
+    /// Traces supplemental samples in the frame's sequence after `offset`, the
+    /// largest base count of any pixel.
+    pub fn converge_supplement(
+        &self,
+        render: &api::Render,
+        settings: Settings,
+        frame: u32,
+        offset: u32,
+        targets: Vec<u32>,
+        compact: bool,
+        temporal: &api::TemporalDenoiser,
+    ) -> Result<()> {
+        converge_pixels(render, settings, frame, offset, targets, compact, temporal)
+    }
+
+    pub(crate) fn graph_warnings(&self, targets: &[MaterialGraphTarget]) -> Vec<Warning> {
+        let diagnostics = self.engine.diagnostics();
+        let all = diagnostics
+            .renders
+            .into_iter()
+            .flat_map(|render| render.material_graphs)
+            .chain(diagnostics.material_graphs)
+            .collect::<Vec<_>>();
+        warnings::material_graph_warnings(&all, targets)
+    }
+
+    fn png(&self) -> Result<Vec<u8>> {
+        self.engine
+            .display()
+            .encode_png(&self.render)
+            .map_err(|e| Error::gpu(e.to_string()))
+    }
+}
+
+fn converge_pixels(
+    render: &api::Render,
+    settings: Settings,
+    frame: u32,
+    extra: u32,
+    targets: Vec<u32>,
+    compact: bool,
+    temporal: &api::TemporalDenoiser,
+) -> Result<()> {
+    let mut options = render.settings().map_err(|e| Error::gpu(e.to_string()))?;
+    let seed = settings.seed(frame);
+    if options.seed != seed {
+        options.seed = seed;
+        render
+            .set_settings(options)
+            .map_err(|e| Error::gpu(e.to_string()))?;
+    }
+    let mut converge = api::ConvergeOptions::new(settings.spp);
+    converge.sample_sequence_offset = settings
+        .offset(frame, "/output")?
+        .checked_add(extra)
+        .ok_or_else(|| Error::validation("/output", "Sample sequence offset overflows", ""))?;
+    let _permit = gpu_permit()?;
+    temporal
+        .experimental_converge_pixels(render, converge, settings.spp, targets, compact)
+        .map_err(|e| Error::gpu(e.to_string()))?;
+    Ok(())
+}
+
+pub fn still(args: Still, worker: bool) -> Result<()> {
+    if !worker {
+        return worker::run(None);
+    }
+    let started = Instant::now();
+    let mut input = Input::load(&args.file)?;
+    let settings = Settings::resolve(&input.shot, &args.options, None, false)?;
+    if !args.t.is_finite() || !(0. ..=input.shot.output.duration).contains(&args.t) {
+        return Err(Error::validation(
+            "/t",
+            "Still time must be inside the shot",
+            "Use --t between 0 and duration.",
+        ));
+    }
+    let frame = (args.t * f64::from(settings.fps)).floor() as u32;
+    if args
+        .output
+        .extension()
+        .is_none_or(|ext| !ext.eq_ignore_ascii_case(settings.format.extension()))
+    {
+        return Err(Error::validation(
+            "/output",
+            format!("Expected a .{} output path", settings.format.extension()),
+            "Match the file extension to --format.",
+        ));
+    }
+    let graph_targets = input.prepared.material_graph_targets(&input.shot);
+    let mut seen_warnings = HashSet::new();
+    if warnings::caustics_enabled(settings.render) {
+        warnings::emit_file(
+            warnings::predicted_caustic_graph_warnings(&graph_targets),
+            &mut seen_warnings,
+        );
+    }
+    let mut renderer = report::renderer(settings, report::Tracker::new(1))?;
+    let image = if settings.denoise == Denoise::Temporal {
+        warnings::emit_file(
+            crate::temporal::fallback(settings.denoise, "/output/denoise"),
+            &mut seen_warnings,
+        );
+        renderer.prepare_shot(&mut input, settings, args.t, None)?;
+        let mut stream = input.shot.output.temporal.start(&renderer, false)?
+            .begin_bounded(&renderer.render, frame, 1).map_err(crate::temporal::gpu)?;
+        renderer.converge(settings, frame)?;
+        let ready = crate::temporal::push(&mut stream)?;
+        progress(input.shot.output.temporal.device_plan(&stream, &renderer.render));
+        let finished = match ready { Some(frame) => Some(frame), None => crate::temporal::flush(&mut stream)? }
+            .ok_or_else(|| Error::gpu("Missing still frame"))?;
+        crate::temporal::encode(&finished, settings.format)?
+    } else {
+        renderer.shot_frame(&mut input, settings, frame, args.t)?
+    };
+    warnings::emit_file(renderer.graph_warnings(&graph_targets), &mut seen_warnings);
+    let guide = settings
+        .aovs
+        .then(|| quality::capture_guide(&renderer.render))
+        .transpose()?;
+    lifetime::publish(|| {
+        if let Some(write_guide) = guide {
+            write_guide(&args.output.with_extension("aov"))?;
+        }
+        input.write_credits(&args.output.with_extension("credits.txt"))?;
+        encode::atomic_bytes(&args.output, |file| file.write_all(&image))
+            .map_err(|e| encode::failure(e.to_string()))
+    })?;
+    progress(
+        json!({"event":"frame","frame":frame,"t":args.t,"path":args.output,"samples":settings.spp,"elapsedMs":ms(started)}),
+    );
+    Ok(())
+}
+
+fn cache_dir(args: &Sequence) -> PathBuf {
+    args.keep_frames.clone().unwrap_or_else(|| {
+        let mut name = args.output.file_name().unwrap_or_default().to_os_string();
+        name.push(".frames");
+        args.output.with_file_name(name)
+    })
+}
+
+fn frame_path(directory: &Path, index: u32) -> PathBuf {
+    directory.join(format!("frame_{index:06}.png"))
+}
+
+fn reusable(path: &Path, size: [u32; 2]) -> bool {
+    image::ImageReader::open(path)
+        .ok()
+        .and_then(|file| file.decode().ok())
+        .is_some_and(|image| [image.width(), image.height()] == size)
+}
+
+fn ms(since: Instant) -> f64 {
+    since.elapsed().as_secs_f64() * 1000.
+}
+
+pub fn sequence(args: Sequence, preview: bool, worker: bool) -> Result<()> {
+    let started = Instant::now();
+    let mut input = Input::load(&args.file)?;
+    args.video.apply(&mut input.shot.output, &args.options, preview)?;
+    let settings = Settings::resolve(&input.shot, &args.options, args.video.fps, preview)?;
+    let count = shot::frame_count(input.shot.output.duration, settings.fps)?;
+    let [first, last] = args.video.range(count)?;
+    if args
+        .output
+        .extension()
+        .is_none_or(|ext| !ext.eq_ignore_ascii_case("mp4"))
+    {
+        return Err(Error::validation(
+            "/output",
+            "Expected an .mp4 output path",
+            "Use -o FILE.mp4. Rendered PNGs remain in the frame directory.",
+        ));
+    }
+    if settings.size.iter().any(|&edge| edge < 2 || edge % 2 != 0) {
+        return Err(Error::validation(
+            "/output/size",
+            "MP4 encoding requires even dimensions of at least 2",
+            "Use an even size.",
+        ));
+    }
+    let deadline = if let Some(minutes) = args.max_minutes {
+        let span = Duration::try_from_secs_f64(minutes * 60.)
+            .ok()
+            .filter(|d| !d.is_zero())
+            .ok_or_else(|| {
+                Error::validation(
+                    "/max-minutes",
+                    "Expected a positive time budget",
+                    "Specify the maximum render time in minutes.",
+                )
+            })?;
+        Some(
+            started
+                .checked_add(span)
+                .ok_or_else(|| Error::budget("Time budget is too large"))?,
+        )
+    } else {
+        None
+    };
+    let directory = cache_dir(&args);
+    let indices: Vec<u32> = (first..=last).step_by(settings.stride as usize).collect();
+    let files: Vec<_> = indices.iter().map(|&i| frame_path(&directory, i)).collect();
+    let mut manifest = input.manifest(settings)?;
+    manifest["pngCompression"] = json!(args.png_compression);
+    let graph_targets = input.prepared.material_graph_targets(&input.shot);
+    let mut seen_warnings = HashSet::new();
+    if warnings::caustics_enabled(settings.render) {
+        warnings::emit_file(
+            warnings::predicted_caustic_graph_warnings(&graph_targets),
+            &mut seen_warnings,
+        );
+    }
+
+    if !worker {
+        warnings::emit_file(warnings::preview_risk(settings, "/output"), &mut seen_warnings);
+    }
+    if worker {
+        // A replaced supervisor can start before the previous worker has
+        // finished publishing its last frame and released this lock.
+        let _worker_lock = lock(&directory.join("worker.lock"), true)?;
+        verify_manifest(&directory, &manifest, false)?;
+        if settings.denoise == Denoise::Temporal {
+            return temporal_sequence(&mut input, settings, &directory, first, last, count, args.png_compression);
+        }
+        let mut renderer = None;
+        let context = if input.shot.output.preset.is_some() && settings.denoise == Denoise::Oidn3Temporal {
+            first
+        } else {
+            0
+        };
+        let tracker = report::Tracker::new(indices.len() as u32 + context);
+        if context > 0 {
+            let mut host = report::renderer(settings, tracker.clone())?;
+            for frame in 0..context {
+                let t = f64::from(frame) / f64::from(settings.fps);
+                host.prepare_oidn3(settings, &input.shot.output.temporal, frame, t)?;
+                host.prepare_shot(&mut input, settings, t, None)?;
+                host.converge(settings, frame)?;
+            }
+            renderer = Some(host);
+        }
+        let mut png = png_frames::PngFrames::default();
+        for (&frame, path) in indices.iter().zip(&files) {
+            let t = f64::from(frame) / f64::from(settings.fps);
+            let exr = path.with_extension("exr");
+            let guide = path.with_extension("aov");
+            if settings.denoise != Denoise::Oidn3Temporal && reusable(path, settings.size)
+                && (settings.format != Format::Exr || reusable(&exr, settings.size))
+                && (!settings.aovs || quality::guide_valid(&guide, settings.size))
+            {
+                progress(json!({"event":"reused","frame":frame,"t":t,"path":path}));
+                tracker.skip();
+                continue;
+            }
+            if renderer.is_none() {
+                progress(json!({"event":"worker","pid":std::process::id()}));
+                renderer = Some(report::renderer(settings, tracker.clone())?);
+            }
+            let tick = Instant::now();
+            let renderer = renderer.as_mut().unwrap();
+            renderer.prepare_oidn3(settings, &input.shot.output.temporal, frame, t)?;
+            renderer.prepare_shot(&mut input, settings, t, None)?;
+            let job = if settings.format == Format::Png {
+                renderer.render_png_frame(settings, frame, args.png_compression)?
+            } else {
+                png_frames::with_exr(renderer, settings, frame, &exr, args.png_compression)?
+            };
+            warnings::emit_file(renderer.graph_warnings(&graph_targets), &mut seen_warnings);
+            if settings.aovs {
+                let write_guide = quality::capture_guide(&renderer.render)?;
+                lifetime::publish(|| write_guide(&guide))?;
+            }
+            png.submit(frame, path, job, tick, settings)?;
+        }
+        png.flush(settings)?;
+        return Ok(());
+    }
+
+    fs::create_dir_all(&directory).map_err(|e| encode::failure(e.to_string()))?;
+    let _lock = lock(&directory.join("supervisor.lock"), false)?;
+    lifetime::publish(|| {
+        verify_manifest(&directory, &manifest, true)?;
+        input.write_credits(&directory.join("credits.txt"))
+    })?;
+    progress(
+        json!({"event":"plan","frames":directory,"preset":input.shot.output.preset,
+            "settings":settings,"traceSize":settings.trace_size(),"cost":input.estimate(settings,count,[first,last])}),
+    );
+    warnings::emit_file(
+        crate::temporal::fallback(settings.denoise, "/output/denoise"),
+        &mut seen_warnings,
+    );
+    drop(input);
+    worker::run(deadline)?;
+    if let Some(path) = &args.contact_sheet {
+        encode::contact_sheet(&files, path)?;
+        progress(json!({"event":"contactSheet","path":path}));
+    }
+    if encode::encode(
+        &files,
+        &args.output,
+        Rate {
+            fps: settings.fps,
+            stride: settings.stride,
+        },
+    )? {
+        progress(
+            json!({"event":"encoded","path":args.output,"frames":files.len(),"elapsedMs":ms(started)}),
+        );
+    } else {
+        let message = "ffmpeg was unavailable. PNG frames are ready to encode.";
+        eprintln!("{message}");
+        progress(json!({"event":"sequence","path":directory,"message":message}));
+    }
+    Ok(())
+}
+
+fn temporal_sequence(
+    input: &mut Input,
+    settings: Settings,
+    directory: &Path,
+    first: u32,
+    last: u32,
+    count: u32,
+    compression: api::PngCompression,
+) -> Result<()> {
+    let mut missing = std::collections::BTreeSet::new();
+    for i in first..=last {
+        let path = frame_path(directory, i);
+        if reusable(&path, settings.size)
+            && (settings.format != Format::Exr
+                || reusable(&path.with_extension("exr"), settings.size))
+            && (!settings.aovs || quality::guide_valid(&path.with_extension("aov"), settings.size))
+        {
+            progress(json!({"event":"reused","frame":i,"path":path}));
+        } else {
+            missing.insert(i);
+        }
+    }
+    let Some(&start) = missing.first() else {
+        return Ok(());
+    };
+    progress(json!({"event":"worker","pid":std::process::id()}));
+    let tracker = report::Tracker::new(0);
+    let mut renderer = report::renderer(settings, tracker.clone())?;
+    let config = input.shot.output.temporal.clone();
+    // Pin automatic selection to the same scene even when resuming mid-shot.
+    let auto = config.reflection_motion == api::ReflectionMotionRequest::Auto;
+    if auto {
+        renderer.prepare_shot(input, settings, 0., None)?;
+    }
+    let filter = config.start(&renderer, false)?;
+    let latency = filter.latency();
+    let end = missing
+        .last()
+        .unwrap()
+        .saturating_add(latency)
+        .min(count - 1);
+    let targets = input.prepared.material_graph_targets(&input.shot);
+    let mut seen = HashSet::new();
+    let mut png = png_frames::PngFrames::default();
+    let mut publish = |frame: api::OfflineFrame| -> Result<()> {
+        if !missing.contains(&frame.index) { return Ok(()); }
+        let tick = Instant::now();
+        let path = frame_path(directory, frame.index);
+        let job = crate::temporal::encode_png_async(&frame, compression)?;
+        if settings.format == Format::Exr {
+            let exr = crate::temporal::encode(&frame, Format::Exr)?;
+            lifetime::publish(|| encode::atomic_bytes(&path.with_extension("exr"), |file| file.write_all(&exr))
+                .map_err(|e| encode::failure(e.to_string())))?;
+        }
+        png.submit(frame.index, &path, job, tick, settings)
+    };
+    // Prime motion one frame earlier, but keep the shot length fixed for budget selection on resume.
+    let begin = if input.shot.output.preset.is_some() { 0 } else { start.saturating_sub(latency + 1) };
+    let mut stream = filter.begin_bounded(&renderer.render, begin, count).map_err(crate::temporal::gpu)?;
+    tracker.set_total(end - begin + 1);
+    for i in begin..=end {
+        if i != 0 || !auto {
+            let time = f64::from(i) / f64::from(settings.fps);
+            renderer.prepare_shot(input, settings, time, None)?;
+        }
+        renderer.converge(settings, i)?;
+        if config.cuts_at(
+            i,
+            (f64::from(i) - 1.) / f64::from(settings.fps),
+            f64::from(i) / f64::from(settings.fps),
+        ) {
+            stream.reset();
+        }
+        let ready = crate::temporal::push(&mut stream)?;
+        if i == begin {
+            let plan = config.device_plan(&stream, &renderer.render);
+            progress(plan.clone());
+            verify_window(directory, &plan["temporal"]["selected"])?;
+        }
+        warnings::emit_file(renderer.graph_warnings(&targets), &mut seen);
+        if settings.aovs && missing.contains(&i) {
+            let guide = quality::capture_guide(&renderer.render)?;
+            lifetime::publish(|| guide(&frame_path(directory, i).with_extension("aov")))?;
+        }
+        if let Some(frame) = ready {
+            publish(frame)?;
+        }
+    }
+    while let Some(frame) = crate::temporal::flush(&mut stream)? {
+        publish(frame)?;
+    }
+    png.flush(settings)
+
+}
+
+#[cfg(test)]
+mod tests;

@@ -191,3 +191,63 @@ fn sampling_henyey_greenstein_phase(cosine: f32, anisotropy: f32) -> f32 {
         / (denominator * sqrt(denominator));
 }
 `;
+
+// Batched native dispatches advance the camera sequence independently per pixel.
+export const haltonWgsl = /* wgsl */ `
+fn halton(indexIn: u32, base: u32) -> f32 {
+  var index = indexIn;
+  var factor = 1.0;
+  var result = 0.0;
+  while (index > 0u) {
+    factor /= f32(base);
+    result += factor * f32(index % base);
+    index /= base;
+  }
+  return result;
+}
+`;
+
+export function cameraJitterWgsl(size: string, indexedRandom: boolean): string {
+  return /* wgsl */ `  if (SAMPLING_PATTERN == 0 || SAMPLING_PATTERN == 1) {
+    jitter = (sample2D(CAMERA_PIXEL) - 0.5) / ${size};
+  }${indexedRandom ? ` else if (SAMPLING_PATTERN == 2) {
+    jitter = (vec2f(halton(pixelSampleIndex, 2u), halton(pixelSampleIndex, 3u)) - 0.5) / ${size};
+  }` : ''}`;
+}
+
+export function cameraSampleWgsl(pixel: string, size: string, options: {
+  indexedRandom: boolean; preview: boolean; pixelOffset: boolean; sampleWhen?: string;
+}) {
+  const initialize = `  rng_initialize(${pixel}, i32(pixelSampleIndex ^ sampleHash(rtUniform.sequenceSeed)));`;
+  // With a combined inverse view-projection, merging normalized offsets
+  // changes ray rounding on Metal and moves narrow specular highlights.
+  // Separate projection and view transforms retain their original rounding.
+  if (options.preview && options.pixelOffset && !options.sampleWhen) return /* wgsl */ `${initialize}
+  var offset: vec2f;
+  if (hasPreviewJitter()) {
+    offset = previewPixelOffset(u32(outNormal[idx].a), ${size});
+  } else {
+    offset = sample2D(CAMERA_PIXEL) - .5;
+  }
+  jitter = offset / ${size};`;
+  const jitter = cameraJitterWgsl(size, options.indexedRandom);
+  if (!options.preview) return jitter + '\n' + initialize;
+  return /* wgsl */ `  if (!hasPreviewJitter()${options.sampleWhen ? ' && ' + options.sampleWhen : ''}) {
+${jitter}
+  }
+${initialize}
+  if (hasPreviewJitter()) {
+    jitter = previewSampleOffset(u32(outNormal[idx].a), ${size});
+  }`;
+}
+
+export const lensSamplingWgsl = /* wgsl */ `fn sampleCircle(ip: vec2f) -> vec2f {
+  let p = 2.0 * ip - 1.0;
+  let greater = abs(p.x) > abs(p.y);
+  let r = select(p.y, p.x, greater);
+  let theta = select(PI * (0.5 - 0.25 * p.x / p.y), 0.25 * PI * p.y / p.x, greater);
+  return r * vec2f(cos(theta), sin(theta));
+}
+
+
+`;

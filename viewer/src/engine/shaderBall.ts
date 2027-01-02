@@ -430,11 +430,8 @@ function assemble(name: string, parts: Part[], materialX?: Record<string, string
   return { name, root, animations: [], materialX, revoke() {} };
 }
 
-/** Material test model: a hollow ball with a port and a core. */
-export const createShaderBall = (): LoadedModel => assemble('Shader ball', ball(1.38, 'Material'));
-
 /**
- * Material test set: a panelled cube, the shader ball, a draped cloth and a
+ * Material test set: a panelled cube, a shader ball, a draped cloth and a
  * knot, in a shallow arc. Each has its own material and opens with a bundled
  * sample that suits its shape.
  */

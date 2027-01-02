@@ -61,9 +61,8 @@ camera.position.set(0, 2.4, 6); camera.lookAt(0, 0.3, -0.3);
 const controls = new OrbitControls(camera, canvas);
 controls.target.set(0, .3, -.3); controls.update();
 
-// Uses WebGPU when available and WebGL 2 otherwise; add ?webgl to the URL to
-// force the WebGL 2 backend.
-const engine = new Engine({canvas, backend: new URLSearchParams(location.search).has('webgl') ? 'webgl' : 'auto'});
+// Requires WebGPU.
+const engine = new Engine({canvas});
 const displaySettings: DisplaySettings = {toneMapping: 'agx', toneMappingExposure: 1};
 Object.assign(engine.display, displaySettings);
 // Add ?overlay to see a display-only GPU crosshair, also included in PNG export.

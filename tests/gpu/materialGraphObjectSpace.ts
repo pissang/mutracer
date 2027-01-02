@@ -22,7 +22,7 @@ Object.assign(window,{runBenchmark:async()=>{
    await fetch(`/evidence/${backend}-object-${category}.f32`,{method:'POST',body:image});// The WebGPU reference stores vertex colors in RGB8; include its half-step
    // (0.5/255) plus one F16 output step (1/2048), independently of graph math.
    const tolerance=backend==='webgpu'&&position?0.5/255+1/2048:0.002;
-   rows.push({category,maxError,tolerance,referenceEncoding:backend==='webgpu'?'RGB8 vertex colors / F16 output':'Float32 vertex colors / F16 output',passed:maxError<=tolerance});
+   rows.push({category,maxError,tolerance,referenceEncoding:'RGB8 vertex colors / F16 output',passed:maxError<=tolerance});
   }finally{render.dispose();engine.dispose();}
  }
  return{backend,rows,passed:rows.every(r=>r.passed)};

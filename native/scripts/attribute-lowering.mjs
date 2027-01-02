@@ -2,7 +2,7 @@ import {readFileSync, writeFileSync} from 'node:fs';
 import {resolve} from 'node:path';
 import ts from 'typescript';
 
-export function lowerConcreteAccess(stage, entry) {
+export function lowerConcreteAccess(stage, entry, writeSource = writeFileSync) {
   // TypeScript canonicalizes Windows source-file names to forward slashes.
   stage = resolve(stage).replaceAll('\\', '/');
   entry = resolve(stage, entry).replaceAll('\\', '/');
@@ -62,7 +62,7 @@ export function lowerConcreteAccess(stage, entry) {
       if (!kept.length && !node.importClause.name) return undefined;
       return f.updateImportDeclaration(node, node.modifiers, f.updateImportClause(node.importClause, node.importClause.isTypeOnly, node.importClause.name, f.updateNamedImports(node.importClause.namedBindings, kept)), node.moduleSpecifier, node.attributes);
     }).filter(Boolean);
-    if (changed) writeFileSync(file.fileName, ts.createPrinter().printFile(f.updateSourceFile(transformed.transformed[0], statements)));
+    if (changed) writeSource(file.fileName, ts.createPrinter().printFile(f.updateSourceFile(transformed.transformed[0], statements)));
     transformed.dispose();
   }
   writeFileSync(resolve(stage, 'numeric-access.json'), JSON.stringify(summary, null, 2));

@@ -49,8 +49,45 @@ pub mod header {
     pub const MATERIAL_AOV_IDS: usize = 25;
     pub const ENVIRONMENT_SETTINGS: usize = 26;
     pub const GROUNDED_BACKGROUND: usize = 27;
-    pub const RESERVED_END: usize = 28;
+    pub const VOLUMES: usize = 28;
+    pub const ENVIRONMENT_GRAPH: usize = 29;
+    pub const CAMERA_GRAPH: usize = 30;
+    pub const RESERVED_END: usize = 31;
     pub const WORDS: usize = 32;
+}
+pub mod volume_light {
+    pub const DEFAULT: usize = 2;
+    pub const MAX: usize = 4;
+    pub const SHIFT: usize = 26;
+    pub const MASK: usize = 469762048;
+}
+pub mod volume {
+    pub const MIN: usize = 0;
+    pub const MAX: usize = 3;
+    pub const COLOR: usize = 6;
+    pub const DENSITY: usize = 9;
+    pub const ANISOTROPY: usize = 10;
+    pub const SHAPE: usize = 11;
+    pub const HAS_TRANSFORM: usize = 12;
+    pub const TRANSFORM: usize = 13;
+    pub const HEIGHT_FALLOFF: usize = 29;
+    pub const HAS_BASE_HEIGHT: usize = 30;
+    pub const BASE_HEIGHT: usize = 31;
+    pub const EDGE_FADE: usize = 32;
+    pub const HAS_NOISE: usize = 33;
+    pub const SIZE: usize = 34;
+    pub const OCTAVES: usize = 37;
+    pub const COVERAGE: usize = 38;
+    pub const SOFTNESS: usize = 39;
+    pub const OFFSET: usize = 40;
+    pub const WARP: usize = 43;
+    pub const RESERVED: usize = 44;
+    pub const WORDS: usize = 48;
+}
+pub mod volume_table {
+    pub const COUNT: usize = 0;
+    pub const DATA: usize = 1;
+    pub const WORDS: usize = 385;
 }
 pub mod geometry {
     pub const VERTEX_COUNT: usize = 0;
@@ -241,8 +278,12 @@ pub mod packet_entry {
     pub const BYTE_OFFSET: usize = 7;
     pub const WORDS: usize = 8;
 }
+pub mod volume_shape {
+    pub const BOX: usize = 0;
+    pub const ELLIPSOID: usize = 1;
+}
 pub mod version {
-    pub const SCENE: usize = 8;
+    pub const SCENE: usize = 9;
     pub const RESOURCE_PACKET: usize = 1;
     pub const RESOURCE_WRITES: usize = 3;
     pub const TARGET_PACKET: usize = 4;
@@ -304,9 +345,25 @@ pub mod format {
     pub const R32_FLOAT: usize = 3;
     pub const RG32_FLOAT: usize = 4;
 }
+pub mod frame_input_binding {
+    pub const PIXELS: usize = 4;
+    pub const BACKGROUND_MOTION: usize = 5;
+    pub const CORRESPONDENCE: usize = 6;
+}
+pub mod viewport {
+    pub const CAPTURE_VARIANT: usize = 32;
+    pub const GUIDE_RULE: usize = 2;
+    pub const RECORD_VECTORS: usize = 2;
+    pub const AOV_MASK: usize = 1073743452;
+    pub const CENTER_BYTES: usize = 32;
+    pub const PRIMARY_BYTES: usize = 32;
+    pub const JITTER_BIT: usize = 2147483648;
+    pub const SINGLE_SAMPLE_BIT: usize = 536870912;
+}
 pub mod ray_uniform {
     pub const OUTPUT_SIZE: usize = 0;
     pub const SAMPLE_COUNT: usize = 8;
+    pub const REFLECTED_METAL_GUIDES: usize = 12;
     pub const SCALE_OFFSET: usize = 16;
     pub const LIGHTS_COUNT: usize = 32;
     pub const TRANSMISSIVE_OUTPUT_ALPHA_MIN: usize = 36;
@@ -339,7 +396,11 @@ pub mod ray_uniform {
     pub const ENVIRONMENT_ROTATION: usize = 176;
     pub const BACKGROUND_MAP_TRANSFORM: usize = 240;
     pub const BACKGROUND_MAP_ROTATION: usize = 256;
+    pub const VOLUME_COUNT: usize = 320;
+    pub const VOLUME_RECORDS: usize = 336;
     pub const BYTES: usize = 320;
+    pub const VOLUME_BYTES: usize = 1104;
+    pub const TRACKING_BYTES: usize = 1488;
 }
 pub mod uniform_size {
     pub const CAMERA_BYTES: usize = 144;
@@ -348,8 +409,51 @@ pub mod uniform_size {
 pub mod hwrt_binding {
     pub const ACCELERATION: usize = 4;
     pub const INDICES: usize = 5;
+    pub const PROBE: usize = 4;
+    pub const MISS: usize = 10;
     pub const DIAGNOSTIC: usize = 7;
     pub const PATH_PARAMETERS: usize = 8;
+}
+pub(crate) mod light_sampling {
+    pub const ALIAS: usize = 4096;
+    pub const TREE: usize = 8192;
+}
+pub(crate) mod continuation {
+    pub const TARGET_PACKET: usize = 7;
+    pub const QUERY_LAYERS: usize = 32;
+    pub const BOX: usize = 64;
+    pub const COMPACT: usize = 128;
+    pub const COUNT: usize = 256;
+    pub const SURFACE: usize = 512;
+    pub const PROBE: usize = 1024;
+    pub const ON: usize = 2048;
+    pub const MATERIAL: usize = 16384;
+    pub const SPATIAL_GUIDES: usize = 32768;
+    pub const GRAPH_MIB: usize = 128;
+    pub const GRAPH_MAX_MIB: usize = 2048;
+    pub const GRAPH_HEADER: usize = 176;
+    pub const GRAPH_RECEIPT: usize = 48;
+    pub const GRAPH_STRIDE: usize = 816;
+    pub const GRAPH_MIN_STRIDE: usize = 192;
+    pub const GRAPH_BLOCK: usize = 64;
+    pub const GRAPH_WAVES: usize = 211;
+    pub const PROBE_GROUPS: usize = 2048;
+    pub const PROBE_WORDS: usize = 4;
+    pub const LIVE: usize = 0;
+    pub const ELIGIBLE: usize = 1;
+    pub const MEDIUM: usize = 2;
+    pub const TAIL: usize = 3;
+    pub const BINDING: usize = 15;
+    pub const BYTES: usize = 67108768;
+    pub const ARGS: usize = 12;
+    pub const DRAW_ARGS: usize = 16;
+    pub const RESUME_WIDTH: usize = 1024;
+    pub const STRIDE: usize = 128;
+    pub const HEADER: usize = 32;
+    pub const DEFAULT_MIB: usize = 64;
+    pub const CAPACITY: usize = 524287;
+    pub const EDGE: usize = 8;
+    pub const SURVEY_HEIGHT: usize = 4;
 }
 pub mod group {
     pub const SCENE: usize = 0;

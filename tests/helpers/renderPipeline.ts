@@ -5,7 +5,7 @@ import type {AovKind} from '../../src/renderer/aov.js';
 import type { Scene } from '../../src/scene/Scene';
 import type { RenderPipeline, RenderTarget, TraceSettings } from '../../src/renderer/renderPipeline';
 
-export function renderFixture(options: {tiles?: number; fits?: boolean; backend?: 'webgpu' | 'webgl'; frameTimeMs?: number} = {}) {
+export function renderFixture(options: {tiles?: number; fits?: boolean; backend?: 'webgpu'; frameTimeMs?: number} = {}) {
   const operations: {id: string; kind: string; camera?: Camera; cap?: number}[] = [];
   const targets: RenderTarget[] = [];
   let active = '';
@@ -19,7 +19,7 @@ export function renderFixture(options: {tiles?: number; fits?: boolean; backend?
       let sequenceOffset = 0, variance = false, samplesPerBatch = 0;
       let callback = (_count: number, _first: boolean, _time: number) => {};
       const target = {
-        label, invalidateDenoisedOutput: vi.fn(), configure: vi.fn((settings: TraceSettings) => {
+        label, setReconstructedHDR: vi.fn(), invalidateDenoisedOutput: vi.fn(), configure: vi.fn((settings: TraceSettings) => {
           if (JSON.stringify(enabled) !== JSON.stringify(settings.aovs ?? []) || aovCap !== (settings.aovSamples ?? 16)) aovSamples = 0;
           enabled = [...(settings.aovs ?? [])]; aovCap = settings.aovSamples ?? 16;
         }), synchronizeBackground: vi.fn(),
@@ -34,7 +34,7 @@ export function renderFixture(options: {tiles?: number; fits?: boolean; backend?
         }),
         get presentationComplete() { return complete; }, get presentationDenoised() { return false; },
         canCompleteSampleWithin: vi.fn(() => options.fits ?? true),
-        trace: vi.fn((camera: Camera, cap: number) => {
+        trace: vi.fn((camera: Camera, cap: number): ReturnType<RenderTarget['trace']> => {
           if (active !== label) throw new Error('Wrong active target');
           operations.push({id: label, kind: 'draw', camera: camera.clone(), cap});
           first = false;
@@ -45,6 +45,7 @@ export function renderFixture(options: {tiles?: number; fits?: boolean; backend?
         }),
         present: vi.fn(() => { if (active !== label) throw new Error('Wrong present target'); operations.push({id: label, kind: 'present'}); }),
         readPresentation: vi.fn(async () => ({width, height, data: new Float32Array(width * height * 4).fill(.5)})),
+        setRenderFinished: vi.fn(),
         restartSamples: vi.fn(() => { samples = 0; first = true; partial = 0; aovSamples = 0; }),
         setSize: vi.fn((w: number, h: number) => {width = w; height = h;}),
         getMemory: () => ({width, height, bytes: width * height * 16}),
@@ -68,7 +69,7 @@ export function renderFixture(options: {tiles?: number; fits?: boolean; backend?
   };
   const canvas = {width: 800, height: 600} as HTMLCanvasElement;
   const engine = new Engine({canvas});
-  const state = engine as unknown as {_pipeline: RenderPipeline; _info: {backend: 'webgpu' | 'webgl'}; _gpuDevice?: GPUDevice};
+  const state = engine as unknown as {_pipeline: RenderPipeline; _info: {backend: 'webgpu'}; _gpuDevice?: GPUDevice};
   state._pipeline = pipeline; state._info = {backend: options.backend ?? 'webgpu'};
   if (state._info.backend === 'webgpu') state._gpuDevice = {queue: {onSubmittedWorkDone: async () => {}}} as GPUDevice;
   vi.spyOn(engine, 'init').mockResolvedValue({backend: state._info.backend, adapterName: 'fake', limits: {maxTextureArrayLayers: 1, maxTextureDimension2D: 8192}});

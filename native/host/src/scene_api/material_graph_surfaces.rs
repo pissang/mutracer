@@ -233,22 +233,27 @@ fn check_opacity_and_lit(use_graph: bool) {
                 "{backend:?}/{name}: coverage {coverage} shadow {shadow}"
             );
             results.push(serde_json::json!({"name":name,"maxError":max_error,"coverageDifference":coverage,"shadowDifference":shadow}));
-            // Lit emission uses the same explicit constant-material fallback.
+            // Check that graph radiance overrides a dimmer fallback, then
+            // match the proposal weight before the pixel-for-pixel comparison.
             let m = scene.material_mut(blocker).unwrap();
             m.values.alpha_mode = 1;
             m.values.opacity = 1.;
             m.values.emission_strength = 1.;
             m.values.emission = [0.2; 3];
             m.graph = use_graph.then(|| emission_graph(0.9, false));
+            let dim_proposal = settle(&scene);
+            assert!(engine.diagnostics().material_graphs.is_empty());
+            scene.material_mut(blocker).unwrap().graph = None;
+            let fallback = settle(&scene);
+            if use_graph {
+                assert!(dim_proposal.iter().zip(&fallback).any(|(a, b)| a - b > 0.5));
+            }
+            let m = scene.material_mut(blocker).unwrap();
+            m.values.emission = [0.9; 3];
+            m.graph = use_graph.then(|| emission_graph(0.9, false));
             let lit = settle(&scene);
-            assert_eq!(
-                engine
-                    .diagnostics()
-                    .material_graphs
-                    .iter()
-                    .any(|d| d.code == "unsupported-emission-graph"),
-                use_graph
-            );
+            assert!(engine.diagnostics().material_graphs.is_empty());
+            assert!(lit.iter().zip(&fallback).any(|(a, b)| a - b > 0.5));
             scene.material_mut(blocker).unwrap().graph = None;
             let reference = settle(&scene);
             let differences = lit
@@ -277,7 +282,7 @@ fn check_opacity_and_lit(use_graph: bool) {
             }
             assert_eq!(
                 differences, 0,
-                "{backend:?}/{name} lit fallback: {differences} components, max error {lit_error}"
+                "{backend:?}/{name} lit reference: {differences} components, max error {lit_error}"
             );
         }
         if let Some(path) = &destination {
@@ -291,7 +296,7 @@ fn check_opacity_and_lit(use_graph: bool) {
 }
 #[test]
 #[ignore = "requires a real GPU; run separately"]
-fn material_graph_gpu_transport_fallback_matches_constant_material() {
+fn material_graph_gpu_transport_matches_graph_material() {
     use crate::api::{
         Backend, Camera, CausticSettings, ConvergeOptions, Engine, EngineOptions, PixelKind,
         Render, RenderSettings, RenderSize,
@@ -364,12 +369,7 @@ fn material_graph_gpu_transport_fallback_matches_constant_material() {
             render.converge(ConvergeOptions::new(4)).unwrap();
             let actual = render.read_pixels(PixelKind::Hdr).unwrap().data;
             assert!(
-                engine
-                    .diagnostics()
-                    .renders
-                    .iter()
-                    .flat_map(|r| &r.material_graphs)
-                    .any(|d| d.code == "unsupported-transport"),
+                engine.diagnostics().material_graphs.is_empty(),
                 "{backend:?}/{photons}: {:?}",
                 engine.diagnostics().material_graphs
             );
@@ -385,8 +385,8 @@ fn material_graph_gpu_transport_fallback_matches_constant_material() {
                 .map(|(a, b)| (a - b).abs())
                 .fold(0f32, f32::max);
             assert!(
-                max_error < 0.003,
-                "{backend:?}/photon={photons}: {max_error}"
+                max_error > 0.003,
+                "graph color was not applied for {backend:?}/photon={photons}: {max_error}"
             );
             eprintln!("GRAPH_TRANSPORT {backend:?}/photon={photons}: {max_error}");
         }

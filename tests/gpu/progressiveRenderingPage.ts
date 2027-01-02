@@ -2,7 +2,7 @@ import { Camera, Mesh, OpenPBRMaterial, Engine, SphereLight, createSphereGeometr
 import { measureProgressiveSwitches, measureRenderLoopSwitches } from './progressiveRendering.js';
 
 const renderer = new Engine({ canvas: document.getElementById('main') as HTMLCanvasElement,
-  backend: new URLSearchParams(location.search).has('webgl') ? 'webgl' : 'auto' });
+  backend: 'webgpu' });
 const camera = new Camera({ projection: 'perspective' });
 camera.position = [0, 0, 4]; camera.lookAt([0, 0, 0]);
 const light = new SphereLight({ intensity: 30 });

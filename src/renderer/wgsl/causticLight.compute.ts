@@ -15,15 +15,19 @@ import sampling from './chunks/sampling.wgsl.js';
 import {createOpenPbrBsdfWgsl} from './chunks/openPbrBsdf.wgsl.js';
 import {createSampleLightWgsl} from './chunks/sampleLight.wgsl.js';
 import uv from './chunks/uvProjection.wgsl.js';
-import {causticPartitionWGSL} from './chunks/caustics.wgsl.js';
-import {wgpuShaderPreamble} from '../wgpuShaderSource.js';
+import {volumeExtinctionWgsl} from './chunks/volume.wgsl.js';
+import {causticFogWgsl, causticPartitionWGSL} from './chunks/caustics.wgsl.js';
+import {wgpuShaderPreamble, volumeShaderMode} from '../wgpuShaderSource.js';
 import {WGPU_SCENE_FEATURE_BITS} from '../WGPUSceneFeatures.js';
 
 export const CAUSTIC_UNIFORM_BYTES = 112;
-export const causticUnitRandomWgsl = /* wgsl */ `
-  fn causticUnitRandom(value:f32)->f32 {
-    return clamp((value-EPS)/(1.0-2.0*EPS),0.0,0.99999994);
-  }
+export const causticEmissionRandomWgsl = (fullRange: boolean) => /* wgsl */ `
+fn causticEmission1D(dim: u32) -> f32 {
+  return ${fullRange ? 'sample1D(dim)' : 'EPS + (1.0 - 2.0 * EPS) * sample1D(dim)'};
+}
+fn causticEmission2D(dim: u32) -> vec2f {
+  return ${fullRange ? 'sample2D(dim)' : 'EPS + (1.0 - 2.0 * EPS) * sample2D(dim)'};
+}
 `;
 
 // Preserve the dormant R1 uniform slot and shader spelling for source parity.
@@ -40,8 +44,11 @@ export function causticLightCompute(
   independentTextures = false,
   analyticLightStorage = false,
   materialHooks: MaterialShaderHooks = {},
-  emissiveInstanceIndices = false
+  emissiveInstanceIndices = false,
+  samplingEntry?: string,
+  cameraOutput: 'atomic' | 'record' = 'atomic'
 ) {
+  const hasVolumes = !!constants.HAS_VOLUMES;
   const frames = !!constants.USE_ANISOTROPY_DIRECTIONS || !!constants.USE_COAT_NORMAL_FRAMES,
     coat = !!constants.USE_COAT_NORMAL_FRAMES;
   return (
@@ -51,7 +58,7 @@ ${Object.keys(WGPU_SCENE_FEATURE_BITS)
   .map((name) => `const ${name} = ${!!constants[name]};`)
   .join('\n')}
 ${common}
-${core({materialHooks, independentTextures, compactVertices, analyticLightStorage, hasAnisotropyDirections: frames, hasCoatNormals: coat, caustics: true})}
+${core({hasVolumes, hasVolumeNoise: volumeShaderMode(constants) === 'tracking', materialHooks, independentTextures, compactVertices, analyticLightStorage, hasAnisotropyDirections: frames, hasCoatNormals: coat, caustics: true})}
 ${uv}
 ${createMaterialBufferWgsl({materialHooks, independentTextures, hasAnisotropyDirections: frames, hasCoatNormals: coat, caustics: true})}
 ${intersect({
@@ -70,7 +77,7 @@ ${env}
 ${sampling}
 ${spectrumWgsl}
 ${createOpenPbrBsdfWgsl(frames, coat, materialHooks)}
-${createSampleLightWgsl(emissiveInstanceIndices)}
+${createSampleLightWgsl(emissiveInstanceIndices, false, false, false, !!materialHooks.environment)}
 ${background.replace(
   /\b(?:USE_BACKGROUND|USE_BACKGROUND_MAP|USE_GROUNDED_BACKGROUND)\b/g,
   (name) =>
@@ -78,7 +85,7 @@ ${background.replace(
       {USE_BACKGROUND: 1, USE_BACKGROUND_MAP: 2, USE_GROUNDED_BACKGROUND: 4}[name]
     }) != 0)`
 )}
-${causticPartitionWGSL(false, false)}
+${causticPartitionWGSL(false, false)}${hasVolumes ? volumeExtinctionWgsl(volumeShaderMode(constants)) + causticFogWgsl : ''}
 ${adjoint}
   struct CausticLightUniform {
     casterSphere: vec4f,
@@ -112,20 +119,8 @@ ${
 `
 }
   @group(3) @binding(2) var causticDistribution:texture_2d<f32>;
-  // Geometric emission PDFs assume the full disk/cone/area support. The generic
-  // BSDF sampler contracts randoms by EPS; undo that contraction for these warps.
-${causticUnitRandomWgsl}
-fn causticEmission1D(dim:u32)->f32{return ${
-      fullEmissionRandom ? 'causticUnitRandom(sample1D(dim))' : 'sample1D(dim)'
-    }
-  ;
-}
-fn causticEmission2D(dim:u32)->vec2f {
-  let value=sample2D(dim);
-  return
-${fullEmissionRandom ? 'vec2f(causticUnitRandom(value.x),causticUnitRandom(value.y))' : 'value'}
-  ;
-}
+  // The diagnostic can restore the old clipped emission draws for comparisons.
+${causticEmissionRandomWgsl(fullEmissionRandom)}
 fn causticLoad(i:u32)->vec4f {
   let width=textureDimensions(causticDistribution).x;
   return textureLoad(causticDistribution,vec2i(vec2u(i%width,i/width)),0);
@@ -279,8 +274,9 @@ ${
       return;
     }
     var shadow:Ray;
-    initRay(&shadow,si.position+EPS*direction,direction);
-    if(intersectSceneShadow(shadow,sqrt(distanceSquared)-2.0*EPS,si.triangleIndex,si.instanceIndex)) {
+    let origin = offsetSurfaceRay(si.position, si.faceNormal, direction, incoming.o);
+    initRay(&shadow, origin, direction);
+    if(intersectSceneShadow(shadow, sqrt(distanceSquared) - dot(origin - si.position, direction), si.triangleIndex, si.instanceIndex)) {
       return;
     }
     var m=material;
@@ -306,19 +302,21 @@ ${
   }
   let importance=caustic.cameraScale*rtUniform.outputSize.x*rtUniform.outputSize.y /
   select(max(distanceSquared*cameraCosine*cameraCosine*cameraCosine,1e-12),1.0,caustic.orthographic!=0u);
-  let transmittance=exp(-extinction*sqrt(distanceSquared));
+  let transmittance=exp(-extinction*sqrt(distanceSquared))${hasVolumes ? ' * causticFog(si.position, direction, sqrt(distanceSquared), false, si.volumeSuppressed)' : ''};
   let value=flux*transmittance*response*causticAdjoint(-incoming.d,direction,normal,si.faceNormal)*importance/f32(caustic.photonCount);
   let pixel=vec2u(film*rtUniform.outputSize);
   let index=(pixel.x+pixel.y*u32(rtUniform.outputSize.x))*3u;
-  causticAtomicAdd(index,value.x);
+${cameraOutput === 'record'
+    ? '  mtLightRecord = vec4u(index,bitcast<vec3u>(value));'
+    : `  causticAtomicAdd(index,value.x);
   causticAtomicAdd(index+1u,value.y);
-  causticAtomicAdd(index+2u,value.z);
+  causticAtomicAdd(index+2u,value.z);`}
 }
 `
     : ''
 }
-  @compute @workgroup_size(64)
-  fn main(@builtin(global_invocation_id) id:vec3u) {
+  ${samplingEntry ?? `@compute @workgroup_size(64)
+  fn main(@builtin(global_invocation_id) id:vec3u)`} {
     let photonIndex=id.x+id.y*4194240u;
     if(photonIndex>=caustic.photonCount) {
       return;
@@ -427,32 +425,37 @@ ${mode === 'photonMapping' ? 'photonStore(photonIndex,vec4u(0u));' : ''}
     flux*=spectrumRgb(wavelength)/(wavelengthPdf*${SPECTRUM_WAVELENGTH_RANGE}.0);
   }
   var ray:Ray;
-  initRay(&ray,origin+EPS*direction,direction);
+  initRay(&ray, origin + direction * rayRoundoff(origin, targetRadius), direction);
   var chain=0u;
   var singleT=false;
+  var mediumOwner = -1;
   var extinction=vec3f(0.0);
   var scattering=vec3f(0.0);
   var si:SurfaceInteraction;
+  si.triangleIndex = -1;
+  si.instanceIndex = -1;
+  var refracted = false;
   for(var depth=0;
 ${mode === 'photonMapping' ? 'depth<=max(rtUniform.bounces,0)' : 'depth<20'}
   ;
   depth++) {
     samplingBounce=u32(depth);
-    si.triangleIndex=-1;
-    intersectScene(ray,&si,0,true,depth>0);
+    intersectScene(ray, &si, depth, true, refracted, false);
     if(!si.hit) {
       return;
     }
     var m:OpenPbrResolvedMaterial;
     ${materialCall('&m', 'si', materialHooks, true)}
     if(m.alpha<1.0&&causticEmission1D(causticDim(79u))>=m.alpha) {
-      initRay(&ray,si.position+EPS*ray.d,ray.d);
+      ray = continueAlpha(ray, si);
       continue;
     }
     if(m.materialType==SHADOW_CATCHER) {
       return;
     }
-    let segment=distance(ray.o,si.position);
+    let segment=distance(ray.o,si.position);${hasVolumes ? /* wgsl */ `
+    flux *= causticFog(si.position, -ray.d, segment, infinite && chain == 0u, si.volumeSuppressed);
+    if (all(flux == vec3f(0.0))) { return; }` : ''}
     let channel=min(u32(sample1D(bounceDim(MEDIUM_CHANNEL))*3.0),2u);
     if(extinction[channel]>0.0&&any(scattering>vec3f(0.0))) {
       let sampled=-log(max(sample1D(bounceDim(MEDIUM_DISTANCE)),1e-7))/extinction[channel];
@@ -535,13 +538,20 @@ ${
     flux/=m.relativeIor*m.relativeIor;
   }
   // Match PT: a clear solid interface does not replace the active medium.
-  if(transmission&&!m.thinWalled&&m.mediumType>0) {
+  if(transmission&&!m.thinWalled&&m.mediumType>0&&(!m.inside||mediumOwner==si.materialIndex)) {
+    mediumOwner = select(si.materialIndex, -1, m.inside);
     extinction=select(m.mediumExtinction,vec3f(0.0),m.inside);
     scattering=select(m.mediumScattering,vec3f(0.0),m.inside);
   }
-  chain++;
+${hasVolumes ? /* wgsl */ `  if (transmission && !m.thinWalled) {
+    si.volumeSuppressed = !m.inside || mediumOwner >= 0;
+  }
+` : ''}  chain++;
   singleT=chain==1u&&((isCausticT(m)&&transmission)||(isCausticR(m)&&!transmission));
-  initRay(&ray,si.position+EPS*next,next);
+    var originNext = offsetSurfaceRay(si.position, si.faceNormal, next, ray.o);
+    if (transmission) { originNext = transmissionRayOrigin(si.position, next, ray.o); }
+    refracted = transmission;
+    initRay(&ray, originNext, next);
 }
 }
 `

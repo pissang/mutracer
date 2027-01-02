@@ -10,8 +10,8 @@ import {rayTrace,gpu} from './shaderSourceFormattingFixture';
 // WGSL value layouts are compiler inputs, not Metal register counts. A change
 // requires the GPU benchmark described in the linked contributor note.
 const layouts={
-    plain:{OpenPbrResolvedMaterial:[41,272,2],OpenPbrPreparedBsdf:[22,528,0],SurfaceInteraction:[21,192,2],Path:[10,96,5]},
-    frames:{OpenPbrResolvedMaterial:[51,400,4],OpenPbrPreparedBsdf:[25,736,1],SurfaceInteraction:[26,272,2],Path:[10,96,5]}
+    plain:{OpenPbrResolvedMaterial:[41,272,2],OpenPbrPreparedBsdf:[22,528,0],Ray:[4,32,0],SurfaceInteraction:[23,192,2],Path:[11,96,6]},
+    frames:{OpenPbrResolvedMaterial:[51,400,4],OpenPbrPreparedBsdf:[25,736,1],Ray:[4,32,0],SurfaceInteraction:[28,272,2],Path:[11,96,6]}
 };
 const graph=flattenGraph(normalizeGraph(new MaterialGraph({nodes:[
     {id:'uv',category:'texcoord',type:'vector2'},
@@ -31,7 +31,49 @@ describe('megakernel value-layout contracts',()=>{
         const hooks=materialGraphShaderIR([],true,{terminals:Object.keys(terminalTypes),operandLoop:true,indexedResults:indexed,geometryRegisters:indexed},true);
         const declaration=hooks.graph!.declarations.match(/struct MXResult\s*\{[^}]*\}/)![0];
         const result=makeShaderDataDefinitions(declaration).structs.MXResult;
-        expect([Object.keys(result.fields).length,result.size]).toEqual(indexed?[1,432]:[27,208]);
+        expect([Object.keys(result.fields).length,result.size]).toEqual(indexed?[1,464]:[29,224]);
+    });
+    for (const frames of [false,true]) it(`fits fog flags in existing padding (frames=${frames})`,()=>{
+        gpu();
+        const source=rayTrace({hasVolumes:true,hasDisplacement:false,hasAnisotropyDirections:frames,hasCoatNormals:frames});
+        const defs=valueDefinitions(source).structs;
+        const original=makeShaderDataDefinitions(source).structs;
+        for(const name of ['SurfaceInteraction','Path'] as const) {
+            const [members,size,bools]=(frames?layouts.frames:layouts.plain)[name];
+            const fields=Object.values(original[name].fields);
+            expect([fields.length,defs[name].size,fields.filter(f=>'type' in f.type&&f.type.type==='bool').length]).toEqual([members+1,size,bools+1]);
+        }
+        expect(defs.VolumeRecord.size).toBe(96);
+        expect(defs.RayTraceUniform.fields.volumeCount.offset).toBe(320);
+        expect(defs.RayTraceUniform.fields.volumeRecords.offset).toBe(336);
+        expect(defs.RayTraceUniform.size).toBe(1104);
+    });
+    for (const frames of [false,true]) it(`fits the third compact hit weight in padding (frames=${frames})`,()=>{
+        gpu();
+        const materialHooks=materialGraphShaderIR([graph],frames,undefined,false,true,[],{
+            volume:false,coatFrames:frames,compactHit:true
+        });
+        const source=rayTrace({hasDisplacement:false,hasAnisotropyDirections:frames,hasCoatNormals:frames,materialHooks});
+        const si=valueDefinitions(source).structs.SurfaceInteraction;
+        const [members,size]=(frames?layouts.frames:layouts.plain).SurfaceInteraction;
+        expect([Object.keys(si.fields).length,si.size]).toEqual([members+1,size]);
+        expect(si.fields.barycentricZ.offset).toBe(si.fields.mediumType.offset+4);
+    });
+    it('retains the unoffset scattering vertex for spatial light MIS',()=>{
+        gpu();
+        const defs=valueDefinitions(rayTrace({hasDisplacement:false,lightTree:true})).structs;
+        expect([Object.keys(defs.Path.fields).length,defs.Path.size]).toEqual([12,112]);
+    });
+    it('retains only a compact pair for eligible RGB guide kernels',()=>{
+        gpu();
+        const options={hasDisplacement:false,transmissionDenoisingGuides:true};
+        const size=(overrides:object)=>valueDefinitions(rayTrace({...options,...overrides})).structs.RayTraceAuxiliary.size;
+        const original=size({});
+        const paired={pairedTransmissionGuides:true};
+        expect(size(paired)).toBe(original+32);
+        expect(size({...paired,spectral:true})).toBe(original);
+        expect(size({...paired,hasVolumes:true})).toBe(original);
+        expect(size({...paired,materialCapabilities:0})).toBe(original);
     });
     it('accounts for boolean size and alignment in nested value types',()=>{
         gpu();const structs=valueDefinitions('struct Flag { value:bool, }; struct Mixed { flag:Flag, normal:vec3f, };').structs;

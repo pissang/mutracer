@@ -147,14 +147,6 @@ describe('material graph edits', () => {
     expect(material.graph).toBeUndefined();
   });
 
-  it('reports whether WebGL 2 renders the graph through texture slots', () => {
-    const { id } = setup();
-    editor.setGraph(id, new MaterialGraph({ nodes: [image('color', texture())], terminal: { baseColor: { node: 'color' } } }), 'Direct');
-    expect(editor.describe(id)?.graph?.webgl).toBe(true);
-    editor.setGraph(id, new MaterialGraph({ nodes: [{ id: 'n', category: 'noise3d', type: 'color3' }], terminal: { baseColor: { node: 'n' } } }), 'Noise');
-    expect(editor.describe(id)?.graph?.webgl).toBe(false);
-  });
-
   it('replaces a graph with a value preset as one persistent, undoable edit for every variant', async () => {
     const { id, material, source, mesh } = setup();
     const { graph } = skinGraph();

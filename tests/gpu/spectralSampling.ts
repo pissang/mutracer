@@ -6,7 +6,7 @@ import {Engine, Render} from '../../src/main.js';
 import { THREESync } from '../../src/three.js';
 
 async function run() {
-  const backend = location.search.includes('webgl') ? 'webgl' : 'webgpu';
+  const backend = 'webgpu';
   const engine = new Engine({canvas: document.createElement('canvas'), backend});
   const render = new Render(engine, {width: 16, height: 16, bounces: 4, bevel: false});
   const scene = new THREE.Scene();
@@ -56,6 +56,26 @@ async function run() {
       lights[i].color.setRGB(red, red * redGreen + blue * blueGreen, blue);
     }
     await compare(4);
+    const auto = new Render(engine, {width: 16, height: 16, directLightCandidates: 'auto'});
+    try {
+      const checkCounts = (expected: number) => {
+        if (auto.effectiveDirectLightCandidates !== (expected) ||
+            render.effectiveDirectLightCandidates !== (16) ||
+            auto.directLightCandidates !== 'auto' || render.directLightCandidates !== 100) {
+          throw new Error('Light candidate settings or effective counts leaked between renders');
+        }
+      };
+      render.directLightCandidates = 100;
+      await auto.converge({samples: 1});
+      await render.converge({samples: 1});
+      checkCounts(4);
+      scene.remove(...lights);
+      scene.add(new THREE.DirectionalLight());
+      sync.update(); engine.update();
+      await render.converge({samples: 1});
+      await auto.converge({samples: 1});
+      checkCounts(1);
+    } finally { auto.dispose(); }
     return {backend, passed: true, results};
   } finally {
     render.dispose(); sync.dispose(); engine.dispose();

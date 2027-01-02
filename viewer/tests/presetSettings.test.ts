@@ -28,10 +28,13 @@ it('applies example render choices on fresh loads, preserves restored settings a
 });
 
 it('restores the display only when leaving an example that stored a look',()=>{
- const display={toneMapping:'agx',exposure:1,bloomIntensity:0,bloomThreshold:1,bloomRadius:0.6} as const;
+ const display={toneMapping:'agx',agxContrast:1,exposure:1,contrast:1,saturation:1,temperature:0,tint:0,vignette:0,bloomIntensity:0,bloomThreshold:1,bloomRadius:0.6} as const;
  const look={toneMapping:'aces',exposure:1.1} as const;
  expect(leavingDisplaySettings(look,undefined,display)).toEqual({toneMapping:'agx',exposure:1});
  expect(leavingDisplaySettings(look,{toneMapping:'cineon'},display)).toEqual({exposure:1});
+ const grade={temperature:-.02,saturation:.9,vignette:.12};
+ expect(leavingDisplaySettings(grade,{saturation:.8},display)).toEqual({temperature:0,vignette:0});
+ expect(presetSettings('example',false,false,defaults,{temperature:.1},grade)).toEqual({...defaults,...grade,temperature:.1});
  expect(leavingDisplaySettings({bounces:12},undefined,display)).toEqual({});
 });
 

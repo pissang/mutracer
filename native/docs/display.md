@@ -6,6 +6,30 @@ render's image with display settings, presents it, and exports RGBA8 or PNG
 `DisplaySettings` / `mt_display_settings` and
 `AovDisplayOptions` / `mt_display_aov_options`.
 
+For Rust animation exports, `Display::encode_png_async` queues GPU readback
+and lossless CPU encoding and returns a `PngEncoding` job. Choose a
+`PngCompression` level and wait for the bytes after scheduling subsequent
+frames. Limit outstanding jobs to control CPU usage and memory.
+
+For SDR AgX, set `DisplaySettings::agx_contrast` in Rust or call
+`mt_display_set_agx_contrast` in C. See [AgX contrast](../../docs/api.md#agx-contrast)
+for the Blender settings and saturation behavior.
+
+## Automatic exposure
+
+Set `DisplaySettings::auto_exposure` to `Some(AutoExposure::default())` or pass
+an initialized `mt_auto_exposure` to `mt_display_set_auto_exposure`.
+Read the effective multiplier with `Display::actual_exposure` or
+`mt_display_get_actual_exposure`. See [automatic exposure](../../docs/api.md#automatic-exposure)
+for relative stops and screen coordinates.
+
+Present repeatedly for real-time adaptation. Reset at a camera cut with
+`Display::reset_exposure` or `mt_display_reset_exposure`. Each new reading waits
+for the GPU. For offline temporal OIDN, supply the input frame time before
+pushing, use `TemporalSequence::reset` between shots and read
+`OfflineFrame::actual_exposure` on the corresponding output. Offline metering
+uses screen weights without depth. Scene-linear exports retain their original values.
+
 ## Composition
 
 Display settings never restart accumulation or change HDR readback. The final
@@ -249,7 +273,7 @@ let info = display.surface_info().unwrap();
 - Only the window is HDR. `Display::texture()`, pixel and PNG export, and
   `add_post_process` passes stay SDR. HDR-window passes are registered
   separately with `add_hdr_post_process` (Rust), or through the
-  [Vulkan C API](vulkan.md#add-a-display-pass).
+  [Vulkan C API](vulkan.md#add-a-display-post-process).
 - Cost: an extra composition and scale per presentation; 8 bytes per render
   pixel (16 more while HDR passes run) and 8 bytes per display pixel.
 - HDR10/PQ, HLG and wide-gamut output are not available.

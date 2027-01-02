@@ -87,14 +87,19 @@ impl<R> Snapshot<R> {
 fn invalid_frames_do_not_consume_ids_or_replace_previous() {
     let mut history = FrameHistory::new(DeviceKey::new(), [8, 8]);
     for mutate in [
-        |m: &mut FrameMetadata| m.camera.aperture_radius = 0.1,
+        |m: &mut FrameMetadata| m.camera.aperture_radius = -0.1,
+        |m: &mut FrameMetadata| m.camera.aperture_radius = f32::NAN,
         |m: &mut FrameMetadata| m.camera.view[0] = f32::NAN,
         |m: &mut FrameMetadata| m.camera.projection = [0.0; 16],
         |m: &mut FrameMetadata| m.output_extent = [16, 16],
         |m: &mut FrameMetadata| m.pre_exposure = 2.0,
         |m: &mut FrameMetadata| m.delta_seconds = 0.0,
         |m: &mut FrameMetadata| m.jitter_pixels[0] = 0.6,
-        |m: &mut FrameMetadata| m.sample_count = 2,
+        |m: &mut FrameMetadata| m.sample_count = 0,
+        |m: &mut FrameMetadata| {
+            m.sample_index = u32::MAX;
+            m.sample_count = 2;
+        },
     ] {
         let mut m = metadata();
         mutate(&mut m);
@@ -173,6 +178,27 @@ fn projection_parameters_reset_history_but_camera_motion_does_not() {
     assert!(third.key().generation > second.key().generation);
 }
 
+#[test]
+fn reprojecting_consumer_keeps_lens_edits_but_honors_explicit_cuts() {
+    let mut history = FrameHistory::new(DeviceKey::new(), [8, 8]);
+    history.reproject_edits = true;
+    let first = frame(&mut history, ());
+    accept(&mut history, &first);
+    let mut zoom = metadata();
+    zoom.camera.projection[0] = 2.;
+    zoom.camera.projection_inverse[0] = 0.5;
+    let next = history
+        .prepare(zoom, GeometrySnapshot::default(), ())
+        .unwrap();
+    assert_eq!(next.previous_frame_id(), Some(first.key().frame));
+    assert!(next.reset_reasons.is_empty());
+    accept(&mut history, &next);
+    history.invalidate(ResetReason::Explicit);
+    let cut = frame(&mut history, ());
+    assert_eq!(cut.previous_frame_id(), None);
+    assert_eq!(cut.reset_reasons, [ResetReason::Explicit]);
+}
+
 impl Drop for DropCount {
     fn drop(&mut self) {
         self.0.fetch_add(1, Ordering::SeqCst);
@@ -194,6 +220,48 @@ fn history_has_no_recursive_resource_chain_and_leases_outlive_target() {
     assert_eq!(dropped.load(Ordering::SeqCst), 19);
     drop(pending);
     assert_eq!(dropped.load(Ordering::SeqCst), 21);
+}
+
+#[test]
+fn accept_with_compacts_retained_history_without_losing_metadata() {
+    let dropped_ephemeral = Arc::new(AtomicUsize::new(0));
+    let dropped_retained = Arc::new(AtomicUsize::new(0));
+    struct Split {
+        _ephemeral: Option<DropCount>,
+        retained: Arc<DropCount>,
+    }
+    let mut state = FrameHistory::new(DeviceKey::new(), [8, 8]);
+    let f1 = frame(
+        &mut state,
+        Split {
+            _ephemeral: Some(DropCount(dropped_ephemeral.clone())),
+            retained: Arc::new(DropCount(dropped_retained.clone())),
+        },
+    );
+    let receipt = FrameSubmission::test_submission(f1.clone());
+    state
+        .accept_with(&receipt, |resources| {
+            Some(Split {
+                _ephemeral: None,
+                retained: resources.retained.clone(),
+            })
+        })
+        .unwrap();
+    drop(receipt);
+    drop(f1);
+    assert_eq!(dropped_ephemeral.load(Ordering::SeqCst), 1);
+    assert_eq!(dropped_retained.load(Ordering::SeqCst), 0);
+    assert_eq!(state.previous_frame_id(), Some(1));
+    assert!(
+        state
+            .previous_snapshot()
+            .unwrap()
+            .resources()
+            ._ephemeral
+            .is_none()
+    );
+    drop(state);
+    assert_eq!(dropped_retained.load(Ordering::SeqCst), 1);
 }
 
 #[test]

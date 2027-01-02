@@ -14,9 +14,10 @@
       "@meimu/mutracer": ["src/main.ts"],
       "@meimu/mutracer/materialx": ["src/materialx.ts"],
       "@meimu/mutracer/three": ["src/three.ts"],
-      "@meimu/mutracer/oidn": ["src/oidn.ts"]
+      "@meimu/mutracer/oidn": ["src/oidn.ts"],
+      "@meimu/mutracer/temporal": ["src/temporal.ts"]
     },
     "types": ["@webgpu/types", "vite/client", "node"]
   },
-  "include": ["src", "vite.config.ts", "../tools/pbrt", "../scripts/pbrt-browser.ts"]
+  "include": ["src", "vite.config.ts", "../tools/pbrt", "../tests/scripts/pbrt-browser.ts"]
 }

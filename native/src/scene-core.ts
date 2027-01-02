@@ -1,25 +1,27 @@
-import {attachGraphFallbacks,seedGraphFallbacks,releaseGraphFallbacks,nativeGraphPlan,nativeGraphTextures,graphHasTerminal,packNativeGraphs,inheritNativeGraph,swapNativeGraphTextures,type NativeGraphPlan} from './material-graph.js';
-import {materialGraphShaderIR} from '../../src/renderer/materialGraph/specialize.js';
+import {LightHitTree} from '../../src/renderer/lightHitTree.js';
+import {prepareNativeLightSampling, prepareNativeEmitters, nativeEmitters, nativeEmitterCache} from './scene-light-sampling.js';
+import {windowProjection, type RasterProjection} from '../../src/renderer/rasterWindow.js';
+import {syncNativeMaterial,nativeMaterialConstants,decodeNativeGraph, attachGraphFallbacks,seedGraphFallbacks,releaseGraphFallbacks,type NativeGraphPlan,nativeGraphPlan,refreshNativeGraphTransport,nativeGraphTextures,nativeGraphAffectsCausticCaster,packNativeGraphs,inheritNativeGraph,swapNativeGraphTextures} from './material-graph.js';
 import {compactKernelEnabled, rememberCompactJobs, releaseCompactKernel} from './compact-kernel.js';
 import {resolveSurfaceHit} from '../../src/renderer/surfaceHit.js';
 import {nativeTangentRequirements} from './scene-tangents.js';
 import {packedVertexChange} from './vertex-updates.js';
 import {preparationMark} from './preparation-profile.js';
 import {compactVertexLayout, packCompactVertices, packTriangleMaterials} from '../../src/renderer/compactVertices.js';
-import {hasStochasticCausticCaster} from '../../src/renderer/caustics.js';
+import {hasStochasticCausticCaster,isCausticSpecular} from '../../src/renderer/caustics.js';
 import {nativeCausticTarget} from './caustics.js';
-import {packAovScene} from '../../src/renderer/aovScene.js';
 import {selectVisibleInstances} from '../../src/renderer/scenePreparation.js';
-import {AovPrimitiveCache} from '../../src/renderer/AovPrimitiveCache.js';
-import {AovHistory} from '../../src/renderer/aov.js';
+import {resourceRecord, resourcePacket, updatePacket} from './scene-packets.js';
+import {aovPacket, releaseAovPackets, acceptAovRefit} from './scene-aov.js';
+import {nativeLayoutBytes, type NativeLayout, type HardwareGeometry, type HardwareScene, type PreparedScene} from './hardware-scene.js';
 import {decodeCamera} from './camera-core.js';
 /// <reference lib="esnext" />
 /// <reference path="./browser-types.d.ts" />
 import {sceneErrorPacket} from './scene-errors.js';
 import {takeGeometryKernelHints, releaseGeometryKernelHints, geometryKernelBounds, encodeGeometryKernelHints, type GeometryKernelHint} from './geometry-kernel-hints.js';
 import {matrixStorage} from '../../src/math/storage.js';
-import {initialSceneConstants, sceneTraversalConstants, prepareSceneLightSampling, writeTraceLighting, packSceneAnalyticLights, writeTraceQuality, writeTraceSampling} from '../../src/renderer/sceneAssembly.js';
-import {defaultSceneConfiguration, decodeSceneConfiguration} from './scene-configuration.js';
+import {initialSceneConstants, sceneTraversalConstants, writeTraceLighting} from '../../src/renderer/sceneAssembly.js';
+import {defaultSceneConfiguration, decodeSceneConfiguration, writeTargetTrace} from './scene-configuration.js';
 import {nativeShaderVariant} from './shader-variants.js';
 import {displacementBaseGeometry, displacementPrismAabbs} from '../../src/renderer/displacementPreparation.js';
 import type {GeometryUpdateState} from '../../src/renderer/geometryUpdateState.js';
@@ -27,9 +29,9 @@ import {vec3} from '../../src/math.js';
 import {markDeformedGeometry} from '../../src/scene/geometryChanges.js';
 import {sameInstanceMembership} from '../../src/renderer/packedMeshInstances.js';
 import {hardwareOpaqueGeometryFlags} from './hwrt-eligibility.js';
-import {ERROR_CODE, VERSION, RESOURCE, KIND, FORMAT, HEADER as H, GEOMETRY as G, MESH as M, MATERIAL as MAT, LIGHT as L, CAMERA as C, BATCH as B, SETTINGS as S, PACKET_HEADER as PH, PACKET_ENTRY as PE, WRITE_ENTRY as WE, WORD_BYTES, quantizeDisplacementRange} from './layout.js';
+import {CONTINUATION, ERROR_CODE, VERSION, VIEWPORT, RESOURCE, KIND, FORMAT, HEADER as H, GEOMETRY as G, MESH as M, MATERIAL as MAT, LIGHT as L, CAMERA as C, BATCH as B, SETTINGS as S, PACKET_ENTRY as PE, WORD_BYTES, quantizeDisplacementRange} from './layout.js';
 import {nativePathIntersections} from './path-diagnostics.wgsl.js';
-import {nativeFrameInputHooks} from './frame-inputs.wgsl.js';
+import {nativeFrameFeatures, nativeFrameInputHooks} from './frame-inputs.wgsl.js';
 import type IESProfile from '../../src/scene/IESProfile.js';
 import {computeDisplacementMinmax, computeTrianglesDisplacementRange} from '../../src/renderer/displacementPreparation.js';
 import {releaseNativeScene} from './scene-sync.js';
@@ -60,31 +62,18 @@ import { canUpdateGeometries, updatePreparedGeometries } from '../../src/rendere
 import MaterialData from '../../src/renderer/MaterialData.js';
 import {mergeTexturesFromMaterials} from '../../src/renderer/materialTextures.js';
 import {MATERIAL_TEXTURE_NAMES} from '../../src/scene/materialTextureNames.js';
-import {syncNativeMaterial} from './material-graph.js';
-import {materialEmission} from '../../src/renderer/materialEmission.js';
-import {colorLuminance} from '../../src/renderer/lightSampling.js';
 import {WGPU_SCENE_FEATURE_BITS} from '../../src/renderer/WGPUSceneFeatures.js';
 import { materialUsesMedium } from '../../src/renderer/materialParams.js';
 import { writeRawAtlasPlacement } from '../../src/renderer/textureAtlasPixels.js';
-import { wgpuMaterialConstants } from '../../src/renderer/wgpuMaterialConstants.js';
-import { ALL_MATERIAL_SHADER_CAPABILITIES, ALL_LIGHT_SHADER_CAPABILITIES, updateSceneShaderCapabilities, retainedShaderCapabilities } from '../../src/renderer/shaderCapabilities.js';
-import { wgpuSceneFeatureFlags } from '../../src/renderer/WGPUSceneFeatures.js';
+import { materialDispatchState, ALL_MATERIAL_SHADER_CAPABILITIES, ALL_LIGHT_SHADER_CAPABILITIES, QUEUED_VIEWPORT_GUIDES, lightShaderCapabilities, LIGHT_SHADER_CAPABILITIES, updateSceneShaderCapabilities, retainedShaderCapabilities } from '../../src/renderer/shaderCapabilities.js';
+import { VOLUME_SAMPLES_MASK, wgpuSceneFeatureFlags } from '../../src/renderer/WGPUSceneFeatures.js';
 import { nativeIntersections, nativeHitDiagnostics } from './intersections.wgsl.js';
-import { wgpuShaderSource } from '../../src/renderer/wgpuShaderSource.js';
-import { makeRayTraceUniform, WGPU_SCENE_BUFFER_MIN_BYTES } from '../../src/renderer/wgpuSceneUniform.js';
+import {nativeGraphFeatures, productionShader, targetGraphHooks, type SceneShader} from './scene-shader.js';
+import {materialQueueOptions, wgpuShaderSource} from '../../src/renderer/wgpuShaderSource.js';
+import {materialLimits, volumeTarget, targetPacket} from './volume-target.js';
+import {readVolumes, sceneTraceUniform} from './volumes.js';
+import { copyTraceUniform, WGPU_SCENE_BUFFER_MIN_BYTES } from '../../src/renderer/wgpuSceneUniform.js';
 import { getOpenPbrEnergyLutData, OPENPBR_ENERGY_LUT_WIDTH, OPENPBR_ENERGY_LUT_HEIGHT } from '../../src/renderer/openPbrEnergyLut.js';
-
-interface NativeLayout {
-  hasAlpha: boolean; attributeStrideBytes: number; positionOffsetBytes: number;
-  blasOffset: number; isEmpty: boolean; bevel: boolean; hasDisplacement: boolean;
-  indexed?: boolean; hardwareGeometries?: HardwareGeometry[];
-  instanceCount?: number; instanceCapacity?: number;
-  bvhCapacityBytes?: number; tlasCapacityBytes?: number; attributeCapacityBytes?: number;
-  materialGraphs?: NativeGraphPlan['diagnostics'];
-}
-function nativeLayoutBytes(layout: NativeLayout, blasOffset: number, isEmpty: boolean, instanceCount = layout.instanceCount): Uint8Array {
-  return new TextEncoder().encode(JSON.stringify({...layout, blasOffset, isEmpty, instanceCount}));
-}
 
 // Root source meshes and prepared bindings/BLASes for transform updates. The
 // merged vertex allocation is not retained; geometry edits have a separate gate.
@@ -97,75 +86,33 @@ export function configureSceneParameters(bytes: Uint8Array, token: number): Uint
   } catch (error) { return sceneErrorPacket(ERROR_CODE.CONFIGURE, error);}
 }
 const retainedScenes = new Map<number, {source: MaterialState[]; ordered: MaterialState[]; table: MaterialData;
-  lights: AnalyticLightState[]; emissive: EmissiveTriangle[]; rt: ArrayBuffer;
+  hitTree: LightHitTree; lights: AnalyticLightState[]; emissive: EmissiveTriangle[]; rt: ArrayBuffer; autoCandidates: number;
   environmentWidth: number; environmentHeight: number; backgroundWidth: number; backgroundHeight: number;
   qualityFlags: number; environmentPower: number; meshes: MeshState[];
   textureIds: Map<TextureState, number>; nativeLayout: NativeLayout; hardware?: HardwareScene; prepared: PreparedScene; instances: MeshInstances; tlas: FlattendBVH; emissiveCache: EmissiveTriangleCache;
   bindings: PreparedMeshInstanceBinding[]; blases: BLASInstance[]; tlasStack: number; blasStack: number; geometries: Geometry[];
   bvhCapacityBytes: number; attributeCapacityBytes: number; instanceCapacity: number;
   shader: SceneShader}>();
-/** Inputs of the production shader, retained for target quality and sampling variants. */
-interface SceneShader {
-  graphs?: NativeGraphPlan;
-  constants: Record<string, boolean | number>; features: Parameters<typeof wgpuShaderSource>[1];
-  variantFlags: number; isEmpty: boolean; hardware: boolean; opaqueClosest: boolean;
-}
-/** Trace-uniform fields owned by one target: size, sampling and per-render quality. */
-function writeTargetTrace(views: ReturnType<typeof makeRayTraceUniform>['views'],
-  configuration: ReturnType<typeof defaultSceneConfiguration>, width: number, height: number, qualityFlags: number) {
-  views.outputSize.set([width, height]); views.scaleOffset.set([1, 1, 0, 0]); views.jitter.set([.5, .5]);
-  writeTraceSampling(views, configuration.sampling);
-  views.clamping[0] = configuration.clamping; views.transmissiveOutputAlphaMin[0] = configuration.transmissiveAlphaMin;
-  views.sampleSequenceOffset[0] = configuration.sequenceOffset;
-  writeTraceQuality(views, {bounces: configuration.bounces, bevel: !!(qualityFlags & 1), dispersionWavelengths: qualityFlags & 2 ? 3 : 1,
-    directLightCandidates: configuration.directLightCandidates});
-}
-/** Production WGSL: the software shader, or the ray-query shader for hardware scenes. */
-function productionShader(id: number, shader: SceneShader): Uint8Array {
-  const {constants, variantFlags, isEmpty, hardware, opaqueClosest} = shader;
-  const features = nativeGraphFeatures(shader.features, shader.graphs, !!shader.features.lightTracing || !!shader.features.photonMapping);
-  const plan=shader.graphs;
-  return nativeShaderVariant(id, constants, features, variantFlags, () => {
-    const source=id===RESOURCE.HWRT_SHADER
-      ? 'enable wgpu_ray_query;\n'+wgpuShaderSource(constants,features,true,nativeIntersections(features,isEmpty,false,false,hardware,opaqueClosest))
-      : wgpuShaderSource(constants,features,true);
-    return source;
-  },plan?.key??'');
-}
-function nativeGraphFeatures(features: Parameters<typeof wgpuShaderSource>[1], plan: NativeGraphPlan | undefined, unsupportedTransport = false): Parameters<typeof wgpuShaderSource>[1] {
-  return {...features, materialHooks: materialGraphShaderIR(plan?.key && !unsupportedTransport ? plan.structures : [],
-    features.hasAnisotropyDirections || features.hasCoatNormals)};
-}
-function nativeMaterialConstants(materials:MaterialState[],table:MaterialData,geometry:Geometry,bevel:number):Record<string,boolean|number> {
-  const constants=wgpuMaterialConstants(materials,table,geometry,bevel),plan=nativeGraphPlan(materials);
-  if(plan.key) {
-    constants.USE_ANISOTROPY_DIRECTIONS=true;
-    if(plan.structures.some(g=>graphHasTerminal(g,'normal')))constants.USE_COAT_NORMAL_FRAMES=true;
-    constants.USE_TANGENT=geometry.tangent!=null;constants.USE_UV1=geometry.uv1!=null;
-    if(plan.structures.some(g=>graphHasTerminal(g,'opacity'))){constants.HAS_ALPHA=true;constants.HAS_ALPHA_MASK=true;constants.HAS_ALPHA_BLEND=true;}
-    constants.HAS_COAT=true;constants.HAS_FUZZ=true;constants.HAS_THIN_FILM=true;
-    constants.MATERIAL_CAPABILITIES=Number(constants.MATERIAL_CAPABILITIES)|3;
-  }
-  return constants;
-}
 export function seedMaterialGraphFallbacks(previous:number,token:number):Uint8Array {
   const state=retainedScenes.get(previous);if(state)seedGraphFallbacks(token,state.ordered);
   return new Uint8Array(new Uint32Array([1,0,0,0]).buffer);
 }
 type FloatGeometryPatch = {target: Float32Array; offset: number; data: Float32Array};
 type UintGeometryPatch = {target: Uint32Array; offset: number; data: Uint32Array};
-const pendingGeometry = new Map<number, {meshes: MeshState[]; bindings: PreparedMeshInstanceBinding[];
-  blases: BLASInstance[]; geometries: Geometry[]; emissive: EmissiveTriangle[]; rt: ArrayBuffer;
+const pendingGeometry = new Map<number, {dirty?: ReadonlySet<number>; meshes: MeshState[]; bindings: PreparedMeshInstanceBinding[];
+  blases: BLASInstance[]; geometries: Geometry[]; emissive: EmissiveTriangle[]; rt: ArrayBuffer; autoCandidates: number;
   prepared: PreparedScene; instances: MeshInstances; tlas: FlattendBVH; floatPatches: FloatGeometryPatch[]; uintPatches: UintGeometryPatch[]}>();
 export function acceptSceneGeometry(token: number): Uint8Array {
   const state = retainedScenes.get(token), pending = pendingGeometry.get(token);
   if (!state) return new Uint8Array(new Uint32Array([2, 1, 0, 0]).buffer);
   if (!pending) return pendingTransforms.has(token) ? acceptSceneTransform(token) : new Uint8Array(new Uint32Array([2, 1, 0, 0]).buffer);
+  const previousTlas = state.tlas;
   state.meshes = pending.meshes; state.bindings = pending.bindings; state.blases = pending.blases;
-  state.geometries = pending.geometries; state.emissive = pending.emissive; state.rt = pending.rt;
+  state.geometries = pending.geometries; state.emissive = pending.emissive; state.rt = pending.rt; state.autoCandidates = pending.autoCandidates;
   for (const patch of pending.floatPatches) patch.target.set(patch.data, patch.offset);
   for (const patch of pending.uintPatches) patch.target.set(patch.data, patch.offset);
   state.prepared = pending.prepared; state.instances = pending.instances; state.tlas = pending.tlas;
+  if (pending.dirty) acceptAovRefit(token, previousTlas, state, pending.dirty, true);
   retainedScenes.set(token, state); pendingGeometry.delete(token);
   return new Uint8Array(new Uint32Array([1, 0, 0, 0]).buffer);
 }
@@ -173,8 +120,8 @@ type TransformStage = {meshes: MeshState[]; bindings: PreparedMeshInstanceBindin
 type GeometryStage = {meshes: MeshState[]; prepared: PreparedScene; geometry: Geometry; sourceIndex: number; instances: MeshInstances};
 const transformStages = new Map<number, TransformStage>();
 const geometryStages = new Map<number, GeometryStage>();
-const pendingTransforms = new Map<number, {meshes: MeshState[]; bindings: PreparedMeshInstanceBinding[];
-  emissive: EmissiveTriangle[]; rt: ArrayBuffer; instances: MeshInstances; tlas: FlattendBVH; prepared?: PreparedScene;
+const pendingTransforms = new Map<number, {dirty?: ReadonlySet<number>; meshes: MeshState[]; bindings: PreparedMeshInstanceBinding[];
+  emissive: EmissiveTriangle[]; rt: ArrayBuffer; autoCandidates: number; instances: MeshInstances; tlas: FlattendBVH; prepared?: PreparedScene;
   blases?: BLASInstance[]; geometries?: Geometry[]; hardware?: HardwareScene; nativeLayout?: NativeLayout}>();
 type GeometryAppendStage = {meshes: MeshState[]; prepared: PreparedScene; bindings: PreparedMeshInstanceBinding[]; instances: MeshInstances;
   newMeshes: MeshState[]; inputGeometries: Geometry[]; blasBytes: Uint8Array; attributeBytes: Uint8Array; attributeOffset: number};
@@ -183,8 +130,11 @@ const pendingGeometryAppends = new Map<number, GeometryAppendBuild>();
 export function acceptSceneTransform(token: number): Uint8Array {
   const state = retainedScenes.get(token), pending = pendingTransforms.get(token);
   if (!state || !pending) return new Uint8Array(new Uint32Array([2, 1, 0, 0]).buffer);
-  const previousMeshes = state.meshes;
-  const previousMeshIndices = new Map(previousMeshes.map((mesh, index) => [mesh, index]));
+  const previousMeshes = state.meshes, previousTlas = state.tlas;
+  const replacements = new Map<MeshState, MeshState>();
+  if (!pending.prepared) for (let i = 0; i < previousMeshes.length; i++) {
+    if (previousMeshes[i] !== pending.meshes[i]) replacements.set(previousMeshes[i], pending.meshes[i]);
+  }
   state.meshes = pending.meshes; state.bindings = pending.bindings;
   state.instances = pending.instances; state.tlas = pending.tlas;
   if (pending.prepared) state.prepared = pending.prepared;
@@ -197,35 +147,34 @@ export function acceptSceneTransform(token: number): Uint8Array {
   state.attributeCapacityBytes = state.nativeLayout.attributeCapacityBytes ?? state.attributeCapacityBytes;
   state.nativeLayout.instanceCount = meshInstancesLength(pending.instances);
   if (!pending.prepared) state.prepared.residentBindings = state.prepared.residentBindings.map(b => {
-      const index = previousMeshIndices.get(b.mesh) ?? -1;
-      return index < 0 || previousMeshes[index] === pending.meshes[index] ? b : {...b, mesh: pending.meshes[index]};
+      const mesh = replacements.get(b.mesh); return mesh ? {...b, mesh} : b;
     });
   state.prepared.instanceBindings = pending.bindings; state.prepared.instances = pending.instances;
   if (!pending.prepared) state.prepared.emissiveBindings = state.prepared.emissiveBindings.map(b => {
-      const index = previousMeshIndices.get(b.mesh) ?? -1;
-      return index < 0 || previousMeshes[index] === pending.meshes[index] ? b : {...b, mesh: pending.meshes[index]};
+      const mesh = replacements.get(b.mesh); return mesh ? {...b, mesh} : b;
     });
-  state.emissive = pending.emissive; state.rt = pending.rt;
+  state.emissive = pending.emissive; state.rt = pending.rt; state.autoCandidates = pending.autoCandidates;
+  if (pending.dirty) acceptAovRefit(token, previousTlas, state, pending.dirty, false);
   retainedScenes.set(token, state); pendingTransforms.delete(token);
   return new Uint8Array(new Uint32Array([1, 0, 0, 0]).buffer);
 }
 // Pending light/environment candidates become authoritative only after the host
 // validates resource shapes and completes GPU writes. Rejected edits never alter
 // the inputs of a subsequent partial update.
-const pendingLighting = new Map<number, {lights: AnalyticLightState[]; rt: ArrayBuffer; environmentPower: number; lightTextures?: number[];
-  materials?: {changes: Map<MaterialState, MaterialState>; emissive: EmissiveTriangle[]; bindings: PreparedScene['emissiveBindings']};
+const pendingLighting = new Map<number, {lights: AnalyticLightState[]; rt: ArrayBuffer; autoCandidates: number; environmentPower: number; lightTextures?: number[];
+  materials?: {changes: Map<MaterialState, MaterialState>; graphPlan: NativeGraphPlan; emissive: EmissiveTriangle[]; bindings: PreparedScene['emissiveBindings']};
   maps?: {environmentWidth: number; environmentHeight: number; backgroundWidth: number; backgroundHeight: number};
   atlas?: {table: MaterialData; textureIds: Map<TextureState, number>}}>();
 export function acceptSceneLighting(token: number): Uint8Array {
   const state = retainedScenes.get(token), pending = pendingLighting.get(token);
   if (!state || !pending) return new Uint8Array(new Uint32Array([2, 1, 0, 0]).buffer);
-  state.lights = pending.lights; state.rt = pending.rt; state.environmentPower = pending.environmentPower;
+  state.lights = pending.lights; state.rt = pending.rt; state.autoCandidates = pending.autoCandidates; state.environmentPower = pending.environmentPower;
   const materials = pending.materials;
   if (materials) {
     for (const [target, source] of materials.changes) syncNativeMaterial(target, source);
     state.emissive = materials.emissive; state.prepared.emissiveBindings = materials.bindings;
     state.table.repackTextureReferences(state.ordered); state.table.repackParams(state.ordered);
-    state.shader.graphs=nativeGraphPlan(state.ordered);
+    state.shader.graphs = materials.graphPlan;
     state.nativeLayout.materialGraphs=state.shader.graphs.diagnostics.length?state.shader.graphs.diagnostics:undefined;
   }
   if (pending.lightTextures) state.table.lightTexturesIndices = pending.lightTextures;
@@ -240,57 +189,75 @@ export function acceptSceneLighting(token: number): Uint8Array {
   pendingLighting.delete(token);
   return new Uint8Array(new Uint32Array([1, 0, 0, 0]).buffer);
 }
+function readRasterWindow(bytes: Uint8Array, offset: number, width: number, height: number): RasterProjection | undefined {
+  if (bytes.byteLength < offset + 16) return undefined;
+  const u = new Uint32Array(bytes.buffer, bytes.byteOffset + offset, 4);
+  return {x:u[0], y:u[1], fullWidth:u[2], fullHeight:u[3], width, height};
+}
 /**
  * One render target of a retained scene, without preparing the scene again.
- * Input: render settings record, then width, height, quality flags, production shader id,
- * camera flag (0 = the descriptor camera), alpha blend strategy, reserved×2 and one camera record.
- * Output: version 1, shader byte length, then the camera uniform, the trace uniform (the
- * scene's current one with this target's fields) and, when sampling, bevel samples or
- * alpha strategy need a variant, the specialized production shader.
+ * Regional targets append the bottom-first raster origin and full dimensions.
  */
 export function sceneTargetParameters(bytes: Uint8Array, token: number): Uint8Array {
   try {
     const state = retainedScenes.get(token);
     if (!state) throw new Error('No retained scene');
     const settingsBytes = S.WORDS * WORD_BYTES;
-    if (bytes.byteLength !== settingsBytes + 8 * WORD_BYTES + C.WORDS * WORD_BYTES) throw new Error('Invalid target request');
+    const cameraOffset = settingsBytes + 8 * WORD_BYTES;
+    const rasterOffset = cameraOffset + C.WORDS * WORD_BYTES;
+    if (bytes.byteLength !== rasterOffset && bytes.byteLength !== rasterOffset + 16) throw new Error('Invalid target request');
     const configuration = decodeSceneConfiguration(bytes.subarray(0, settingsBytes));
     const u = new Uint32Array(bytes.buffer, bytes.byteOffset + settingsBytes, 8);
     const [width, height, qualityFlags, shaderId] = [u[0], u[1], u[2], u[3]];
-    if (!width || !height || u[5] > 1 || u[6] || u[7] || (shaderId !== RESOURCE.SOFTWARE_SHADER && shaderId !== RESOURCE.HWRT_SHADER)) throw new Error('Invalid target request');
-    const camera = sceneCameraParameters(bytes.subarray(settingsBytes + 8 * WORD_BYTES), width, height);
-    const rt = makeRayTraceUniform();
-    new Uint8Array(rt.buffer).set(new Uint8Array(state.rt));
-    writeTargetTrace(rt.views, configuration, width, height, qualityFlags);
+    if (!width || !height || u[5] > 1 || u[6] > 1 || u[7] > 1 || (shaderId !== RESOURCE.SOFTWARE_SHADER && shaderId !== RESOURCE.HWRT_SHADER)) throw new Error('Invalid target request');
+    const raster = readRasterWindow(bytes, rasterOffset, width, height);
+    const camera = sceneCameraParameters(bytes.subarray(cameraOffset, rasterOffset), width, height, raster);
+    const rt = copyTraceUniform(state.rt);
     const {constants} = state.shader;
+    writeTargetTrace(rt.views, configuration, width, height, qualityFlags, state.autoCandidates, !!constants.HAS_VOLUMES);
     // Match WGPURayTracePass: deterministic source-over specializes only scenes
     // with blend coverage. The shared scene retains the stochastic base shader.
     const hasAlpha = u[5] === 1 && Boolean(constants.HAS_ALPHA_BLEND);
-    const frameInputs=(configuration.variants & 16)!==0;
-    const frameFeatures = nativeGraphFeatures({...state.shader.features, hasAlpha,
-      shareSpectralPrefix: Boolean(constants.SPECTRAL) && !!(qualityFlags & 2)}, state.shader.graphs);
+    const frameInputs = !!(configuration.variants & 16), viewport = !!(configuration.variants & VIEWPORT.CAPTURE_VARIANT);
+    const radianceOutputs = u[6] === 1;
+    const centerMaterialAov = u[7] === 1;
+    const split = state.shader.graphs?.deferred && !!(configuration.variants & CONTINUATION.MATERIAL) && (!frameInputs || viewport) &&
+      !configuration.causticFlags && !radianceOutputs && !centerMaterialAov ?
+      materialQueueOptions(constants, configuration.sampling.code, hasAlpha, {independent: state.shader.features.independentTextures, opaque: state.shader.graphs?.opaque, viewport, lightTree: !!state.shader.features.lightTree, compactHit: !state.shader.features.hasDisplacement && !!state.shader.features.compactVertices, hwrtIndexed: shaderId === RESOURCE.HWRT_SHADER}) : undefined;
+    let frameFeatures: SceneShader['features'] = {...state.shader.features, hasAlpha, viewportCapture: viewport && !constants.HAS_VOLUMES,
+      shareSpectralPrefix: Boolean(constants.SPECTRAL) && !!(qualityFlags & 2), materialHooks: targetGraphHooks(state.shader, split)};
+    if (raster) frameFeatures.rasterWindow = true;
+    if (radianceOutputs) frameFeatures.radianceOutputs = true;
+    if (centerMaterialAov) frameFeatures.centerMaterialAov = true;
     const targetConstants: Record<string,boolean|number>={...constants, SAMPLING_PATTERN:configuration.sampling.code,BEVEL_SAMPLES:configuration.bevelSamples};
-    const nativeHits=shaderId===RESOURCE.HWRT_SHADER?nativeIntersections({...frameFeatures, materialHooks: {}},state.shader.isEmpty,false,false,true,state.shader.opaqueClosest):'';
-    // Independently traced frame guides use the original PT scene bindings.
-    // Their radiance estimate is separate from the merged beauty accumulation.
-    let effectiveFlags=frameInputs?0:configuration.causticFlags;
-    if((effectiveFlags&6)&&hasStochasticCausticCaster(state.meshes))effectiveFlags&=~6;
+    const nativeHits=shaderId===RESOURCE.HWRT_SHADER?nativeIntersections({...frameFeatures, transparentShadows:false, materialHooks: {}},state.shader.isEmpty,false,false,true,state.shader.opaqueClosest):'';
+    let effectiveFlags = frameInputs ? 0 : configuration.causticFlags;
+    if((effectiveFlags&6)&&hasStochasticCausticCaster(state.meshes,m=>!nativeGraphAffectsCausticCaster(m)&&isCausticSpecular(m)))effectiveFlags&=~6;
     const causticConfiguration={...configuration,causticFlags:effectiveFlags};
-    const light=effectiveFlags?prepareNativeLightSampling(state.lights,state.table,state.emissive,state.environmentPower):undefined;
-    const caustics=light?nativeCausticTarget({meshes:state.meshes,bindings:state.prepared.instanceBindings,materials:state.prepared.materials,lights:state.lights,emissive:state.emissive,environmentPower:state.environmentPower,lighting:light.lightData,cacheKey:state.prepared},causticConfiguration,width,height,bytes.subarray(settingsBytes+8*WORD_BYTES),camera,targetConstants,{...frameFeatures,workgroupSize:shaderId===RESOURCE.HWRT_SHADER?1:8},nativeHits,shaderId===RESOURCE.HWRT_SHADER):undefined;
+    const light=effectiveFlags?prepareNativeLightSampling(state.hitTree, state.lights, state.table.lightTexturesIndices, state.emissive, state.environmentPower):undefined;
+    const caustics=light?nativeCausticTarget({meshes:state.meshes,bindings:state.prepared.instanceBindings,materials:state.prepared.materials,lights:state.lights,emissive:state.emissive,environmentPower:state.environmentPower,lighting:light.lightData,cacheKey:state.prepared},causticConfiguration,width,height,bytes.subarray(settingsBytes+8*WORD_BYTES),camera,targetConstants,frameFeatures,nativeHits,shaderId===RESOURCE.HWRT_SHADER):undefined;
     if(caustics){
       frameFeatures.workgroupSize=caustics.metadata.workgroupSize;
       frameFeatures.lightTracing=!!(caustics.metadata.flags&2);frameFeatures.photonMapping=!!(caustics.metadata.flags&4);
-      // Use the same first-camera-hit subset generator as the browser. Combined
-      // LT/PM emits the original query source and leaves specular prefixes alone.
+      frameFeatures.materialHooks=nativeGraphFeatures(frameFeatures,state.shader.graphs).materialHooks;
+      if (viewport && !constants.HAS_VOLUMES) {
+        frameFeatures = nativeFrameFeatures(frameFeatures, shaderId === RESOURCE.HWRT_SHADER);
+        rt.views.reflectedMetalGuides[0] = VIEWPORT.GUIDE_RULE;
+      }
       frameFeatures.photonDirectSubset=frameFeatures.photonMapping&&!frameFeatures.lightTracing;
       rt.views.lightSamplingTextureWidth[0]=caustics.metadata.lightWidth;
     }
-    const variant=!!caustics||frameFeatures.shareSpectralPrefix!==state.shader.features.shareSpectralPrefix||constants.SAMPLING_PATTERN!==configuration.sampling.code||constants.BEVEL_SAMPLES!==configuration.bevelSamples||hasAlpha!==state.shader.features.hasAlpha;
-    const frameShader=()=>nativeShaderVariant(shaderId===RESOURCE.HWRT_SHADER?RESOURCE.HWRT_FRAME_SHADER:RESOURCE.SOFTWARE_FRAME_SHADER,targetConstants,frameFeatures,configuration.variants,()=>
-      (shaderId===RESOURCE.HWRT_SHADER?'enable wgpu_ray_query;\n':'')+wgpuShaderSource(targetConstants,frameFeatures,true,
-        shaderId===RESOURCE.HWRT_SHADER?nativeIntersections(frameFeatures,state.shader.isEmpty,false,false,true,state.shader.opaqueClosest):'',false,nativeFrameInputHooks()),state.shader.graphs?.key??'');
-    const shader = frameInputs ? frameShader() : variant ? productionShader(shaderId, {...state.shader,
+    const volume = volumeTarget(configuration.variants, targetConstants, frameFeatures,
+      configuration.bounces, state.shader.singleBox, shaderId === RESOURCE.HWRT_SHADER && (!frameInputs || viewport) && !configuration.causticFlags && !raster && !radianceOutputs && !centerMaterialAov);
+    // A viewport target needs its own capture shader even without material specialization.
+    const targetCapabilities = state.shader.graphs?.targetCapabilities;
+    if (targetCapabilities !== undefined) targetConstants.MATERIAL_CAPABILITIES = targetCapabilities;
+    if (viewport && split) targetConstants.MATERIAL_CAPABILITIES = Number(targetConstants.MATERIAL_CAPABILITIES) | QUEUED_VIEWPORT_GUIDES;
+    const variant=frameFeatures.viewportCapture||targetCapabilities!==undefined||!!volume||!!raster||radianceOutputs||centerMaterialAov||!!caustics||frameFeatures.shareSpectralPrefix!==state.shader.features.shareSpectralPrefix||constants.SAMPLING_PATTERN!==configuration.sampling.code||constants.BEVEL_SAMPLES!==configuration.bevelSamples||hasAlpha!==state.shader.features.hasAlpha;
+    const frameShader=()=>nativeShaderVariant(shaderId===RESOURCE.HWRT_SHADER?RESOURCE.HWRT_FRAME_SHADER:RESOURCE.SOFTWARE_FRAME_SHADER,targetConstants,nativeFrameFeatures(frameFeatures,shaderId===RESOURCE.HWRT_SHADER),configuration.variants,()=>
+      (shaderId===RESOURCE.HWRT_SHADER?'enable wgpu_ray_query;\n':'')+wgpuShaderSource(targetConstants,nativeFrameFeatures(frameFeatures,shaderId===RESOURCE.HWRT_SHADER),true,
+        shaderId===RESOURCE.HWRT_SHADER ? transparentShadows => nativeIntersections({...frameFeatures, transparentShadows},state.shader.isEmpty,false,false,true,state.shader.opaqueClosest) : undefined,false,nativeFrameInputHooks()),state.shader.graphs?.key??'');
+    const shader = frameInputs && !viewport ? frameShader() : variant || frameInputs ? productionShader(shaderId, {...state.shader,
       features: frameFeatures,
       constants: targetConstants}) : new Uint8Array(0);
     if(caustics){
@@ -300,11 +267,7 @@ export function sceneTargetParameters(bytes: Uint8Array, token: number): Uint8Ar
       new Uint32Array(output.buffer,0,8).set([VERSION.TARGET_PACKET,shader.byteLength,camera.byteLength,rt.buffer.byteLength,meta.byteLength,caustics.distribution.byteLength,caustics.lighting.byteLength,caustics.uniform.byteLength]);
       let offset=32;for(const part of parts){output.set(part,offset);offset+=part.byteLength;}return output;
     }
-    const result = new Uint8Array(4 * WORD_BYTES + camera.byteLength + rt.buffer.byteLength + shader.byteLength);
-    new Uint32Array(result.buffer, 0, 4).set([1, shader.byteLength, camera.byteLength, rt.buffer.byteLength]);
-    result.set(camera, 4 * WORD_BYTES); result.set(new Uint8Array(rt.buffer), 4 * WORD_BYTES + camera.byteLength);
-    result.set(shader, 4 * WORD_BYTES + camera.byteLength + rt.buffer.byteLength);
-    return result;
+    return targetPacket(camera, rt.buffer, shader, volume, materialLimits(state.shader, configuration.bounces, configuration.variants, frameFeatures.materialHooks?.graphStride));
   } catch (error) { return sceneErrorPacket(ERROR_CODE.CONFIGURE, error); }
 }
 export function retainedSceneParameters(bytes: Uint8Array, token: number): Uint8Array {
@@ -317,7 +280,7 @@ export function discardSceneUpdates(token: number): void {
   pendingGeometry.delete(token); transformStages.delete(token); geometryStages.delete(token);
 }
 export function releaseSceneParameters(token: number): Uint8Array {
-  releaseGraphFallbacks(token);releaseCompactKernel(token); aovCaches.delete(token); releaseNativeScene(token); releaseGeometryKernelHints(token); sceneConfigurations.delete(token); retainedScenes.delete(token); pendingLighting.delete(token); pendingTransforms.delete(token); pendingGeometryAppends.delete(token); pendingGeometry.delete(token); pendingBuilds.delete(token); transformStages.delete(token); geometryStages.delete(token);
+  releaseGraphFallbacks(token);releaseCompactKernel(token); releaseAovPackets(token); releaseNativeScene(token); releaseGeometryKernelHints(token); sceneConfigurations.delete(token); retainedScenes.delete(token); pendingLighting.delete(token); pendingTransforms.delete(token); pendingGeometryAppends.delete(token); pendingGeometry.delete(token); pendingBuilds.delete(token); transformStages.delete(token); geometryStages.delete(token);
   return new Uint8Array(16);
 }
 // Version 1: source material index and seven scalar parameters. Maps, emission,
@@ -341,7 +304,8 @@ export function sceneMaterialParameters(bytes: Uint8Array, token: number): Uint8
   // Same repacking and layout used by browser MaterialTable updates. Texture
   // indices and atlas mapping remain in the retained MaterialData object.
   state.table.repackParams(state.ordered);
-  const packed = packNativeGraphs(state.table.getBufferArray(),state.ordered,state.table.textures);
+  state.shader.graphs = refreshNativeGraphTransport(state.shader.graphs, state.ordered);
+  const packed = packNativeGraphs(state.table.getBufferArray(),state.ordered,state.table.textures,!!sceneConfigurations.get(token)?.causticFlags,state.shader.graphs);
   const result = new Uint8Array(16 + packed.byteLength);
   new Uint32Array(result.buffer).set([1, packed.byteLength, 0, 0]);
   result.set(new Uint8Array(packed.buffer), 16);
@@ -368,13 +332,13 @@ function sceneMaterialRecords(bytes: Uint8Array, token: number): Uint8Array {
       next.aovId = previous.aovId;
       inheritNativeGraph(next,previous);
       changes.set(previous, next);
-      emission ||= previous.emissionLuminance !== next.emissionLuminance ||
+      emission ||= !!state.shader.graphs?.key || previous.emissionLuminance !== next.emissionLuminance ||
         (previous.emissionColor[0] !== next.emissionColor[0] || previous.emissionColor[1] !== next.emissionColor[1] || previous.emissionColor[2] !== next.emissionColor[2]) ||
         previous.coatWeight !== next.coatWeight || (previous.coatColor[0] !== next.coatColor[0] || previous.coatColor[1] !== next.coatColor[1] || previous.coatColor[2] !== next.coatColor[2]) ||
         previous.unlit !== next.unlit || previous.shadowCatcher !== next.shadowCatcher;
     }
     const ordered = state.ordered.map(material => changes.get(material) ?? material);
-    if(nativeGraphPlan(ordered).key!==(state.shader.graphs?.key??''))return new Uint8Array(new Uint32Array([2,2,0,0]).buffer);
+    const graphPlan=nativeGraphPlan(ordered, state.shader.graphs); if(graphPlan.key!==(state.shader.graphs?.key??''))return new Uint8Array(new Uint32Array([2,2,0,0]).buffer);
     if(nativeGraphTextures(ordered).some(texture=>!state.table.textures.includes(texture)))return new Uint8Array(new Uint32Array([2,2,0,0]).buffer);
     // Parameter repacking can only reference textures already in this atlas.
     // Otherwise indexOf would encode -1 and silently render an untextured material.
@@ -398,35 +362,35 @@ function sceneMaterialRecords(bytes: Uint8Array, token: number): Uint8Array {
     }
     if (u[0] === 3) return new Uint8Array(new Uint32Array([1, 0, 0, 0]).buffer);
     state.table.repackTextureReferences(ordered); state.table.repackParams(ordered); repacked = true;
-    const packed = new Uint8Array(packNativeGraphs(state.table.getBufferArray(),ordered,state.table.textures).buffer);
+    const packed = new Uint8Array(packNativeGraphs(state.table.getBufferArray(),ordered,state.table.textures,!!sceneConfigurations.get(token)?.causticFlags,state.shader.graphs).buffer);
     const records: number[][] = [resourceRecord(RESOURCE.MATERIALS, KIND.BUFFER, packed.length, 0, 0, 0, 0)];
     const parts = [packed];
-    const rt = makeRayTraceUniform(); new Uint8Array(rt.buffer).set(new Uint8Array(state.rt));
-    rt.views.sceneFeatureFlags[0] = wgpuSceneFeatureFlags(after);
+    const rt = copyTraceUniform(state.rt);
+    rt.views.sceneFeatureFlags[0] = materialDispatchState(after).flags | (rt.views.sceneFeatureFlags[0] & VOLUME_SAMPLES_MASK);
     let emissive = state.emissive, bindings = state.prepared.emissiveBindings;
+    let autoCandidates = state.autoCandidates;
     if (emission) {
-      bindings = state.prepared.instanceBindings.filter(binding => binding.materialIndices.some(index => {
-        const material = ordered[index];
-        return !material.unlit && !material.shadowCatcher && colorLuminance(materialEmission(material)) > 1e-8;
-      }));
-      emissive = state.emissiveCache.collect(bindings, ordered).map(triangle => ({...triangle}));
+      const collected = nativeEmitters(state.emissiveCache, state.prepared, state.tlas, ordered, state.bindings, state.instances);
+      bindings = collected.bindings;
+      emissive = collected.triangles;
       preparationMark('update.emissive.end');
-  const lighting = prepareNativeLightSampling(state.lights, state.table, emissive, state.environmentPower);
+  const lighting = prepareNativeLightSampling(state.hitTree, state.lights, state.table.lightTexturesIndices, emissive, state.environmentPower);
   preparationMark('update.lighting.end');
-      packLightingUniform(rt, lighting);
+      autoCandidates = lighting.autoCandidates;
+      packLightingUniform(rt, lighting, token);
       records.push(resourceRecord(RESOURCE.LIGHT_UNIFORM, KIND.BUFFER, lighting.lightUniform.byteLength, 0, 0, 0, 0),
         resourceRecord(RESOURCE.LIGHT_SAMPLING, KIND.TEXTURE, lighting.lightData.byteLength, lighting.lightWidth, lighting.lightHeight, 1, FORMAT.RGBA32_FLOAT));
       parts.push(new Uint8Array(lighting.lightUniform.buffer), new Uint8Array(lighting.lightData.buffer));
     }
-    if(state.shader.graphs?.key || nativeGraphPlan(ordered).diagnostics.length || state.nativeLayout.materialGraphs?.length) {
-      const graphLayout={...state.nativeLayout,materialGraphs:nativeGraphPlan(ordered).diagnostics};
+    if(state.shader.graphs?.key || graphPlan.diagnostics.length || state.nativeLayout.materialGraphs?.length) {
+      const graphLayout={...state.nativeLayout,materialGraphs:graphPlan.diagnostics};
       const metadata=nativeLayoutBytes(graphLayout,graphLayout.blasOffset,graphLayout.isEmpty);
       records.push(resourceRecord(RESOURCE.METADATA,KIND.METADATA,metadata.length,0,0,0,0));parts.push(metadata);
     }
     records.push(resourceRecord(RESOURCE.TRACE_UNIFORM, KIND.BUFFER, rt.buffer.byteLength, 0, 0, 0, 0));
     parts.push(new Uint8Array(rt.buffer));
-    pendingLighting.set(token, {lights: state.lights, rt: rt.buffer, environmentPower: state.environmentPower,
-      materials: {changes, emissive, bindings}});
+    pendingLighting.set(token, {lights: state.lights, rt: rt.buffer, autoCandidates, environmentPower: state.environmentPower,
+      materials: {changes, graphPlan, emissive, bindings}});
     return updatePacket(records, parts);
   } catch (error) { return sceneErrorPacket(ERROR_CODE.RETAINED_SCENE, error); }
   finally { if (repacked) { state.table.repackTextureReferences(state.ordered); state.table.repackParams(state.ordered); } }
@@ -440,7 +404,6 @@ export function sceneParameters(bytes: Uint8Array): Uint8Array {
   catch (error) { return sceneErrorPacket(ERROR_CODE.MATERIAL, error);}
 }
 type DecodedScene = ReturnType<typeof decodeScene>;
-type PreparedScene = ReturnType<typeof prepareSceneMeshes<MeshState>>;
 function buildSceneParameters(bytes: Uint8Array, token = 0): Uint8Array {
   const input = decodeScene(bytes, token), build = prepareSceneSources(input);
   for (const job of build.jobs) setGeometryBvh(job.geometry, buildBLAS(job.bvhGeometry, job.displacementScale, job.ranges));
@@ -508,7 +471,8 @@ function decodeScene(bytes: Uint8Array, token = 0) {
     lights.push(decodeLight(bytes, u, f, u[H.LIGHT_OFFSET] + i * lightStride, textures, iesProfiles, u[H.VERSION]));
   }
   preparationMark('decode.end');
-  return {width, height, environment, background, environmentSettings, grounded, qualityFlags, environmentDistribution,
+  const world = [H.ENVIRONMENT_GRAPH,H.CAMERA_GRAPH].filter(port=>u[port]).map(port=>decodeNativeGraph(u,f,u[port],[])!.ir);
+  return {width, height, world, volumes: readVolumes(u, f), environment, background, environmentSettings, grounded, qualityFlags, environmentDistribution,
     materials, geometries, compactSources, meshes, lights, textureIds, backgroundColor: f.slice(H.BACKGROUND_COLOR, H.BACKGROUND_COLOR + 4),
     cameraUniform: sceneCameraParameters(bytes.subarray(u[H.CAMERA_OFFSET] * WORD_BYTES, u[H.CAMERA_OFFSET] * WORD_BYTES + C.WORDS * WORD_BYTES), width, height)};
 }
@@ -605,10 +569,9 @@ function packAtlas(table: MaterialData): Uint8Array {
 // plane is addressed by traversal record, independently of vertex regions.
 function nativeAttributeLayout(prepared: PreparedScene, tlas: FlattendBVH, hardware?: HardwareScene) {
   const layout = compactVertexLayout(prepared.geometries, prepared.materials.some(m => !!m.displacementMap));
-  const vertexWords = prepared.geometries.reduce((n, g) => n + g.vertexCount, 0) * layout.stride;
+  const {vertexWords} = layout;
   const records = hardware ? prepared.geometries.reduce((n, g) => n + g.indexArray.length, 0) / 3 :
     (tlas.buffer.byteLength + prepared.blases.reduce((n, b) => n + b.bvh.buffer.byteLength, 0)) / 16;
-  layout.constants.MATERIALINDEX_OFF = vertexWords;
   return {layout, vertexWords, wordCount: vertexWords + (layout.constants.HAS_TRIANGLE_MATERIAL ? records : 0)};
 }
 function packNativeAttributes(prepared: PreparedScene, tlas: FlattendBVH, hardware?: HardwareScene, output?: Uint32Array, nativeGeometries?: Set<Geometry>) {
@@ -681,29 +644,32 @@ function composeScene(input: DecodedScene, prepared: PreparedScene, tlas: Flatte
     USE_ENVMAP: !!environment, ...sceneTraversalConstants(Math.max(stacks.tlas, 32), stacks.blas), ...attributeLayout.constants,
     ...nativeMaterialConstants(prepared.materials, table, geometry, configuration.bevelSamples), SAMPLING_PATTERN: configuration.sampling.code};
   const independentTextures = table.atlas.independentTextures;
-  const features: Parameters<typeof wgpuShaderSource>[1] = {independentTextures, analyticLightStorage: true, compactVertices: true, hasDisplacement: table.displacementMaps.length > 0,
+  const features: Parameters<typeof wgpuShaderSource>[1] = {world: input.world, emissiveInstanceIndices: true, sampleIndexedRandomJitter: true, transmissionDenoisingGuides: true, pairedTransmissionGuides: true, transparentShadows: true, packedPaneFlags: true, independentTextures, analyticLightStorage: true, compactVertices: true, hasDisplacement: table.displacementMaps.length > 0,
     // Match the browser spectral reservoir even for one-wavelength previews.
     // Only three-wavelength targets replay RGB prefixes; the source feature is
     // part of nativeShaderVariant's key and the host caches the resulting WGSL.
     channelIndependentRis: Boolean(constants.SPECTRAL),
     shareSpectralPrefix: Boolean(constants.SPECTRAL) && !!(qualityFlags & 2),
-    hasAlpha: false, hasSceneAlpha: Boolean(constants.HAS_ALPHA),
+    viewportCapture: false, hasAlpha: false, hasSceneAlpha: Boolean(constants.HAS_ALPHA),
     hasAnisotropyDirections: Boolean(constants.USE_ANISOTROPY_DIRECTIONS),
     hasCoatNormals: Boolean(constants.USE_COAT_NORMAL_FRAMES), blasLayoutMask: 1};
   const mapInfo = packMapInfo(table, Number(constants.NUM_MAPS));
   const atlas = table.atlas, atlasLayers = Math.max(1, atlas.pages.length), atlasBytes = independentTextures ? new Uint8Array(0) : packAtlas(table);
-  const emissiveCache = new EmissiveTriangleCache();
-  const emissive = emissiveCache.collect(prepared.emissiveBindings, prepared.materials).map(triangle => ({...triangle}));
-  // Native scalar edits can enable metal/transmission without replacing the
-  // pipeline. Light-list edits can change types, and deformation can turn a
-  // degenerate emitter into a light, so retain every light implementation too.
+  const emissiveCache = nativeEmitterCache(!!configuration.causticFlags);
+  const emissive = prepareNativeEmitters(emissiveCache, prepared, tlas, prepared.materials);
+  const rt = sceneTraceUniform(input.volumes, constants);
+  // Deformation can activate degenerate emitters. Keep them available even
+  // when specializing analytic lights for expensive queued material shaders.
+  const hasGraphs = graphPlan.structures.length > 0;
+  rt.views.sceneFeatureFlags[0] = materialDispatchState(constants).flags;
   constants.MATERIAL_CAPABILITIES = ALL_MATERIAL_SHADER_CAPABILITIES;
-  constants.LIGHT_CAPABILITIES = ALL_LIGHT_SHADER_CAPABILITIES;
+  constants.LIGHT_CAPABILITIES = hasGraphs ? lightShaderCapabilities(lights.map(l => l.type), emissive.length) | LIGHT_SHADER_CAPABILITIES.emissive : ALL_LIGHT_SHADER_CAPABILITIES;
   updateSceneShaderCapabilities(constants);
   constants.SCENE_CAPABILITIES = retainedShaderCapabilities(constants).SCENE_CAPABILITIES;
-  const lighting = prepareNativeLightSampling(lights, table, emissive, estimateEnvironmentPower(environment));
+  const hitTree = new LightHitTree(configuration.lightSampling);
+  const lighting = prepareNativeLightSampling(hitTree, lights, table.lightTexturesIndices, emissive, estimateEnvironmentPower(environment));
+  features.lightTree = lighting.spatial;
   const {lightData, lightWidth, lightHeight, lightUniform} = lighting;
-  const rt = makeRayTraceUniform();
   writeEnvironmentSettings(rt, environmentSettings);
   writeGroundedSettings(rt, grounded);
   rt.views.lightsCount[0] = lights.length;
@@ -712,8 +678,7 @@ function composeScene(input: DecodedScene, prepared: PreparedScene, tlas: Flatte
   rt.views.isEmpty[0] = Number(meshInstancesLength(prepared.instances) === 0); rt.views.bevel[0] = Number(!!(qualityFlags & 1));
   rt.views.dispersionWavelengths[0] = qualityFlags & 2 ? 3 : 1;
   writeTraceLighting(rt.views, lighting);
-  writeTargetTrace(rt.views, configuration, width, height, qualityFlags);
-  rt.views.sceneFeatureFlags[0] = wgpuSceneFeatureFlags(constants);
+  writeTargetTrace(rt.views, configuration, width, height, qualityFlags, lighting.autoCandidates, !!constants.HAS_VOLUMES);
   // Output packet: version, count, width, height, then 8-word resource descriptors
   // (id, kind[0=buffer,1=texture,2=WGSL,3=metadata], length, width,height,layers,format,offset).
   const parts: Uint8Array[] = [], records: number[][] = [];
@@ -728,7 +693,7 @@ function composeScene(input: DecodedScene, prepared: PreparedScene, tlas: Flatte
   add(RESOURCE.INSTANCES, KIND.BUFFER, new Uint8Array(tlas.instancesBuffer!), 0, 0, 0, 0);
   // Reserve the final packet span instead of allocating/copying another scene-sized array.
   add(RESOURCE.ATTRIBUTES, KIND.BUFFER, new Uint8Array(0), 0, 0, 0, 0);
-  records[records.length - 1][PE.LENGTH] = Math.max(WGPU_SCENE_BUFFER_MIN_BYTES, attributeWords * WORD_BYTES); add(RESOURCE.MATERIALS, KIND.BUFFER, new Uint8Array(packNativeGraphs(table.getBufferArray(),prepared.materials,table.textures).buffer), 0, 0, 0, 0);
+  records[records.length - 1][PE.LENGTH] = Math.max(WGPU_SCENE_BUFFER_MIN_BYTES, attributeWords * WORD_BYTES); add(RESOURCE.MATERIALS, KIND.BUFFER, new Uint8Array(packNativeGraphs(table.getBufferArray(),prepared.materials,table.textures,!!configuration.causticFlags,graphPlan).buffer), 0, 0, 0, 0);
   add(RESOURCE.MAP_INFO, KIND.BUFFER, new Uint8Array(mapInfo.buffer), 0, 0, 0, 0); add(RESOURCE.CAMERA, KIND.BUFFER, cameraUniform, 0, 0, 0, 0);
   add(RESOURCE.TRACE_UNIFORM, KIND.BUFFER, new Uint8Array(rt.buffer), 0, 0, 0, 0); add(RESOURCE.LIGHT_UNIFORM, KIND.BUFFER, new Uint8Array(lightUniform.buffer), 0, 0, 0, 0);
   const atlasFormat = atlas.floatStorage ? FORMAT.RGBA16_FLOAT : FORMAT.RGBA8_UNORM;
@@ -751,41 +716,42 @@ function composeScene(input: DecodedScene, prepared: PreparedScene, tlas: Flatte
   add(RESOURCE.ENERGY_LUT, KIND.TEXTURE, new Uint8Array(getOpenPbrEnergyLutData().buffer), OPENPBR_ENERGY_LUT_WIDTH, OPENPBR_ENERGY_LUT_HEIGHT, 1, FORMAT.R32_FLOAT);
   add(RESOURCE.DISPLACEMENT, KIND.TEXTURE, new Uint8Array(new Float32Array([Number.MAX_SAFE_INTEGER]).buffer), 1, 1, 1, FORMAT.R32_FLOAT);
   const nativeLayout: NativeLayout = {
-    materialGraphs:graphPlan.diagnostics.length?graphPlan.diagnostics:undefined,
     hasAlpha: Boolean(constants.HAS_ALPHA), attributeStrideBytes: stride * 4,
     positionOffsetBytes: offsets[0] * 4, blasOffset: rt.views.blasOffset[0],
     isEmpty: rt.views.isEmpty[0] !== 0, bevel: rt.views.bevel[0] !== 0,
     hasDisplacement: features.hasDisplacement, indexed: !!hardware, hardwareGeometries: hardware?.geometries,
     instanceCount: meshInstancesLength(prepared.instances), instanceCapacity,
-    bvhCapacityBytes, tlasCapacityBytes, attributeCapacityBytes: attributeCapacityWords * WORD_BYTES
+    bvhCapacityBytes, tlasCapacityBytes, attributeCapacityBytes: attributeCapacityWords * WORD_BYTES,
+    specializedTarget: graphPlan.targetCapabilities !== undefined || undefined,
+    materialGraphs: graphPlan.diagnostics.length ? graphPlan.diagnostics : undefined, deferredMaterials: graphPlan.deferred || undefined
   };
   add(RESOURCE.METADATA, KIND.METADATA, nativeLayoutBytes(nativeLayout, nativeLayout.blasOffset, nativeLayout.isEmpty), 0, 0, 0, 0);
-  features.materialHooks = materialGraphShaderIR(graphPlan.key ? graphPlan.structures : [], features.hasAnisotropyDirections || features.hasCoatNormals);
+  features.materialHooks = nativeGraphFeatures(features, graphPlan).materialHooks;
   const opaqueClosest = !!hardware && !features.hasDisplacement && hardware.geometries.some(g => g.opaque);
   const variantFlags = Number(nativeLayout.isEmpty) | Number(!!hardware) * 2 | Number(opaqueClosest) * 4;
   function shader(id: number, source: () => string) {
     add(id, KIND.WGSL, nativeShaderVariant(id, constants, features, variantFlags, source,graphPlan.key), 0, 0, 0, 0);
   }
-  const sceneShader: SceneShader = {graphs:graphPlan,constants, features, variantFlags, isEmpty: capacity === 0, hardware: !!hardware, opaqueClosest};
+  const sceneShader: SceneShader = {singleBox:rt.singleBox, graphs:graphPlan,constants, features, variantFlags, isEmpty: capacity === 0, hardware: !!hardware, opaqueClosest};
   if (configuration.variants & 1) add(RESOURCE.SOFTWARE_SHADER, KIND.WGSL, productionShader(RESOURCE.SOFTWARE_SHADER, sceneShader), 0, 0, 0, 0);
   if (configuration.variants & 2) add(RESOURCE.HWRT_SHADER, KIND.WGSL, productionShader(RESOURCE.HWRT_SHADER, sceneShader), 0, 0, 0, 0);
   if (configuration.variants & 4) {
     shader(RESOURCE.SOFTWARE_HIT_SHADER, () => wgpuShaderSource(constants, features, true) + nativeHitDiagnostics(features, false, 'software'));
     shader(RESOURCE.HIT_SHADER, () => 'enable wgpu_ray_query;\n' + wgpuShaderSource(constants, features, true,
-      nativeIntersections(features, capacity === 0, true, false, !!hardware, opaqueClosest))
+      transparentShadows => nativeIntersections({...features, transparentShadows}, capacity === 0, true, false, !!hardware, opaqueClosest))
       + nativeHitDiagnostics(features, capacity === 0, hardware ? 'hardware' : 'both'));
   }
   if (configuration.variants & 8) {
     shader(RESOURCE.SOFTWARE_PATH_SHADER, () => wgpuShaderSource(constants, features, true,
-      nativePathIntersections(features, capacity === 0, false), true));
+      transparentShadows => nativePathIntersections({...features, transparentShadows}, capacity === 0, false), true));
     shader(RESOURCE.HWRT_PATH_SHADER, () => 'enable wgpu_ray_query;\n' + wgpuShaderSource(constants, features, true,
-      nativePathIntersections(features, capacity === 0, true, !!hardware, opaqueClosest), true));
+      transparentShadows => nativePathIntersections({...features, transparentShadows}, capacity === 0, true, !!hardware, opaqueClosest), true));
   }
   if (configuration.variants & 16) {
-    shader(RESOURCE.SOFTWARE_FRAME_SHADER, () => wgpuShaderSource(constants, features, true,
-      '', false, nativeFrameInputHooks()));
-    shader(RESOURCE.HWRT_FRAME_SHADER, () => 'enable wgpu_ray_query;\n' + wgpuShaderSource(constants, features, true,
-      nativeIntersections(features, capacity === 0, false, false, !!hardware, opaqueClosest), false, nativeFrameInputHooks()));
+    shader(RESOURCE.SOFTWARE_FRAME_SHADER, () => wgpuShaderSource(constants, nativeFrameFeatures(features), true,
+      undefined, false, nativeFrameInputHooks()));
+    shader(RESOURCE.HWRT_FRAME_SHADER, () => 'enable wgpu_ray_query;\n' + wgpuShaderSource(constants, nativeFrameFeatures(features,true), true,
+      transparentShadows => nativeIntersections({...features, transparentShadows}, capacity === 0, false, false, !!hardware, opaqueClosest), false, nativeFrameInputHooks()));
   }
   // Both AS inputs remain explicitly indexed. Production retains source index
   // lookup; leaf-order regression diagnostics use sequence indices.
@@ -812,8 +778,8 @@ function composeScene(input: DecodedScene, prepared: PreparedScene, tlas: Flatte
   if (hardware) {
     add(RESOURCE.DISPLACEMENT_BOUNDS, KIND.METADATA, new Uint8Array(hardware.bounds.buffer), 0, 0, 0, 0);
   }
-  if (token) retainedScenes.set(token, {source: materials, ordered: prepared.materials, table, lights, emissive,
-    rt: rt.buffer, environmentWidth: environment?.width ?? 0, environmentHeight: environment?.height ?? 0,
+  if (token) retainedScenes.set(token, {source: materials, ordered: prepared.materials, table, hitTree, lights, emissive,
+    rt: rt.buffer, autoCandidates: lighting.autoCandidates, environmentWidth: environment?.width ?? 0, environmentHeight: environment?.height ?? 0,
     backgroundWidth: background?.width ?? 0, backgroundHeight: background?.height ?? 0, qualityFlags, environmentPower: estimateEnvironmentPower(environment),
     textureIds: input.textureIds, nativeLayout, hardware, prepared, instances: prepared.instances, tlas, emissiveCache, meshes, bindings: prepared.instanceBindings, blases, geometries, tlasStack: Number(constants.TLAS_STACK_SIZE), blasStack: Number(constants.BLAS_STACK_SIZE),
     shader: sceneShader, bvhCapacityBytes, attributeCapacityBytes: attributeCapacityWords * WORD_BYTES, instanceCapacity});
@@ -828,8 +794,6 @@ function composeScene(input: DecodedScene, prepared: PreparedScene, tlas: Flatte
   return packet;
 }
 
-interface HardwareGeometry {opaque: boolean; indexOffset: number; indexCount: number; vertexOffset: number; vertexCount: number; procedural: boolean; dynamic: boolean; boundsOffset: number}
-interface HardwareScene {geometries: HardwareGeometry[]; records: Uint32Array; bounds: Float32Array}
 function linearTlas(instances: MeshInstances, hardware: HardwareScene): FlattendBVH {
   return {buffer: new ArrayBuffer(0), maxDepth: 0,
     instancesBuffer: packLinearInstances(instances, hardware.geometries.map(g => g.indexOffset / 3),
@@ -935,66 +899,13 @@ function build_nativeSceneFinish(bytes: Uint8Array, token: number): Uint8Array {
   return output;
 }
 
-function resourceRecord(id: number, kind: number, length: number, width: number, height: number, layers: number, format: number): number[] {
-  const record = new Array<number>(PE.WORDS).fill(0);
-  record[PE.ID] = id; record[PE.KIND] = kind; record[PE.LENGTH] = length;
-  record[PE.WIDTH] = width; record[PE.HEIGHT] = height; record[PE.LAYERS] = layers; record[PE.FORMAT] = format;
-  return record;
-}
-
-function resourcePacket(records: number[][], parts: Uint8Array[], width: number, height: number, writeAttributes?: (output: Uint32Array) => void) {
-  let size = (PH.WORDS + records.length * PE.WORDS) * WORD_BYTES;
-  for (const record of records) size += Math.ceil(record[PE.LENGTH] / WORD_BYTES) * WORD_BYTES;
-  if (size > 0xfffffffc) throw new Error(`Prepared resource packet requires ${size} bytes; 32-bit byte offsets allow at most 4294967292 bytes. Use HWRT or reduce scene size.`);
-  const result = new Uint8Array(size), header = new Uint32Array(result.buffer);
-  header[PH.VERSION] = VERSION.RESOURCE_PACKET; header[PH.COUNT] = records.length; header[PH.WIDTH] = width; header[PH.HEIGHT] = height;
-  let offset = (PH.WORDS + records.length * PE.WORDS) * WORD_BYTES;
-  for (let i = 0; i < records.length; i++) {
-    records[i][PE.BYTE_OFFSET] = offset; header.set(records[i], PH.WORDS + i * PE.WORDS);
-    if (writeAttributes && records[i][PE.ID] === RESOURCE.ATTRIBUTES) {
-      writeAttributes(new Uint32Array(result.buffer, offset, records[i][PE.LENGTH] / WORD_BYTES));
-    } else result.set(parts[i], offset);
-    offset += Math.ceil(records[i][PE.LENGTH] / WORD_BYTES) * WORD_BYTES;
-  }
-  return result;
-}
-
-function prepareNativeLightSampling(lights: AnalyticLightState[], table: MaterialData, emissive: EmissiveTriangle[], environmentPower: number) {
-  const lighting = prepareSceneLightSampling(lights, emissive, environmentPower, 4096);
-  // Reserve 64 lights so adding or removing lights below that count keeps the
-  // resource size and stays an incremental light-list update.
-  const lightUniform = new Float32Array(Math.max(64, lights.length) * 24);
-  lightUniform.set(packSceneAnalyticLights(lights, table.lightTexturesIndices, lighting.analyticPmfs, i => lighting.profiles.offsets[i]));
-  return {...lighting, lightUniform};
-}
-
-// Incremental writes carry destination byte offsets independently of payload
-// offsets. Full scene and TinyBVH request packets retain their own protocol.
-function updatePacket(records: number[][], parts: Uint8Array[], destinations: number[] = []): Uint8Array {
-  let size = (PH.WORDS + records.length * WE.WORDS) * WORD_BYTES;
-  for (const part of parts) size += Math.ceil(part.byteLength / WORD_BYTES) * WORD_BYTES;
-  if (size > 0xfffffffc) throw new Error(`Scene update requires ${size} bytes; 32-bit resource offsets allow at most 4294967292 bytes.`);
-  const result = new Uint8Array(size), words = new Uint32Array(result.buffer);
-  words.set([VERSION.RESOURCE_WRITES, records.length, 0, 0]);
-  let offset = (PH.WORDS + records.length * WE.WORDS) * WORD_BYTES;
-  for (let i = 0; i < records.length; i++) {
-    const source = records[i], at = PH.WORDS + i * WE.WORDS;
-    words[at + WE.ID] = source[PE.ID]; words[at + WE.KIND] = source[PE.KIND]; words[at + WE.LENGTH] = parts[i].byteLength;
-    words[at + WE.DESTINATION] = destinations[i] ?? 0;
-    words[at + WE.WIDTH] = source[PE.WIDTH]; words[at + WE.HEIGHT] = source[PE.HEIGHT]; words[at + WE.FORMAT] = source[PE.FORMAT];
-    words[at + WE.BYTE_OFFSET] = offset; result.set(parts[i], offset); offset += Math.ceil(parts[i].byteLength / WORD_BYTES) * WORD_BYTES;
-  }
-  return result;
-}
-
 function incrementalInstanceWrites(stage: TransformStage, dirty: ReadonlySet<number>, token: number, prepared?: PreparedScene) {
   const state = retainedScenes.get(token)!;
-  const meshIndices = new Map(state.meshes.map((mesh, index) => [mesh, index]));
   prepared ??= state.prepared;
   const records: number[][] = [], parts: Uint8Array[] = [], destinations: number[] = [];
   // With every instance hidden there is no valid TLAS root (Software keeps zero
   // padding, which a refit walk would treat as a cyclic node); nothing to upload.
-  if (!meshInstancesLength(stage.instances)) return {records, parts, destinations, tlas: state.tlas, emissive: state.emissive, rt: state.rt};
+  if (!meshInstancesLength(stage.instances)) return {records, parts, destinations, tlas: state.tlas, emissive: state.emissive, rt: state.rt, autoCandidates: state.autoCandidates};
   // Only the small instance/TLAS candidate is copied; immutable BLAS and vertex
   // allocations are retained. Uploads below contain dirty records and ancestors.
   const tlas = copyTLASForRefit(state.tlas);
@@ -1004,22 +915,22 @@ function incrementalInstanceWrites(stage: TransformStage, dirty: ReadonlySet<num
   preparationMark('update.instances.refit.end');
   for (const [id, buffer, spans] of [[RESOURCE.BVH, tlas.buffer, ranges.tlasRanges], [RESOURCE.INSTANCES, tlas.instancesBuffer ?? new ArrayBuffer(0), ranges.instanceRanges]] as const) {
     for (const span of spans) {
-      records.push(resourceRecord(id, KIND.BUFFER, span.size, 0, 0, 0, 0)); parts.push(new Uint8Array(buffer.slice(span.offset, span.offset + span.size))); destinations.push(span.offset);
+      records.push(resourceRecord(id, KIND.BUFFER, span.size, 0, 0, 0, 0)); parts.push(new Uint8Array(buffer, span.offset, span.size)); destinations.push(span.offset);
     }
   }
-  let emissive = state.emissive, rt = state.rt;
+  let emissive = state.emissive, rt = state.rt, autoCandidates = state.autoCandidates;
   const changed = new Set<MeshState>();
-  for (let i = 0; i < state.meshes.length; i++) if (state.meshes[i] !== stage.meshes[i]) changed.add(state.meshes[i]);
+  if (state.prepared.emissiveBindings.length) for (const slot of dirty) {
+    const index = Array.isArray(state.instances) ? slot : state.instances.bindingIndices[slot];
+    changed.add(state.bindings[index].mesh);
+  }
   if (state.prepared.emissiveBindings.some(b => changed.has(b.mesh))) {
-    const bindings = prepared.emissiveBindings.map(b => {
-      const index = meshIndices.get(b.mesh) ?? -1; return index < 0 ? b : {...b, mesh: stage.meshes[index]};
-    });
-    emissive = state.emissiveCache.collect(bindings, state.ordered).map(triangle => ({...triangle}));
+    emissive = nativeEmitters(state.emissiveCache, prepared, tlas, state.ordered, stage.bindings, stage.instances).triangles;
     preparationMark('update.emissive.end');
-  const lighting = prepareNativeLightSampling(state.lights, state.table, emissive, state.environmentPower);
+  const lighting = prepareNativeLightSampling(state.hitTree, state.lights, state.table.lightTexturesIndices, emissive, state.environmentPower);
   preparationMark('update.lighting.end');
-    const uniform = makeRayTraceUniform(); new Uint8Array(uniform.buffer).set(new Uint8Array(state.rt));
-    writeTraceLighting(uniform.views, lighting); rt = uniform.buffer;
+    const uniform = copyTraceUniform(state.rt);
+    packLightingUniform(uniform, lighting, token); rt = uniform.buffer; autoCandidates = lighting.autoCandidates;
     for (const [id, kind, data, width, height, format] of [
       [RESOURCE.TRACE_UNIFORM, KIND.BUFFER, new Uint8Array(rt), 0, 0, 0],
       [RESOURCE.LIGHT_UNIFORM, KIND.BUFFER, new Uint8Array(lighting.lightUniform.buffer), 0, 0, 0],
@@ -1027,12 +938,12 @@ function incrementalInstanceWrites(stage: TransformStage, dirty: ReadonlySet<num
       records.push(resourceRecord(id, kind, data.byteLength, width, height, 1, format)); parts.push(data); destinations.push(0);
     }
   }
-  return {records, parts, destinations, tlas, emissive, rt};
+  return {records, parts, destinations, tlas, emissive, rt, autoCandidates};
 }
 function incrementalTransform(stage: TransformStage, dirty: ReadonlySet<number>, token: number): Uint8Array {
   const writes = incrementalInstanceWrites(stage, dirty, token);
-  pendingTransforms.set(token, {meshes: stage.meshes, bindings: stage.bindings, instances: stage.instances,
-    tlas: writes.tlas, emissive: writes.emissive, rt: writes.rt});
+  pendingTransforms.set(token, {dirty, meshes: stage.meshes, bindings: stage.bindings, instances: stage.instances,
+    tlas: writes.tlas, emissive: writes.emissive, rt: writes.rt, autoCandidates: writes.autoCandidates});
   return updatePacket(writes.records, writes.parts, writes.destinations);
 }
 
@@ -1056,14 +967,13 @@ export function sceneEnvironmentParameters(bytes: Uint8Array, token: number): Ui
   const background = u[8] * u[9] ? {width: u[8], height: u[9], data: f.slice(header + envLength)} : undefined;
   const distribution = environment ? envMapDistribution(environment) : undefined;
   const environmentPower = estimateEnvironmentPower(environment);
-  const lighting = prepareNativeLightSampling(state.lights, state.table, state.emissive, environmentPower);
-  const rt = makeRayTraceUniform();
-  new Uint8Array(rt.buffer).set(new Uint8Array(state.rt));
+  const lighting = prepareNativeLightSampling(state.hitTree, state.lights, state.table.lightTexturesIndices, state.emissive, environmentPower);
+  const rt = copyTraceUniform(state.rt);
   writeEnvironmentSettings(rt, settings);
   if (u[0] === 3) writeGroundedSettings(rt, f.slice(16, 22));
   if (!background && !u[3]) rt.views.backgroundColor.set(f.slice(4, 8));
-  packLightingUniform(rt, lighting);
-  pendingLighting.set(token, {lights: state.lights, rt: rt.buffer, environmentPower,
+  packLightingUniform(rt, lighting, token);
+  pendingLighting.set(token, {lights: state.lights, rt: rt.buffer, autoCandidates: lighting.autoCandidates, environmentPower,
     maps: {environmentWidth: u[1], environmentHeight: u[2], backgroundWidth: u[8], backgroundHeight: u[9]}});
   const parts: Uint8Array[] = [], records: number[][] = [];
   function add(id: number, kind: number, data: Uint8Array, width: number, height: number, format: number) {
@@ -1078,7 +988,8 @@ export function sceneEnvironmentParameters(bytes: Uint8Array, token: number): Ui
   return updatePacket(records, parts);
 }
 
-function packLightingUniform(rt: ReturnType<typeof makeRayTraceUniform>, lighting: Parameters<typeof writeTraceLighting>[1]) {
+function packLightingUniform(rt: ReturnType<typeof copyTraceUniform>, lighting: ReturnType<typeof prepareNativeLightSampling>, token: number) {
+  if (sceneConfigurations.get(token)?.directLightCandidates === -1) rt.views.directLightCandidates[0] = lighting.autoCandidates;
   writeTraceLighting(rt.views, lighting);
 }
 // Version1,index,reserved[2], followed by Light[32]. Attachments remain committed.
@@ -1093,10 +1004,19 @@ export function sceneLightParameters(bytes: Uint8Array, token: number): Uint8Arr
   const light = lightFromRecord(u, f, 4, previous.type === 'RectLight' ? previous.texture : undefined);
   if (light.type === 'SpotLight' && previous.type === 'SpotLight') light.iesProfile = previous.iesProfile;
   const lights = state.lights.slice(); lights[u[1]] = light;
-  const lighting = prepareNativeLightSampling(lights, state.table, state.emissive, state.environmentPower);
-  const rt = makeRayTraceUniform(); new Uint8Array(rt.buffer).set(new Uint8Array(state.rt));
-  packLightingUniform(rt, lighting);
-  pendingLighting.set(token, {lights, rt: rt.buffer, environmentPower: state.environmentPower});
+  return stageLightEdit(token, state, lights);
+}
+
+function stageLightEdit(token: number, state: NonNullable<ReturnType<typeof retainedScenes.get>>,
+  lights: AnalyticLightState[], lightTextures?: number[]) {
+  const lighting = prepareNativeLightSampling(state.hitTree, lights, lightTextures ?? state.table.lightTexturesIndices, state.emissive, state.environmentPower);
+  // Rebuild before publishing a new light kind or sampling layout.
+  const required = lightShaderCapabilities(lights.map(l => l.type), state.emissive.length);
+  if ((required & ~Number(state.shader.constants.LIGHT_CAPABILITIES)) !== 0 || lighting.spatial !== state.shader.features.lightTree) return new Uint8Array(new Uint32Array([2, 2, 0, 0]).buffer);
+  const rt = copyTraceUniform(state.rt);
+  packLightingUniform(rt, lighting, token);
+  rt.views.lightsCount[0] = lights.length;
+  pendingLighting.set(token, {lights, rt: rt.buffer, autoCandidates: lighting.autoCandidates, environmentPower: state.environmentPower, lightTextures});
   return updatePacket([
     [7, 0, rt.buffer.byteLength, 0, 0, 0, 0, 0],
     [8, 0, lighting.lightUniform.byteLength, 0, 0, 0, 0, 0],
@@ -1124,19 +1044,7 @@ export function sceneLightListParameters(bytes: Uint8Array, token: number): Uint
       if (texture && atlasIndex < 0) return new Uint8Array(new Uint32Array([2, 2, 0, 0]).buffer);
       lights.push(light); lightTextures.push(atlasIndex);
     }
-    const table = state.table, committedTextures = table.lightTexturesIndices;
-    table.lightTexturesIndices = lightTextures;
-    const lighting = prepareNativeLightSampling(lights, table, state.emissive, state.environmentPower);
-    table.lightTexturesIndices = committedTextures;
-    const rt = makeRayTraceUniform(); new Uint8Array(rt.buffer).set(new Uint8Array(state.rt));
-    rt.views.lightsCount[0] = lights.length;
-    packLightingUniform(rt, lighting);
-    pendingLighting.set(token, {lights, rt: rt.buffer, environmentPower: state.environmentPower, lightTextures});
-    return updatePacket([
-      [7, 0, rt.buffer.byteLength, 0, 0, 0, 0, 0],
-      [8, 0, lighting.lightUniform.byteLength, 0, 0, 0, 0, 0],
-      [24, 1, lighting.lightData.byteLength, lighting.lightWidth, lighting.lightHeight, 1, 2, 0]
-    ], [new Uint8Array(rt.buffer), new Uint8Array(lighting.lightUniform.buffer), new Uint8Array(lighting.lightData.buffer)]);
+    return stageLightEdit(token, state, lights, lightTextures);
   } catch (error) { return sceneErrorPacket(ERROR_CODE.RETAINED_SCENE, error); }
 }
 
@@ -1179,12 +1087,13 @@ function prepareTransformUpdate(bytes: Uint8Array, token: number, native: boolea
       locals.set(previous, undefined);
     }
   }
-  const bindings = state.bindings.map(b => ({mesh: edited.get(b.mesh) ?? b.mesh, geometry: b.geometry,
-    blasIndex: b.blasIndex, materialIndices: b.materialIndices, displacementScale: b.displacementScale, bvhBounds: b.bvhBounds}));
+  const bindings = state.bindings.slice();
   const dirty = new Set<number>(), packed = !Array.isArray(state.instances) ? state.instances : undefined;
   for (let i = 0; i < state.bindings.length; i++) {
     const source = state.bindings[i].mesh;
-    if (!edited.has(source)) continue;
+    const mesh = edited.get(source);
+    if (!mesh) continue;
+    bindings[i] = {...bindings[i]!, mesh};
     const only = locals.get(source);
     if (!packed) { dirty.add(i); continue; }
     for (const slot of packed.bindingSlots[i] ?? []) if (!only || only.has(packed.localIndices[slot])) dirty.add(slot);
@@ -1350,15 +1259,15 @@ export function sceneAtlasParameters(bytes: Uint8Array, token: number): Uint8Arr
       swapSceneTextures(state, restore);
       return new Uint8Array(new Uint32Array([2, 2, 0, 0]).buffer);
     }
-    const lighting = prepareNativeLightSampling(state.lights, table, state.emissive, state.environmentPower);
-    const rt = makeRayTraceUniform(); new Uint8Array(rt.buffer).set(new Uint8Array(state.rt));
-    packLightingUniform(rt, lighting);
-    pendingLighting.set(token, {lights: state.lights, rt: rt.buffer, environmentPower: state.environmentPower, atlas: {table, textureIds}});
+    const lighting = prepareNativeLightSampling(state.hitTree, state.lights, table.lightTexturesIndices, state.emissive, state.environmentPower);
+    const rt = copyTraceUniform(state.rt);
+    packLightingUniform(rt, lighting, token);
+    pendingLighting.set(token, {lights: state.lights, rt: rt.buffer, autoCandidates: lighting.autoCandidates, environmentPower: state.environmentPower, atlas: {table, textureIds}});
     const records: number[][] = [], parts: Uint8Array[] = [], destinations: number[] = [];
     function add(id: number, kind: number, data: Uint8Array, width: number, height: number, format: number, destination: number) {
       records.push(resourceRecord(id, kind, data.length, width, height, kind === KIND.TEXTURE ? 1 : 0, format)); parts.push(data); destinations.push(destination);
     }
-    add(RESOURCE.MATERIALS, KIND.BUFFER, new Uint8Array(packNativeGraphs(table.getBufferArray(),state.ordered,table.textures).buffer), 0, 0, 0, 0);
+    add(RESOURCE.MATERIALS, KIND.BUFFER, new Uint8Array(packNativeGraphs(table.getBufferArray(),state.ordered,table.textures,!!sceneConfigurations.get(token)?.causticFlags,state.shader.graphs).buffer), 0, 0, 0, 0);
     add(RESOURCE.MAP_INFO, KIND.BUFFER, new Uint8Array(packMapInfo(table, Number(after.NUM_MAPS)).buffer), 0, 0, 0, 0);
     add(RESOURCE.TRACE_UNIFORM, KIND.BUFFER, new Uint8Array(rt.buffer), 0, 0, 0, 0);
     add(RESOURCE.LIGHT_UNIFORM, KIND.BUFFER, new Uint8Array(lighting.lightUniform.buffer), 0, 0, 0, 0);
@@ -1422,15 +1331,16 @@ function packTransformUpdate(stage: TransformStage, tlas: FlattendBVH, token: nu
   // Visibility already selected emissive bindings; scanning non-emissive
   // geometry here would make a TLAS-only edit depend on resident triangle count.
   preparationMark('update.emissive.begin');
-  const emissive = state.emissiveCache.collect(stage.prepared?.emissiveBindings ?? bindings, state.ordered).map(triangle => ({...triangle}));
+  const emissive = stage.prepared ? prepareNativeEmitters(state.emissiveCache, stage.prepared, tlas, state.ordered)
+    : nativeEmitters(state.emissiveCache, state.prepared, tlas, state.ordered, bindings, instances).triangles;
   preparationMark('update.emissive.end');
-  const lighting = prepareNativeLightSampling(state.lights, state.table, emissive, state.environmentPower);
+  const lighting = prepareNativeLightSampling(state.hitTree, state.lights, state.table.lightTexturesIndices, emissive, state.environmentPower);
   preparationMark('update.lighting.end');
-  const rt = makeRayTraceUniform(); new Uint8Array(rt.buffer).set(new Uint8Array(state.rt));
+  const rt = copyTraceUniform(state.rt);
   rt.views.blasOffset[0] = tlas.buffer.byteLength / 16;
   rt.views.isEmpty[0] = Number(meshInstancesLength(instances) === 0);
-  packLightingUniform(rt, lighting);
-  pendingTransforms.set(token, {meshes, bindings, instances, tlas, emissive, rt: rt.buffer, prepared: stage.prepared});
+  packLightingUniform(rt, lighting, token);
+  pendingTransforms.set(token, {meshes, bindings, instances, tlas, emissive, rt: rt.buffer, autoCandidates: lighting.autoCandidates, prepared: stage.prepared});
   const instanceBytes = new Uint8Array(tlas.instancesBuffer!);
   const paddedInstanceBytes = new Uint8Array(Math.max(instanceBytes.byteLength, state.instanceCapacity * 160));
   paddedInstanceBytes.set(instanceBytes);
@@ -1528,6 +1438,7 @@ function prepareGeometryUpdate(bytes: Uint8Array, token: number, native: boolean
   // richer preparation record. Explicitly transfer changed BLAS references back.
   const kernel: GeometryUpdateState<MeshState> = {geometry: prepared.geometry, mergedAttributes: false, geometries, geometryRegions: regions, geometryStates,
     instanceBindings: residentBindings, blases: blases.map(blas => ({bvh: blas.bvh}))};
+  const candidates = state.hardware ? [] : affectedBlases.map(i => blases[i].bvh.buffer);
   const update = updatePreparedGeometries(kernel, new Set([geometry]), {softwareBvhs: !state.hardware, displacement});
   preparationMark('update.vertices.blas.end');
   for (let i = 0; i < blases.length; i++) blases[i].bvh = kernel.blases[i].bvh;
@@ -1580,8 +1491,10 @@ function prepareGeometryUpdate(bytes: Uint8Array, token: number, native: boolean
     add(RESOURCE.AS_CHANGED_BLASES, new Uint8Array(new Uint32Array(affectedBlases).buffer), 0, KIND.METADATA);
   }
   const sourceGeometries = state.geometries.slice(); sourceGeometries[words[1]] = geometry;
-  pendingGeometry.set(token, {meshes, bindings, blases, geometries: sourceGeometries, prepared, instances,
-    tlas: writes.tlas, emissive: writes.emissive, rt: writes.rt, floatPatches, uintPatches});
+  // Rebuilt software BLASes can reorder triangles even at the same byte size.
+  const stableOrder = !!state.hardware || affectedBlases.every((i, j) => blases[i].bvh.buffer === candidates[j]);
+  pendingGeometry.set(token, {dirty: stableOrder ? dirty : undefined, meshes, bindings, blases, geometries: sourceGeometries, prepared, instances,
+    tlas: writes.tlas, emissive: writes.emissive, rt: writes.rt, autoCandidates: writes.autoCandidates, floatPatches, uintPatches});
   return updatePacket(writes.records, writes.parts, writes.destinations);
 }
 
@@ -1674,15 +1587,15 @@ function packGeometryUpdate(stage: GeometryStage, tlas: FlattendBVH, token: numb
   const instanceBytes = new Uint8Array(tlas.instancesBuffer!);
   const packedInstances = instanceBytes;
   const {attributes} = packNativeAttributes(prepared, tlas, state.hardware);
-  const emissive = new EmissiveTriangleCache().collect(prepared.emissiveBindings, state.ordered);
+  const emissive = prepareNativeEmitters(nativeEmitterCache(!!sceneConfigurations.get(token)?.causticFlags), prepared, tlas, state.ordered);
   preparationMark('update.emissive.end');
-  const lighting = prepareNativeLightSampling(state.lights, state.table, emissive, state.environmentPower);
+  const lighting = prepareNativeLightSampling(state.hitTree, state.lights, state.table.lightTexturesIndices, emissive, state.environmentPower);
   preparationMark('update.lighting.end');
-  const rt = makeRayTraceUniform(); new Uint8Array(rt.buffer).set(new Uint8Array(state.rt));
+  const rt = copyTraceUniform(state.rt);
   rt.views.blasOffset[0] = tlas.buffer.byteLength / 16; rt.views.isEmpty[0] = Number(meshInstancesLength(instances) === 0);
-  packLightingUniform(rt, lighting);
+  packLightingUniform(rt, lighting, token);
   const geometries = state.geometries.slice(); geometries[sourceIndex] = geometry;
-  pendingGeometry.set(token, {meshes, bindings: prepared.instanceBindings, blases: prepared.blases, geometries, emissive, rt: rt.buffer, prepared, instances, tlas, floatPatches: [], uintPatches: []});
+  pendingGeometry.set(token, {meshes, bindings: prepared.instanceBindings, blases: prepared.blases, geometries, emissive, rt: rt.buffer, autoCandidates: lighting.autoCandidates, prepared, instances, tlas, floatPatches: [], uintPatches: []});
   const metadata = nativeLayoutBytes(state.nativeLayout, rt.views.blasOffset[0], rt.views.isEmpty[0] !== 0, meshInstancesLength(instances));
   return updatePacket([
     [1,0,bvh.byteLength,0,0,0,0,0], [2,0,packedInstances.byteLength,0,0,0,0,0], [3,0,attributes.byteLength,0,0,0,0,0],
@@ -1699,12 +1612,12 @@ function scaleEnvironment(image: {width: number; height: number; data: Float32Ar
   for (let i = 0; i < data.length; i += 4) for (let c = 0; c < 3; c++) data[i + c] *= intensity;
   return {width: image.width, height: image.height, data};
 }
-function writeGroundedSettings(rt: ReturnType<typeof makeRayTraceUniform>, values: Float32Array) {
+function writeGroundedSettings(rt: ReturnType<typeof copyTraceUniform>, values: Float32Array) {
   rt.views.groundedBackgroundParams.set([values[0], values[1], values[2], Number(values[0] > 0)]);
   rt.views.backgroundFlags[0] = (rt.views.backgroundFlags[0] & ~4) | (values[0] > 0 ? 4 : 0);
   rt.views.groundedBackgroundCenter.set([values[3], values[4]]);
 }
-function writeEnvironmentSettings(rt: ReturnType<typeof makeRayTraceUniform>, values: Float32Array) {
+function writeEnvironmentSettings(rt: ReturnType<typeof copyTraceUniform>, values: Float32Array) {
   const c = Math.cos(values[1]), s = Math.sin(values[1]);
   rt.views.environmentRotation.set([c, 0, s === 0 ? 0 : -s, 0, 0, 1, 0, 0, s, 0, c, 0, 0, 0, 0, 1]);
   rt.views.backgroundMapTransform.set([Math.cos(values[3]), Math.sin(values[3]), values[2], 0]);
@@ -1875,14 +1788,14 @@ function prepareNativeHardwareAppend(state: NonNullable<ReturnType<typeof retain
     instanceCount, instanceCapacity: Math.max(state.instanceCapacity, instanceCount + Math.max(2, Math.ceil(instanceCount * 0.25))),
     attributeCapacityBytes: Math.max(state.attributeCapacityBytes, oldVertexCount * layout.stride * WORD_BYTES + attributes.byteLength)};
   preparationMark('append.emissive.begin');
-  const emissive = state.emissiveCache.collect(prepared.emissiveBindings, state.ordered).map(triangle => ({...triangle}));
+  const emissive = prepareNativeEmitters(state.emissiveCache, prepared, tlas, state.ordered);
   preparationMark('append.emissive.end');
   phase = 'lighting';
   preparationMark('update.emissive.end');
-  const lighting = prepareNativeLightSampling(state.lights, state.table, emissive, state.environmentPower);
+  const lighting = prepareNativeLightSampling(state.hitTree, state.lights, state.table.lightTexturesIndices, emissive, state.environmentPower);
   preparationMark('update.lighting.end');
-  const rt = makeRayTraceUniform(); new Uint8Array(rt.buffer).set(new Uint8Array(state.rt));
-  rt.views.isEmpty[0] = Number(instanceCount === 0); packLightingUniform(rt, lighting);
+  const rt = copyTraceUniform(state.rt);
+  rt.views.isEmpty[0] = Number(instanceCount === 0); packLightingUniform(rt, lighting, token);
   preparationMark('append.lighting.end');
   phase = 'nativeLayoutBytes';
   const metadata = nativeLayoutBytes(nativeLayout, nativeLayout.blasOffset, rt.views.isEmpty[0] !== 0, instanceCount);
@@ -1905,7 +1818,7 @@ function prepareNativeHardwareAppend(state: NonNullable<ReturnType<typeof retain
   const destinations = [0, 0, 0, 0, 0, oldVertexCount * layout.stride * WORD_BYTES, oldIndexCount * WORD_BYTES, 0];
   phase = 'pendingTransforms';
   pendingTransforms.set(token, {meshes: allMeshes, bindings: prepared.instanceBindings, instances, tlas,
-    emissive, rt: rt.buffer, prepared, blases: prepared.blases, hardware, nativeLayout,
+    emissive, rt: rt.buffer, autoCandidates: lighting.autoCandidates, prepared, blases: prepared.blases, hardware, nativeLayout,
     geometries: state.geometries.concat(inputGeometries.slice(state.geometries.length))});
   phase = 'updatePacket';
   return updatePacket(records, parts, destinations);
@@ -2013,61 +1926,16 @@ export function geometryKernelReference(bytes: Uint8Array, withBounds: number): 
   return encodeGeometryKernelHints(hints,counts);
 }
 
-// Per-retained-scene identity data; camera and rigid transforms do not change
-// primitive correspondence or geometry content signatures.
-const aovCaches = new Map<number, {primitives: AovPrimitiveCache;
-  signatures: Map<Geometry, {version: number; topology: number; value: Uint32Array}>;
-  hardware?: HardwareScene; hardwareIds?: Uint32Array}>();
 /** Snapshot current stable identities and transforms for an independent AOV target. */
 export function sceneAovParameters(bytes: Uint8Array, token: number): Uint8Array {
   try {
-    const state=retainedScenes.get(token);
-    if(!state || bytes.byteLength!==136) throw new Error('Invalid AOV request');
-    const u=new Uint32Array(bytes.buffer,bytes.byteOffset,2);
-    const camera=decodeCamera(bytes.subarray(8));
-    let cache=aovCaches.get(token);
-    if(!cache){cache={primitives:new AovPrimitiveCache(),signatures:new Map()};aovCaches.set(token,cache);}
-    let primitiveIds: Uint32Array;
-    if(state.hardware){
-      if(cache.hardware!==state.hardware || !cache.hardwareIds){
-        cache.hardware=state.hardware;
-        cache.hardwareIds=new Uint32Array(state.prepared.geometries.reduce((n,g)=>n+g.indexArray.length,0)/3);
-        for(const geometry of state.hardware.geometries){
-          for(let t=0;t<geometry.indexCount/3;t++)cache.hardwareIds[geometry.indexOffset/3+t]=t;
-        }
-      }
-      primitiveIds=cache.hardwareIds;
-    } else {
-      primitiveIds=cache.primitives.get({blases:state.blases,geometries:state.prepared.geometries},state.tlas);
-    }
-    const packed=packAovScene({...state.prepared, instances:state.instances, blases:state.blases},state.tlas,camera,u[0],u[1],new AovHistory(),primitiveIds);
-    const words=packed.words, floats=new Float32Array(words.buffer);
-    floats.set(packed.frame.viewProjection);
-    // Content revisions survive full publications. Hash shared geometry once,
-    // even when one mesh contributes many linear or packed instances.
-    const geometrySignatures=cache.signatures;
-    const currentGeometries=new Set(state.meshes.map(mesh=>mesh.geometry));
-    for(const geometry of geometrySignatures.keys())if(!currentGeometries.has(geometry))geometrySignatures.delete(geometry);
-    const objectSignatures=new Map<number,Uint32Array>();
-    for(const mesh of state.meshes){
-      let cached=geometrySignatures.get(mesh.geometry);
-      if(!cached || cached.version!==mesh.geometry.version || cached.topology!==mesh.geometry.topologyVersion){
-        let topology=2166136261,vertices=2166136261;
-        for(const value of mesh.geometry.indexArray)topology=Math.imul(topology^value,16777619)>>>0;
-        const position=new Float32Array(mesh.geometry.position.array);
-        for(const value of new Uint32Array(position.buffer))vertices=Math.imul(vertices^value,16777619)>>>0;
-        cached={version:mesh.geometry.version,topology:mesh.geometry.topologyVersion,value:new Uint32Array([topology,vertices,position.length])};
-        geometrySignatures.set(mesh.geometry,cached);
-      }
-      objectSignatures.set(mesh.aovId,cached.value);
-    }
-    for(let i=0;i<packed.frame.instances.length;i++) {
-      const instance=packed.frame.instances[i],offset=52+i*24;
-      floats.set(instance.transform,offset+4);
-      words.set(objectSignatures.get(instance.object)!,offset+20);
-    }
-    const result=new Uint32Array(4+words.length);result.set([1,words.length,0,0]);result.set(words,4);
-    return new Uint8Array(result.buffer);
+    const state=retainedScenes.get(token), len=bytes.byteLength;
+    if(!state || ![136,140,144,148,152,156,160,164].includes(len)) throw new Error('Invalid AOV request');
+    const u=new Uint32Array(bytes.buffer,bytes.byteOffset,2), camera=decodeCamera(bytes.subarray(8,136));
+    const raster=readRasterWindow(bytes,136,u[0],u[1]), tailOffset=raster ? 152 : 136;
+    const tail=new Uint32Array(bytes.buffer,bytes.byteOffset+tailOffset,(len-tailOffset)>>2);
+    const projection=raster ? windowProjection(camera,raster) : camera.getProjectionMatrix(u[0]/u[1]);
+    return aovPacket(state,token,camera,u[0],u[1],projection,tail.length>0 && tail[0]!==0,tail.length>1 ? tail[1] : 0,tail.length>2 ? tail[2] : 0);
   }catch(error){return sceneErrorPacket(ERROR_CODE.CONFIGURE,error);}
 }
 

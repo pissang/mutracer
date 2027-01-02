@@ -1,19 +1,7 @@
 use super::{Display, Settings, bloom::Bloom, image};
-pub(super) fn uniform(device: &wgpu::Device, words: &[u32]) -> wgpu::Buffer {
-    let buffer = device.create_buffer(&wgpu::BufferDescriptor {
-        label: Some("Display pass parameters"),
-        size: (words.len() * 4) as u64,
-        usage: wgpu::BufferUsages::UNIFORM,
-        mapped_at_creation: true,
-    });
-    buffer
-        .get_mapped_range_mut(..)
-        .unwrap()
-        .copy_from_slice(bytemuck::cast_slice(words));
-    buffer.unmap();
-    buffer
-}
+use crate::Result;
 pub(super) struct Effects {
+    region: bool,
     pipeline: wgpu::ComputePipeline,
     normalize: wgpu::ComputePipeline,
     hdr_pipeline: Option<wgpu::ComputePipeline>,
@@ -31,10 +19,26 @@ pub(super) struct Effects {
     pub(super) bloom_runs: u32,
 }
 impl Effects {
-    pub fn new(device: &wgpu::Device) -> Self {
+    pub(super) fn get_or_create<'a>(
+        slot: &'a mut Option<Self>,
+        device: &wgpu::Device,
+        region: bool,
+    ) -> Result<&'a mut Self> {
+        Ok(match slot {
+            Some(effects) => effects,
+            None => slot.insert(Self::new(device, region)?),
+        })
+    }
+
+    fn new(device: &wgpu::Device, region: bool) -> Result<Self> {
+        let source = if region {
+            crate::postprocess::sources()?.region_display[0].as_str()
+        } else {
+            include_str!("../display-effects.wgsl")
+        };
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("Shared Web display effects"),
-            source: wgpu::ShaderSource::Wgsl(include_str!("../display-effects.wgsl").into()),
+            source: wgpu::ShaderSource::Wgsl(source.into()),
         });
         let pipeline = |entry| {
             device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
@@ -46,7 +50,8 @@ impl Effects {
                 cache: None,
             })
         };
-        Self {
+        Ok(Self {
+            region,
             pipeline: pipeline("main"),
             normalize: pipeline("normalize"),
             hdr_pipeline: None,
@@ -67,18 +72,28 @@ impl Effects {
             revision: 0,
             #[cfg(test)]
             bloom_runs: 0,
-        }
+        })
     }
     pub(super) fn prepare_composition(
         &mut self,
         device: &wgpu::Device,
         sources: &[String; 2],
         hdr: bool,
-    ) {
+    ) -> Result<()> {
         let slots = if hdr {
             [&mut self.linear_hdr_pipeline, &mut self.guide_hdr_pipeline]
         } else {
             [&mut self.linear_pipeline, &mut self.guide_pipeline]
+        };
+        let sources = if self.region {
+            let regional = crate::postprocess::sources()?;
+            if hdr {
+                &regional.region_composition_hdr
+            } else {
+                &regional.region_composition
+            }
+        } else {
+            sources
         };
         for (slot, source) in slots.into_iter().zip(sources) {
             if slot.is_none() {
@@ -98,6 +113,7 @@ impl Effects {
                 );
             }
         }
+        Ok(())
     }
     pub fn reset(&mut self) {
         self.key = None;
@@ -108,16 +124,16 @@ impl Effects {
         settings: &Settings,
         premultiply: bool,
         target: &wgpu::Texture,
-    ) {
-        self.compose_inner(display, settings, premultiply, target, false, false);
+    ) -> Result<()> {
+        self.compose_inner(display, settings, premultiply, target, false, false)
     }
     pub(super) fn compose_guide(
         &mut self,
         display: &Display,
         settings: &Settings,
         target: &wgpu::Texture,
-    ) {
-        self.compose_inner(display, settings, false, target, true, false);
+    ) -> Result<()> {
+        self.compose_inner(display, settings, false, target, true, false)
     }
     pub(super) fn compose_filter(
         &mut self,
@@ -126,8 +142,8 @@ impl Effects {
         target: &wgpu::Texture,
         guide: bool,
         hdr: bool,
-    ) {
-        self.compose_inner(display, settings, false, target, guide, hdr);
+    ) -> Result<()> {
+        self.compose_inner(display, settings, false, target, guide, hdr)
     }
     fn compose_inner(
         &mut self,
@@ -137,15 +153,20 @@ impl Effects {
         target: &wgpu::Texture,
         guide: bool,
         filter_hdr: bool,
-    ) {
+    ) -> Result<()> {
         let gpu = &display.gpu;
         let device = &gpu.device;
         let linear = target.format() == wgpu::TextureFormat::Rgba32Float;
         let hdr = target.format() == wgpu::TextureFormat::Rgba16Float;
         if hdr && self.hdr_pipeline.is_none() {
+            let source = if self.region {
+                crate::postprocess::sources()?.region_display[1].as_str()
+            } else {
+                include_str!("../display-hdr.wgsl")
+            };
             let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
                 label: Some("HDR display composition"),
-                source: wgpu::ShaderSource::Wgsl(include_str!("../display-hdr.wgsl").into()),
+                source: wgpu::ShaderSource::Wgsl(source.into()),
             });
             self.hdr_pipeline = Some(device.create_compute_pipeline(
                 &wgpu::ComputePipelineDescriptor {
@@ -201,10 +222,16 @@ impl Effects {
         words.extend([
             u32::from(display.shown_metadata(settings).has_catcher),
             u32::from(display.using_denoised),
-            0,
-            0,
         ]);
-        let params = uniform(device, &words);
+        words.extend(settings.agx_params().map(f32::to_bits));
+        if let Some(window) = display.window {
+            words.extend(
+                window
+                    .display_raster()
+                    .map(|value| (value as f32).to_bits()),
+            );
+        }
+        let params = gpu.uniform("Display pass parameters", &words);
         let mut encoder = device.create_command_encoder(&Default::default());
         if enabled {
             let key = (
@@ -244,7 +271,7 @@ impl Effects {
                     ],
                 });
                 {
-                    let mut pass = encoder.begin_compute_pass(&Default::default());
+                    let mut pass = crate::profiling::viewer::present(&mut encoder);
                     pass.set_pipeline(&self.normalize);
                     pass.set_bind_group(0, &group, &[]);
                     pass.dispatch_workgroups(
@@ -343,12 +370,13 @@ impl Effects {
             ],
         });
         {
-            let mut pass = encoder.begin_compute_pass(&Default::default());
+            let mut pass = crate::profiling::viewer::present(&mut encoder);
             pass.set_pipeline(pipeline);
             pass.set_bind_group(0, &group, &[]);
             pass.dispatch_workgroups(display.size[0].div_ceil(8), display.size[1].div_ceil(8), 1);
         }
         gpu.queue.submit([encoder.finish()]);
+        Ok(())
     }
 }
 #[cfg(test)]

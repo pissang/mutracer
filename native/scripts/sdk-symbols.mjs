@@ -1,6 +1,14 @@
 import {stripVTControlCharacters} from 'node:util';
 
-// The C declarations, including unavailable-platform stubs, define the shared ABI.
+// Retain binary entry points that newer headers wrap with static inline functions.
+// ABI 15 callers pass an uninitialized 128-byte record to the unsized entry point.
+const binaryOnlySymbols = ['mt_render_options_default'];
+
+export function sdkExports(headers) {
+  return [...new Set([...publicApiSymbols(headers), ...binaryOnlySymbols])].sort();
+}
+
+// Include unavailable-platform stubs in the declared API.
 // Do not use mt_* wildcards: private callbacks can use the same prefix.
 export function publicApiSymbols(headers) {
   const symbols = new Set();
@@ -40,4 +48,16 @@ export function nativeLinkArguments(output, platform = process.platform) {
       if (!name) throw Error(`Unsupported native SDK default library: ${value}`);
       return `${name.toLowerCase()}.lib`;
     });
+}
+
+// Dependencies can emit their own (different) native-static-libs note.
+export function sdkLinkArguments(output) {
+  const notes = [];
+  for (const line of output.split('\n')) {
+    if (!line.startsWith('{')) continue;
+    const item = JSON.parse(line);
+    if (item.reason === 'compiler-message' && item.target.name === 'mutracer_native')
+      notes.push(item.message.message);
+  }
+  return nativeLinkArguments(notes.join('\n'));
 }

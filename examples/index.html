@@ -23,13 +23,18 @@
     <h1>MuTracer examples</h1>
     <ul>
       <li><a href="./basic.html">Basic</a>: procedural geometry, OpenPBR materials, an area light and an HDR environment.</li>
-      <li><a href="./three.html">Three.js</a>: a Three.js scene with a glTF model, converted with <code>fromTHREEScene</code>.</li>
+      <li><a href="./three.html">Three.js</a>: preview a glTF model and export a rotating view.</li>
+      <li><a href="./video.html">Video</a> renders a shot module to MP4.</li>
+      <li><a href="../viewer/#model=mx-master-3s">MX Master 3S</a> opens the web viewer and builds a graphite mouse with USD BRep in a Worker.</li>
       <li><a href="./animation.html">Animation</a>: a procedural skinned cylinder with bone animation and a morph target.</li>
+      <li><a href="./temporal-denoising.html">Temporal denoising</a> renders a procedural shot with offline or interactive history on WebGPU.</li>
+      <li><a href="./temporal-stress.html">Temporal stress shot</a>: a noisy indoor room with mirrors, emitters, a camera cut and depth of field for temporal denoising at 1–3 spp.</li>
       <li><a href="./instancing.html">Instancing</a>: 100 shared cubes with a matrix edit notification.</li>
+      <li><a href="./volumes.html">Volumes</a> (WebGPU) · Adjust fog density, warp and drift under two spotlights.</li>
       <li><a href="./caustics.html">Caustics</a>: a glass sphere under a spotlight; light tracing requires WebGPU.</li>
       <li><a href="./advanced.html">Advanced</a>: OpenPBR layers, shadow catcher, OIDN denoising and offline PNG export.</li>
     </ul>
-    <p>MuTracer uses WebGPU when available and falls back to WebGL 2.</p>
+    <p>MuTracer requires WebGPU.</p>
     <p>For an interactive viewer (drop a glTF or HDR, edit materials, export PNGs), open the <a href="../viewer/">viewer</a> (<code>npm run viewer</code> locally).</p>
   </body>
 </html>

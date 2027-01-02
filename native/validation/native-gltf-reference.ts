@@ -6,7 +6,7 @@ import Camera from '../../src/scene/Camera';
 import { buildNativeGltf, type NativeGltfManifest } from '../../viewer/src/engine/nativeGltf';
 import { loadModelFromURL } from '../../viewer/src/engine/loadModel';
 import { hostMaterials, hostThreeGeometries } from '../../viewer/src/engine/nativeResources';
-import { NativeSceneEncoder } from '../../viewer/src/engine/nativeScene';
+import { NativeSceneEncoder } from '../src/scene-descriptor';
 import { readModelCamera } from '../../viewer/src/engine/modelCamera';
 import { groundModel } from '../../viewer/src/engine/modelGrounding';
 import { SceneChangeDetector } from '../../src/renderer/sceneChangeDetector';

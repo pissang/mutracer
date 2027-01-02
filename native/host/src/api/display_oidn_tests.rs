@@ -87,6 +87,7 @@ fn install_input(render: &Render, size: [u32; 2], images: &[Vec<f32>; 3]) {
                         .collect::<Vec<_>>(),
                 );
             }
+            cancel_denoise(r);
             r.needs_capture = true;
             assert!(capture(r)?);
             Ok(())
@@ -115,10 +116,8 @@ fn finish_filter(render: &Render) {
 fn viewer_display_oidn_contains_firefly_spread_and_preserves_sdk_hdr() {
     let _test = crate::abi_test_lock();
     let (size, images, center) = fixture();
-    let engine = Engine::new(EngineOptions {
-        backend: Backend::Software,
-    })
-    .unwrap();
+    let backend = crate::api::aov_tests::aov_test_backend();
+    let engine = Engine::new(EngineOptions { backend }).unwrap();
     engine.display().set_size(size[0], size[1]).unwrap();
     engine.set_scene(&crate::api::tests::lit_scene()).unwrap();
     engine.update().unwrap();
@@ -134,7 +133,14 @@ fn viewer_display_oidn_contains_firefly_spread_and_preserves_sdk_hdr() {
         },
     )
     .unwrap();
+    let options = DenoiserOptions {
+        backend: DENOISE_OIDN_WEBGPU,
+        max_tile_size: 512,
+        ..Default::default()
+    };
+    render.set_denoiser(Some(options.clone())).unwrap();
     render.converge(ConvergeOptions::new(1)).unwrap();
+    assert_eq!(render.backend().unwrap().0, backend);
     // Both paths consume these exact same immutable means. No resampling or clamp
     // can make this regression pass by removing the outlier from the accumulator.
     install_input(&render, size, &images);
@@ -142,18 +148,12 @@ fn viewer_display_oidn_contains_firefly_spread_and_preserves_sdk_hdr() {
     assert_eq!(raw, images[0]);
     let raw_guides =
         [PixelKind::Albedo, PixelKind::Normal].map(|k| render.read_pixels(k).unwrap().data);
-    let options = DenoiserOptions {
-        backend: DENOISE_OIDN_WEBGPU,
-        max_tile_size: 512,
-        ..Default::default()
-    };
-    render.set_denoiser(Some(options.clone())).unwrap();
     finish_filter(&render);
     let hdr_filtered = render.read_pixels(PixelKind::Denoised).unwrap().data;
     let before = engine.display().read_rgba8(&render).unwrap().2;
     save("before-hdr-oidn", &before, size, &hdr_filtered);
     render
-        .set_denoiser_domain(Some(options.clone()), true)
+        .set_viewer_display_denoiser(Some(options.clone()))
         .unwrap();
     finish_filter(&render);
     let display_filtered = render.read_pixels(PixelKind::Denoised).unwrap().data;
@@ -219,6 +219,21 @@ fn viewer_display_oidn_contains_firefly_spread_and_preserves_sdk_hdr() {
     );
     assert_eq!(raw, render.read_pixels(PixelKind::Hdr).unwrap().data);
     assert_eq!(render.samples(), 1);
+    // The viewer filters guarded scene-linear HDR and contains the spread too.
+    engine
+        .display()
+        .set_settings(DisplaySettings::default())
+        .unwrap();
+    render.set_viewer_denoiser(Some(options.clone())).unwrap();
+    finish_filter(&render);
+    let guarded = engine.display().read_rgba8(&render).unwrap().2;
+    save("after-guarded-hdr-oidn", &guarded, size, &[]);
+    let guarded_count = bright_near(&guarded, size, center);
+    assert!(
+        guarded_count * 20 < counts[0],
+        "Guarded HDR OIDN spread remains: {guarded_count} of {}",
+        counts[0]
+    );
     // Switching back to the unchanged SDK API returns the same HDR result.
     render.set_denoiser(Some(options)).unwrap();
     finish_filter(&render);
@@ -234,6 +249,66 @@ fn viewer_display_oidn_contains_firefly_spread_and_preserves_sdk_hdr() {
         )
         .unwrap();
     }
+}
+
+#[test]
+#[ignore = "requires real GPU inference with oidn-webgpu-native"]
+fn protected_scene_oidn_filters_before_composition_without_firefly_spread() {
+    let _test = crate::abi_test_lock();
+    let (size, images, center) = fixture();
+    let engine = Engine::new(EngineOptions {
+        backend: crate::api::aov_tests::aov_test_backend(),
+    })
+    .unwrap();
+    let gpu = &engine.inner.gpu;
+    let bytes = u64::from(size[0]) * u64::from(size[1]) * 16;
+    let buffer = || {
+        gpu.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("Frozen scene OIDN fixture"),
+            size: bytes,
+            usage: wgpu::BufferUsages::STORAGE
+                | wgpu::BufferUsages::COPY_SRC
+                | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        })
+    };
+    let [raw, albedo, normal] = images.each_ref().map(|image| {
+        let buffer = buffer();
+        let bottom = flip_rows(image, size[0], size[1]);
+        gpu.queue
+            .write_buffer(&buffer, 0, bytemuck::cast_slice(&bottom));
+        buffer
+    });
+    let mut filter = crate::oidn_webgpu::Denoiser::new(gpu, size, None).unwrap();
+    let mut display = crate::display::Display::new(gpu.clone(), size);
+    display.capture(&raw, &normal, &albedo, &raw, Default::default(), 1);
+    let composed = buffer();
+    let _ = crate::display::effects_tests::take_order();
+    crate::display::effects_tests::record_order("Denoise:SceneLinear");
+    let (_, preview) = filter
+        .submit_hdr(gpu, [&raw, &albedo, &normal], 1, false, true)
+        .unwrap();
+    let settings = DisplaySettings::default().composition();
+    display
+        .compose_oidn_output(&settings, &preview, &composed)
+        .unwrap();
+    let table: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../../tests/fixtures/display-order.json"
+    ))
+    .unwrap();
+    assert_eq!(
+        serde_json::json!(crate::display::effects_tests::take_order()),
+        table["hdrOidn"]["nativeTrace"]
+    );
+    let read = gpu
+        .queue
+        .read_buffer(&gpu.device, composed.slice(..))
+        .unwrap();
+    let values: Vec<f32> = bytemuck::pod_collect_to_vec(&read);
+    assert!(values.iter().all(|v| v.is_finite()));
+    let pixels = display.read_rgba(&settings).unwrap();
+    assert_eq!(bright_near(&pixels, size, center), 0);
+    save("protected-hdr-oidn", &pixels, size, &values);
 }
 
 #[test]
@@ -269,6 +344,13 @@ fn viewer_display_oidn_models_keep_alpha_and_reject_stale_color_settings() {
         },
     )
     .unwrap();
+    render
+        .set_viewer_display_denoiser(Some(DenoiserOptions {
+            backend: DENOISE_OIDN_WEBGPU,
+            max_tile_size: 512,
+            ..Default::default()
+        }))
+        .unwrap();
     render.converge(ConvergeOptions::new(1)).unwrap();
     install_input(&render, size, &images);
     let raw = render.read_pixels(PixelKind::Hdr).unwrap().data;
@@ -282,15 +364,12 @@ fn viewer_display_oidn_models_keep_alpha_and_reject_stale_color_settings() {
     .enumerate()
     {
         render
-            .set_denoiser_domain(
-                Some(DenoiserOptions {
-                    backend: DENOISE_OIDN_WEBGPU,
-                    library: name.map(|n| weights.join(n)),
-                    max_tile_size: if index == 1 { 16 } else { 512 },
-                    ..Default::default()
-                }),
-                true,
-            )
+            .set_viewer_display_denoiser(Some(DenoiserOptions {
+                backend: DENOISE_OIDN_WEBGPU,
+                library: name.map(|n| weights.join(n)),
+                max_tile_size: if index == 1 { 16 } else { 512 },
+                ..Default::default()
+            }))
             .unwrap();
         assert!(!render.denoise_current().unwrap());
         assert!(

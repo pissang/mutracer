@@ -1,5 +1,9 @@
 //! Context operations serialize publication; candidate preparation runs outside the registry lock.
+mod queries;
 use super::*;
+pub(crate) use queries::{
+    aov_query, attach_job_aov, job_aov_merged, reflected_radiance, temporal_query,
+};
 use std::{
     panic::AssertUnwindSafe,
     sync::{
@@ -66,7 +70,7 @@ impl Drop for Completion {
 }
 #[derive(Clone, Copy, PartialEq)]
 #[repr(u32)]
-enum JobState {
+pub(super) enum JobState {
     Queued = 0,
     Running = 1,
     Complete = 2,
@@ -74,28 +78,22 @@ enum JobState {
     Failed = 4,
     Cancelling = 5,
 }
-struct Flight {
-    start: u32,
-    repaired: bool,
-    native: crate::native_completion::Batch,
-    end: u32,
-    done: Arc<AtomicBool>,
-    timer: Option<(
-        crate::profiling::GpuTimer,
-        mpsc::Receiver<std::result::Result<(), wgpu::BufferAsyncError>>,
-    )>,
-}
+
 struct RenderJob {
+    interactive: bool,
+    following: u32,
+    prepared: Option<crate::sampling_batch::Prepared>,
+    aov: Option<crate::aov_scheduled::ScheduledAov>,
+    aov_merged: bool,
     id: u64,
     base: u32,
     requested: u32,
     submitted: u32,
     completed: u32,
     state: JobState,
-    cancelled: bool,
-    flight: Option<Flight>,
+    stop: Option<Stop>,
+    flight: Option<sampling::Flight>,
     gpu_ms: Option<f64>,
-    gpu_samples: u32,
 }
 impl RenderJob {
     fn active(&self) -> bool {
@@ -124,37 +122,13 @@ static REGISTRY: std::sync::LazyLock<Mutex<Registry>> = std::sync::LazyLock::new
         contexts: HashMap::new(),
     })
 });
-/// Tests: install the per-sample primary-hit audit in hardware preparations.
-#[cfg(test)]
-pub(crate) static AUDIT_PREPARATIONS: std::sync::atomic::AtomicBool =
-    std::sync::atomic::AtomicBool::new(false);
-/// Tests: the next full preparation waits for this gate (or its sender's drop).
+/// Tests: the next scene candidate waits for this gate (or its sender's drop).
 #[cfg(test)]
 pub(crate) static PREPARATION_GATE: Mutex<Option<mpsc::Receiver<()>>> = Mutex::new(None);
 #[cfg(test)]
-pub(crate) static AUDIT_HISTORY_SAMPLES: std::sync::atomic::AtomicU32 =
-    std::sync::atomic::AtomicU32::new(0);
-#[cfg(test)]
-pub(crate) fn audit_history(handle: u64, samples: u32) -> crate::sample_audit::History {
-    let slot = REGISTRY.lock().unwrap_or_else(|e| e.into_inner());
-    let scene = slot.contexts[&handle].scene.as_ref().unwrap();
-    crate::sample_audit::read_history(
-        scene,
-        slot.contexts[&handle].target.as_ref().unwrap(),
-        samples,
-    )
-    .unwrap()
-}
-/// Tests: primary hits, short and invalid pixels of a context's last traced
-/// sample (`sample` = its index), when the audit is installed.
-#[cfg(test)]
-pub(crate) fn audit_sample(handle: u64, sample: u32) -> Option<[usize; 3]> {
-    let slot = REGISTRY.lock().unwrap_or_else(|e| e.into_inner());
-    let scene = slot.contexts.get(&handle)?.scene.as_ref()?;
-    let target = slot.contexts.get(&handle)?.target.as_ref()?;
-    target.buffers.get(&layout::resource::QUERY_COUNTS)?;
-    let a = crate::sample_audit::read(scene, target, sample).ok()?;
-    Some([a.primary_hits, a.short_pixels, a.invalid_pixels])
+pub(crate) fn with_registry_held<T>(operation: impl FnOnce() -> T) -> T {
+    let _guard = REGISTRY.lock().unwrap();
+    operation()
 }
 // The context an ABI call resolved, and whether it was already failed then.
 thread_local! { static TOUCHED: std::cell::Cell<Option<(u64, bool)>> = const { std::cell::Cell::new(None) }; }
@@ -349,149 +323,10 @@ impl Context {
         Ok(())
     }
 }
-/// Before the scene of `owner` changes: drain the jobs of the targets linked to
-/// it and mark them stale until they are set again.
-fn retire_targets(registry: &mut Registry, owner: u64) -> Result<()> {
-    registry.contexts.get_mut(&owner).unwrap().publication = Arc::new(());
-    for context in registry
-        .contexts
-        .values_mut()
-        .filter(|c| c.link.as_ref().is_some_and(|l| l.scene == owner))
-    {
-        if let Some(job) = context.job.as_mut().filter(|j| j.active()) {
-            job.cancelled = true;
-            while job_active(context) {
-                advance_job(context, None, 0)?;
-                std::thread::yield_now();
-            }
-        }
-        context.link.as_mut().unwrap().current = false;
-        if let Some(history) = context
-            .target
-            .as_mut()
-            .and_then(|t| t.frame_inputs.as_mut())
-        {
-            // Until stable scene correspondence is produced, a scene publication
-            // must not reuse temporal history from the retired publication.
-            history.invalidate(denoiser_inputs::ResetReason::TargetRebuilt);
-        }
-    }
-    Ok(())
-}
-/// Links context `handle` to the scene of context `owner` as a render target
-/// with its own size, settings, quality flags and camera, restarting its
-/// accumulation. Buffers of the previous target are reused when sizes match.
-/// The owner must hold a retained scene; a pending commit of it reports Busy.
-pub(crate) fn set_target(
-    handle: u64,
-    owner: u64,
-    settings: &settings::RenderSettings,
-    size: [u32; 2],
-    quality: u32,
-    alpha_blend_strategy: u32,
-    camera: &[u8; 128],
-) -> Result<()> {
-    let snapshot = with_registry(|registry| {
-        let (current, source) = target_contexts(registry, handle, owner)?;
-        let publication = source.publication.clone();
-        let loss = source.gpu.loss.clone();
-        loss.check()?;
-        let scene = ready(source)?;
-        Ok((
-            scene.retained.as_ref().ok_or("No retained scene")?.clone(),
-            scene.hwrt_shader,
-            loss,
-            publication,
-            current.publication.clone(),
-        ))
-    })?;
-    let (retained, hardware, loss, scene_publication, target_publication) = snapshot;
-    // Both the target packet and its packed sample sequence wait for the shared
-    // AOT thread. Keep the registry free for other contexts' render/poll/cancel.
-    let packet = std::panic::catch_unwind(AssertUnwindSafe(|| {
-        retained
-            .target(
-                settings,
-                size,
-                quality,
-                alpha_blend_strategy,
-                hardware,
-                camera,
-                &loss,
-                false,
-            )
-            .map_err(rejected)
-    }));
-    with_registry(|registry| {
-        let (current, source) = target_contexts(registry, handle, owner)?;
-        loss.check()?;
-        if !Arc::ptr_eq(&source.publication, &scene_publication)
-            || !Arc::ptr_eq(&current.publication, &target_publication)
-        {
-            return Err(fail(
-                Status::Busy,
-                "Scene or render target changed during target preparation",
-            ));
-        }
-        let scene = ready(source)?;
-        let packet = packet
-            .unwrap_or_else(|_| {
-                current.failed = true;
-                Err(fail(
-                    Status::ContextFailed,
-                    "Native target preparation panicked; context marked failed",
-                ))
-            })
-            .map_err(|error| {
-                if classify(error.as_ref(), Status::Error) == Status::ContextFailed {
-                    current.failed = true;
-                }
-                error
-            })?;
-        current.publication = Arc::new(());
-        let previous = current.target.take();
-        current.job = None;
-        current.failed = true;
-        let target = scene.target(packet, size, previous)?;
-        current.target = Some(target);
-        current.link = Some(Link {
-            scene: owner,
-            current: true,
-        });
-        current.failed = false;
-        Ok(())
-    })
-}
-// Checked both before AOT preparation and before publication. Handles may have
-// been destroyed, jobs started, or scene commits begun while the registry was free.
-fn target_contexts(
-    registry: &mut Registry,
-    handle: u64,
-    owner: u64,
-) -> Result<(&mut Context, &mut Context)> {
-    if handle == owner {
-        return Err(fail(
-            Status::InvalidArgument,
-            "A context cannot target itself",
-        ));
-    }
-    let current = context(registry, handle)?;
-    if current.scene.is_some() || current.commit.is_some() {
-        return Err(fail(
-            Status::InvalidState,
-            "Context holds its own scene and cannot become a render target",
-        ));
-    }
-    idle(current)?;
-    let [Some(current), Some(source)] = registry.contexts.get_disjoint_mut([&handle, &owner])
-    else {
-        return Err(fail(Status::InvalidHandle, "Invalid scene context"));
-    };
-    if source.commit.is_some() {
-        return Err(fail(Status::Busy, "The scene is being committed"));
-    }
-    Ok((current, source))
-}
+mod target;
+#[cfg(test)]
+pub(crate) use target::continuation_mode;
+pub(crate) use target::{TargetOptions, reset, restart, set_target};
 // Direct AS preparation deliberately omits the software BVH. Re-run the shared
 // TS preparation only when hardware capture/upload fails, replacing its retained
 // state too so later edits operate on the same representation as the fallback.
@@ -626,20 +461,20 @@ pub(crate) fn depth_query(handle: u64) -> Result<Option<crate::depth::Query>> {
 }
 /// Borrow the current target's accumulated images. GPU commands retain these
 /// buffers if a later publication replaces the target at the same dimensions.
-pub(crate) fn denoise_buffers(handle: u64) -> crate::Result<([wgpu::Buffer; 3], [u32; 2], bool)> {
+pub(crate) fn denoise_buffers(
+    handle: u64,
+) -> crate::Result<([wgpu::Buffer; 3], [u32; 2], crate::display::Metadata)> {
     blocking(|| {
         with_registry(|registry| {
             let (state, linked) = with_scene(registry, handle)?;
+            idle(state)?;
             let (scene, target) = render_parts(state, linked)?;
             let [color, albedo, normal] = [0, 2, 1].map(|kind| target.output(kind).cloned());
             let buffers = [color?, albedo?, normal?];
             let size = [target.width, target.height];
             scene.gpu.loss.check()?;
-            Ok((
-                buffers,
-                size,
-                crate::display::Metadata::from_trace(&scene.display_trace).opaque_background(),
-            ))
+            let metadata = crate::display::Metadata::from_trace(&scene.display_trace);
+            Ok((buffers, size, metadata))
         })
     })
 }
@@ -661,6 +496,9 @@ pub(crate) fn capture_display_filtered(
     // from an execution failure while preparation publishes on another thread.
     let result = with_registry(|registry| {
         let (state, linked) = with_scene(registry, handle)?;
+        if job_active(state) {
+            return Ok(false);
+        }
         let (scene, target) = render_parts(state, linked)?;
         let [color, normal, albedo, shadow] = [0, 1, 2, 3].map(|kind| target.output(kind).cloned());
         let outputs = [color?, normal?, albedo?, shadow?];
@@ -898,15 +736,12 @@ fn commit_inner(
         return Ok(CommitOutcome::Deferred);
     }
     if let Some((retained, previous)) = candidate {
-        // The TS core trusts validated descriptors only. Validation and sync
-        // failures fall through to full preparation, which reports them.
         let started = std::time::Instant::now();
-        // A scene object's delta lists every record that may differ from `previous`.
         let changes = delta.and_then(|d| d.since(&previous));
-        // Records identical to the validated previous descriptor skip element scans.
-        let unchanged = match changes {
-            Some(changes) => commit_plan::unchanged_records_with(&previous, bytes, changes),
-            None => commit_plan::unchanged_records(&previous, bytes),
+        let unchanged = match (delta.and_then(|d| d.validation_hints(&previous)), changes) {
+            (Some(hints), _) => hints.to_vec(),
+            (None, Some(changes)) => commit_plan::unchanged_records_with(&previous, bytes, changes),
+            (None, None) => commit_plan::unchanged_records(&previous, bytes),
         };
         let hinted = started.elapsed();
         let valid = scene::validate_changed(bytes, &unchanged).is_ok();
@@ -914,8 +749,10 @@ fn commit_inner(
         // One copy of the caller's descriptor serves the sync and, once applied, the context.
         let next = shared.cloned().unwrap_or_else(|| Arc::new(bytes.to_vec()));
         let copied = started.elapsed();
+        let static_textures =
+            valid && (changes.is_some() || crate::scene_api::textures_unchanged(bytes, &unchanged));
         let compatible = valid
-            && crate::scene_api::predict_with(&previous, bytes, changes)
+            && crate::scene_api::predict_with_hints(&previous, bytes, changes, &unchanged)
                 == crate::api::CommitKind::Incremental;
         let structural = started.elapsed();
         let compatible = compatible
@@ -938,7 +775,7 @@ fn commit_inner(
             .flatten();
         let synced = started.elapsed();
         let mut steps = sync.and_then(|sync| {
-            commit_plan::plan_with(&previous, bytes, &sync, scene_only, changes.is_some())
+            commit_plan::plan_with(&previous, bytes, &sync, scene_only, static_textures)
         });
         let planned = started.elapsed();
         // Build the candidate's CPU packets outside the registry. The old scene
@@ -949,38 +786,36 @@ fn commit_inner(
                 _ => None,
             })
         });
-        let append = match append_bytes {
-            Some(bytes) => {
-                #[cfg(test)]
-                {
-                    let gate = PREPARATION_GATE.lock().unwrap().take();
-                    if let Some(gate) = gate {
-                        let _ = gate.recv_timeout(Duration::from_secs(60));
-                    }
-                }
-                match retained.transform(bytes) {
-                    Ok(packed) => Some(packed),
-                    Err(error) => {
-                        if profiling::enabled() {
-                            native_log!(
-                                "{}",
-                                serde_json::json!({"nativeIncrementalFallback": {"step": "GeometryAppend", "reason": error.to_string()}})
-                            );
-                        }
-                        retained.reset_sync()?;
-                        steps = None;
-                        None
-                    }
-                }
+        #[cfg(test)]
+        if steps.is_some() {
+            let gate = PREPARATION_GATE.lock().unwrap().take();
+            if let Some(gate) = gate {
+                let _ = gate.recv_timeout(Duration::from_secs(60));
             }
+        }
+        let append = match append_bytes {
+            Some(bytes) => match retained.transform(bytes) {
+                Ok(packed) => Some(packed),
+                Err(error) => {
+                    if profiling::enabled() {
+                        native_log!(
+                            "{}",
+                            serde_json::json!({"nativeIncrementalFallback": {"step": "GeometryAppend", "reason": error.to_string()}})
+                        );
+                    }
+                    retained.reset_sync()?;
+                    steps = None;
+                    None
+                }
+            },
             _ => None,
         };
         let packed = started.elapsed();
         let mut finished = false;
-        // Once the worker has a candidate, publication waits like a full commit.
-        // Returning Busy here would leave `commit` registered and make the worker's
-        // retry fail as an already-preparing transaction.
-        with_registry_mode(path != CommitPath::IncrementalOnly, |registry| {
+        // Once a candidate is registered, wait to publish or discard it just as
+        // for a full commit. Returning Busy here would strand `context.commit`
+        // and make the next attempt fail as an already-preparing transaction.
+        with_registry_mode(true, |registry| {
             let context = context(registry, handle).or_else(|error| {
                 cancelled(&cancel)?;
                 Err(error)
@@ -992,8 +827,11 @@ fn commit_inner(
             }
             match &steps {
                 Some(steps) => {
-                    retire_targets(registry, handle)?;
+                    target::retire_linked(registry, handle)?;
                     let context = registry.contexts.get_mut(&handle).unwrap();
+                    if let Some(scene) = context.scene.as_mut() {
+                        scene.continuation.invalidate(steps);
+                    }
                     finished = apply_incremental(context, &retained, &next, steps, append.as_ref())?
                 }
                 None if compatible => retained.reset_sync()?,
@@ -1113,14 +951,6 @@ fn commit_inner(
                     Ok(capture) => {
                         scene.hwrt = Some(capture);
                         options.flags |= 4;
-                        #[cfg(test)]
-                        if AUDIT_PREPARATIONS.load(std::sync::atomic::Ordering::Relaxed) {
-                            crate::sample_audit::install_history(
-                                &mut scene,
-                                &mut assets,
-                                AUDIT_HISTORY_SAMPLES.load(std::sync::atomic::Ordering::Relaxed),
-                            )?;
-                        }
                     }
                     Err(error) => {
                         fallback_reason = error.to_string();
@@ -1185,7 +1015,7 @@ fn commit_inner(
                 );
             }
             cancelled(&cancel)?;
-            if settings.caustic_flags != 0 && target.is_some() {
+            if settings.caustic_flags & 6 != 0 && target.is_some() {
                 let word =
                     |i: usize| u32::from_le_bytes(bytes[i * 4..i * 4 + 4].try_into().unwrap());
                 let size = [word(layout::header::WIDTH), word(layout::header::HEIGHT)];
@@ -1240,12 +1070,12 @@ fn commit_inner(
         snapshot.gpu.loss.check()?;
         let (candidate, target, fallback_reason) = result?;
         cancelled(&cancel)?;
-        retire_targets(registry, handle)?;
+        target::retire_linked(registry, handle)?;
         let context = registry.contexts.get_mut(&handle).unwrap();
         // A pending render batch owns the old scene until its fence completes.
         if let Some(job) = context.job.as_mut() {
             if job.active() {
-                job.cancelled = true;
+                job.stop(Stop::Superseded);
                 while job_active(context) {
                     advance_job(context, None, 0)?;
                     std::thread::yield_now();
@@ -1307,7 +1137,7 @@ fn apply_incremental(
     // As with full publication, an unfinished job is cancelled and drained first.
     if let Some(job) = context.job.as_mut() {
         if job.active() {
-            job.cancelled = true;
+            job.stop(Stop::Superseded);
             while job_active(context) {
                 advance_job(context, None, 0)?;
                 std::thread::yield_now();
@@ -1447,18 +1277,6 @@ pub unsafe extern "C" fn mt_context_render(
             context.target.as_mut().ok_or("No render target")?,
             additional,
         )?;
-        context.failed = false;
-        Ok(())
-    })
-}
-pub(crate) fn reset(handle: u64) -> Result<()> {
-    with_registry(|registry| {
-        let (context, linked) = with_scene(registry, handle)?;
-        idle(context)?;
-        context.failed = true;
-        let (scene, target) = render_parts(context, linked)?;
-        scene.reset_target(target)?;
-        context.job = None;
         context.failed = false;
         Ok(())
     })
@@ -1999,13 +1817,28 @@ fn job_handle(registry: &mut Registry, id: u64) -> Result<u64> {
     Ok(*handle)
 }
 
+pub(crate) use sampling::JobMode;
 pub(crate) fn submit(handle: u64, additional: u32) -> Result<u64> {
+    submit_chunk(handle, additional, 0, JobMode::Direct)
+}
+pub(crate) fn submit_chunk(
+    handle: u64,
+    additional: u32,
+    following: u32,
+    mode: JobMode,
+) -> Result<u64> {
     with_registry(|registry| {
         let id = registry.next;
         let next = id.checked_add(1).ok_or("Native handles exhausted")?;
         let (context, linked) = with_scene(registry, handle)?;
         idle(context)?;
         let (_, target) = render_parts(context, linked)?;
+        let (additional, following) = {
+            let mut batch = target.batch();
+            batch.continuous(mode == JobMode::Continuous);
+            let count = batch.logical_count(additional);
+            (count, following + additional - count)
+        };
         let base = target.samples;
         if additional == 0 || additional > 16384 - base {
             return Err(fail(
@@ -2013,17 +1846,30 @@ pub(crate) fn submit(handle: u64, additional: u32) -> Result<u64> {
                 "Total samples must be 1..16384",
             ));
         }
+        let prepared = context
+            .job
+            .as_mut()
+            .filter(|previous| {
+                previous.following > 0
+                    && previous.stop.is_none()
+                    && previous.state == JobState::Complete
+            })
+            .and_then(|previous| previous.prepared.take());
         context.job = Some(RenderJob {
+            interactive: mode != JobMode::Direct,
+            following,
+            prepared,
+            aov: None,
+            aov_merged: false,
             id,
             base,
             requested: additional,
             submitted: 0,
             completed: 0,
             state: JobState::Queued,
-            cancelled: false,
+            stop: None,
             flight: None,
             gpu_ms: Some(0.),
-            gpu_samples: 0,
         });
         registry.next = next;
         Ok(id)
@@ -2044,180 +1890,19 @@ pub unsafe extern "C" fn mt_context_submit(
     };
     write_result(error, capacity, result)
 }
-/// GPU trace time per measured sample; repaired flights have neither a time nor
-/// a sample denominator. No readback waits, and no fabricated zero for all-repair jobs.
+/// GPU trace time per sample when timing is available for the entire job.
 pub(crate) fn job_gpu_sample_time(handle: u64) -> Option<f64> {
     let slot = REGISTRY.try_lock().ok()?;
     let job = slot.contexts.get(&handle)?.job.as_ref()?;
-    (job.gpu_samples > 0)
+    (job.completed > 0)
         .then_some(job.gpu_ms?)
-        .map(|ms| ms / f64::from(job.gpu_samples))
+        .map(|ms| ms / f64::from(job.completed))
 }
-/// `owner` is the scene a linked context renders; it is needed only to dispatch.
-fn advance_job(context: &mut Context, owner: Option<&GpuScene>, budget: u32) -> Result<()> {
-    if let Err(error) = context.gpu.loss.check() {
-        if let Some(history) = context
-            .target
-            .as_mut()
-            .and_then(|t| t.frame_inputs.as_mut())
-        {
-            history.device_lost();
-        }
-        context.failed = true;
-        if let Some(job) = context.job.as_mut() {
-            job.state = JobState::Failed;
-            job.flight = None;
-        }
-        return Err(error);
-    }
-    let context_id = context.id;
-    let Context {
-        scene: own,
-        job,
-        target,
-        gpu,
-        failed,
-        ..
-    } = context;
-    let job = job.as_mut().ok_or("Missing render job")?;
-    if !job.active() {
-        return Ok(());
-    }
-    gpu.device.poll(wgpu::PollType::Poll)?;
-    gpu.loss.check()?;
-    if job
-        .flight
-        .as_ref()
-        .is_some_and(|f| f.done.load(Ordering::Acquire))
-    {
-        let flight = job.flight.as_ref().unwrap();
-        let mut checked = flight.native.check(&format!(
-            "context={context_id} job={} flight={}..{}",
-            job.id, flight.start, flight.end
-        ));
-        if let Err(error) = checked {
-            // Retirement can collect a linked target without borrowing its scene
-            // owner. If replay resources are unavailable, preserve the original
-            // execution failure and let the ordinary failed-job path handle it.
-            checked = match (owner.or(own.as_ref()), target.as_ref()) {
-                (Some(scene), Some(target)) => scene
-                    .repair_target(target, flight.start, flight.end, &flight.native, error)
-                    .map(|()| {
-                        let flight = job.flight.as_mut().unwrap();
-                        flight.timer = None;
-                        flight.repaired = true;
-                        true
-                    }),
-                _ => Err(error),
-            };
-        }
-        match checked {
-            Ok(true) => {}
-            Ok(false) => return Ok(()),
-            Err(error) => {
-                *failed = true;
-                job.state = JobState::Failed;
-                return Err(error);
-            }
-        }
-        if job
-            .flight
-            .as_ref()
-            .and_then(|f| f.timer.as_ref())
-            .is_some_and(|(_, rx)| matches!(rx.try_recv(), Err(mpsc::TryRecvError::Empty)))
-        {
-            return Ok(());
-        }
-        let flight = job.flight.take().unwrap();
-        let measured = flight
-            .timer
-            .and_then(|(timer, _)| timer.mapped_milliseconds(&gpu.queue));
-        if !flight.repaired {
-            job.gpu_samples += flight.end - flight.start;
-            job.gpu_ms = job.gpu_ms.zip(measured).map(|(sum, ms)| sum + ms);
-        }
-        #[cfg(test)]
-        if std::env::var_os("MUTRACER_NATIVE_DISPATCH_AUDIT").as_deref()
-            == Some(std::ffi::OsStr::new("1"))
-        {
-            if let Some(scene) = owner.or(own.as_ref()) {
-                if let Some(target) = target.as_ref().filter(|t| t.dispatch_audit.is_some()) {
-                    let counts = scene.read_dispatch_audit(target, flight.start, flight.end)?;
-                    eprintln!(
-                        "NATIVE_DISPATCH_AUDIT {}",
-                        serde_json::json!({
-                            "contextId": context_id,
-                            "jobId": job.id,
-                            "flightStart": flight.start,
-                            "flightEnd": flight.end,
-                            "cpuTargetSamplesBefore": target.samples,
-                            "cpuTargetSamplesAfter": flight.end,
-                            "cpuJobCompletedBefore": job.completed,
-                            "cpuJobCompletedAfter": flight.end - job.base,
-                            "submissionCallback": "completed",
-                            "gpuTailCounts": counts,
-                        })
-                    );
-                    assert_eq!(
-                        counts,
-                        vec![1; (flight.end - flight.start) as usize],
-                        "GPU did not execute exactly one tail marker per submitted dispatch"
-                    );
-                }
-            }
-        }
-        target.as_mut().ok_or("No render target")?.samples = flight.end;
-        job.completed = flight.end - job.base;
-    }
-    if job.flight.is_some() {
-        return Ok(());
-    }
-    if job.completed == job.requested {
-        job.state = JobState::Complete;
-        return Ok(());
-    }
-    if job.cancelled {
-        job.state = JobState::Cancelled;
-        return Ok(());
-    }
-    if budget == 0 {
-        return Ok(());
-    }
-    let count = budget.min(job.requested - job.submitted);
-    let start = job.base + job.submitted;
-    let timer = crate::profiling::GpuTimer::realtime(
-        &gpu.device,
-        target.as_ref().map_or(count, |t| t.timer_pairs(count)),
-        false,
-    );
-    let scene = owner
-        .or(own.as_ref())
-        .ok_or("Missing render target scene")?;
-    let native = scene.dispatch_target(
-        target.as_ref().ok_or("No render target")?,
-        start,
-        count,
-        timer.as_ref(),
-    )?;
-    let done = Arc::new(AtomicBool::new(false));
-    let signal = done.clone();
-    gpu.queue
-        .on_submitted_work_done(move || signal.store(true, Ordering::Release));
-    job.submitted += count;
-    job.flight = Some(Flight {
-        start,
-        repaired: false,
-        native,
-        end: job.base + job.submitted,
-        done,
-        timer: timer.map(|timer| {
-            let rx = timer.map();
-            (timer, rx)
-        }),
-    });
-    job.state = JobState::Running;
-    Ok(())
-}
+mod sampling;
+#[cfg(feature = "viewer-support")]
+pub(crate) use sampling::service_flight;
+use sampling::{Stop, advance_job};
+pub(crate) use sampling::{cancel_job, supersede_job};
 pub(crate) fn poll_job(id: u64, budget: u32) -> Result<()> {
     with_registry(|registry| {
         if budget > 64 {
@@ -2243,13 +1928,9 @@ pub(crate) fn poll_job(id: u64, budget: u32) -> Result<()> {
             ));
         }
         context.failed = true;
-        let result = advance_job(context, owner.as_deref(), budget);
-        if result.is_err() {
-            context.job.as_mut().unwrap().state = JobState::Failed;
-        } else {
-            context.failed = false;
-        }
-        result
+        advance_job(context, owner.as_deref(), budget)?;
+        context.failed = false;
+        Ok(())
     })
 }
 #[unsafe(no_mangle)]
@@ -2298,29 +1979,13 @@ pub unsafe extern "C" fn mt_job_info(
     });
     write_result(error, capacity, result)
 }
-pub(crate) fn cancel_job(id: u64) -> Result<()> {
-    with_registry(|registry| {
-        let context = job_context(registry, id)?;
-        let job = context.job.as_mut().unwrap();
-        if !job.active() {
-            return Ok(());
-        }
-        job.cancelled = true;
-        job.state = if job.flight.is_some() {
-            JobState::Cancelling
-        } else {
-            JobState::Cancelled
-        };
-        Ok(())
-    })
-}
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn mt_job_cancel(id: u64, error: *mut c_char, capacity: usize) -> i32 {
     write_result(error, capacity, cancel_job(id))
 }
 
 #[cfg(all(test, target_os = "macos"))]
-mod recovery_tests;
+mod sampling_tests;
 #[cfg(test)]
 mod target_tests;
 
@@ -2836,7 +2501,7 @@ mod tests {
                 0
             );
         }
-        display.compose(0.);
+        display.compose(0.).unwrap();
         assert_eq!(display.read_linear().unwrap(), before);
     }
     #[test]
@@ -2855,7 +2520,6 @@ mod tests {
                 )
                 .unwrap(),
             );
-            sample_audit::install(&mut scene, &mut assets).unwrap();
             let (mut result, target) = GpuScene::new(
                 scene,
                 &RenderOptions {
@@ -2870,152 +2534,111 @@ mod tests {
             result.retained = Some(retained);
             (result, target)
         };
-        'attempts: for attempt in 0..=3 {
-            for optional_refit in [false, true] {
-                #[cfg(not(target_os = "macos"))]
-                if optional_refit {
-                    continue;
-                }
-                let mut input = scene::tests::translated_camera_input();
-                let (mut state, mut state_target) = make(&input);
-                state.hardware.as_mut().unwrap().metal_refit_opt_in = optional_refit;
-                let mut transform = [0u32; 20];
-                transform[0] = 1;
-                for index in [0, 5, 10, 15] {
-                    transform[4 + index] = 1f32.to_bits();
-                }
-                transform[16] = 0.125f32.to_bits();
-                let bytes: Vec<_> = transform.iter().flat_map(|v| v.to_le_bytes()).collect();
-                let writes = state.retained.as_ref().unwrap().transform(&bytes).unwrap();
-                let plan = state
-                    .hardware
-                    .as_ref()
-                    .unwrap()
-                    .transform_plan(state.scene.hwrt.as_ref().unwrap(), &writes)
-                    .unwrap();
-                state
-                    .hardware
-                    .as_mut()
-                    .unwrap()
-                    .update_transforms(
-                        &state.gpu.device,
-                        &state.gpu.queue,
-                        plan,
-                        state.scene.hwrt.as_mut().unwrap(),
-                    )
-                    .unwrap();
+        for optional_refit in [false, true] {
+            #[cfg(not(target_os = "macos"))]
+            if optional_refit {
+                continue;
+            }
+            let mut input = scene::tests::translated_camera_input();
+            let (mut state, mut state_target) = make(&input);
+            state.hardware.as_mut().unwrap().metal_refit_opt_in = optional_refit;
+            let mut transform = [0u32; 20];
+            transform[0] = 1;
+            for index in [0, 5, 10, 15] {
+                transform[4 + index] = 1f32.to_bits();
+            }
+            transform[16] = 0.125f32.to_bits();
+            let bytes: Vec<_> = transform.iter().flat_map(|v| v.to_le_bytes()).collect();
+            let writes = state.retained.as_ref().unwrap().transform(&bytes).unwrap();
+            let plan = state
+                .hardware
+                .as_ref()
+                .unwrap()
+                .transform_plan(state.scene.hwrt.as_ref().unwrap(), &writes)
+                .unwrap();
+            state
+                .hardware
+                .as_mut()
+                .unwrap()
+                .update_transforms(
+                    &state.gpu.device,
+                    &state.gpu.queue,
+                    plan,
+                    state.scene.hwrt.as_mut().unwrap(),
+                )
+                .unwrap();
+            state.update_lighting(&writes, Some(&state_target)).unwrap();
+            state.reset_target(&mut state_target).unwrap();
+            state.retained.as_ref().unwrap().accept_transform().unwrap();
+            // The full reference must include the accepted matrix edit too.
+            // Otherwise the two contexts query triangles at different x positions.
+            let mesh = u32::from_le_bytes(
+                input[layout::header::MESH_OFFSET * 4..layout::header::MESH_OFFSET * 4 + 4]
+                    .try_into()
+                    .unwrap(),
+            ) as usize;
+            let matrix = (mesh + layout::mesh::TRANSFORM) * 4;
+            input[matrix..matrix + 64].copy_from_slice(&bytes[16..80]);
+            let geometry = u32::from_le_bytes(
+                input[layout::header::GEOMETRY_OFFSET * 4..layout::header::GEOMETRY_OFFSET * 4 + 4]
+                    .try_into()
+                    .unwrap(),
+            ) as usize;
+            let position_word = u32::from_le_bytes(
+                input[(geometry + layout::geometry::POSITION) * 4
+                    ..(geometry + layout::geometry::POSITION) * 4 + 4]
+                    .try_into()
+                    .unwrap(),
+            ) as usize;
+            let changed_word = position_word + 2;
+            input[changed_word * 4..changed_word * 4 + 4].copy_from_slice(&0.125f32.to_le_bytes());
+            let original = f32::from_le_bytes(
+                input[changed_word * 4..changed_word * 4 + 4]
+                    .try_into()
+                    .unwrap(),
+            );
+            for (step, shift) in [0.05f32, 0.1, 0.0].into_iter().enumerate() {
+                input[changed_word * 4..changed_word * 4 + 4]
+                    .copy_from_slice(&(original + shift).to_le_bytes());
+                let mut bytes: Vec<_> = [1u32, 0, 3, 0]
+                    .iter()
+                    .flat_map(|v| v.to_le_bytes())
+                    .collect();
+                bytes.extend_from_slice(&input[position_word * 4..(position_word + 9) * 4]);
+                let writes = state.retained.as_ref().unwrap().geometry(&bytes).unwrap();
+                assert_eq!(writes.changed_blases.as_deref(), Some(&[0][..]));
+                let (resources, capture, group, attributes) =
+                    state.prepare_geometry_hardware(&writes).unwrap().unwrap();
+                assert!(attributes.is_none());
+                assert_eq!(resources.used_metal_refit, optional_refit);
+                state.hardware = Some(resources);
+                state.scene.hwrt = Some(capture);
+                state.groups[0] = group;
                 state.update_lighting(&writes, Some(&state_target)).unwrap();
                 state.reset_target(&mut state_target).unwrap();
-                state.retained.as_ref().unwrap().accept_transform().unwrap();
-                // The full reference must include the accepted matrix edit too.
-                // Otherwise the two contexts query triangles at different x positions.
-                let mesh = u32::from_le_bytes(
-                    input[layout::header::MESH_OFFSET * 4..layout::header::MESH_OFFSET * 4 + 4]
-                        .try_into()
-                        .unwrap(),
-                ) as usize;
-                let matrix = (mesh + layout::mesh::TRANSFORM) * 4;
-                input[matrix..matrix + 64].copy_from_slice(&bytes[16..80]);
-                let geometry = u32::from_le_bytes(
-                    input[layout::header::GEOMETRY_OFFSET * 4
-                        ..layout::header::GEOMETRY_OFFSET * 4 + 4]
-                        .try_into()
-                        .unwrap(),
-                ) as usize;
-                let position_word = u32::from_le_bytes(
-                    input[(geometry + layout::geometry::POSITION) * 4
-                        ..(geometry + layout::geometry::POSITION) * 4 + 4]
-                        .try_into()
-                        .unwrap(),
-                ) as usize;
-                let changed_word = position_word + 2;
-                input[changed_word * 4..changed_word * 4 + 4]
-                    .copy_from_slice(&0.125f32.to_le_bytes());
-                let original = f32::from_le_bytes(
-                    input[changed_word * 4..changed_word * 4 + 4]
-                        .try_into()
-                        .unwrap(),
-                );
-                for (step, shift) in [0.05f32, 0.1, 0.0].into_iter().enumerate() {
-                    input[changed_word * 4..changed_word * 4 + 4]
-                        .copy_from_slice(&(original + shift).to_le_bytes());
-                    let mut bytes: Vec<_> = [1u32, 0, 3, 0]
-                        .iter()
-                        .flat_map(|v| v.to_le_bytes())
-                        .collect();
-                    bytes.extend_from_slice(&input[position_word * 4..(position_word + 9) * 4]);
-                    let writes = state.retained.as_ref().unwrap().geometry(&bytes).unwrap();
-                    assert_eq!(writes.changed_blases.as_deref(), Some(&[0][..]));
-                    let (resources, capture, group, attributes) =
-                        state.prepare_geometry_hardware(&writes).unwrap().unwrap();
-                    assert!(attributes.is_none());
-                    assert_eq!(resources.used_metal_refit, optional_refit);
-                    state.hardware = Some(resources);
-                    state.scene.hwrt = Some(capture);
-                    state.groups[0] = group;
-                    state.update_lighting(&writes, Some(&state_target)).unwrap();
-                    state.reset_target(&mut state_target).unwrap();
-                    state
-                        .retained
-                        .as_ref()
-                        .unwrap()
-                        .accept_geometry(&writes)
-                        .unwrap();
-                    let (expected, mut expected_target) = make(&input);
-                    for (current, target) in
-                        [(&state, &state_target), (&expected, &expected_target)]
-                    {
-                        current.gpu.queue.write_buffer(
-                            &target.buffers[&layout::resource::QUERY_COUNTS],
-                            0,
-                            &vec![
-                                0;
-                                current.scene.width as usize * current.scene.height as usize * 16
-                            ],
-                        );
-                    }
-                    for sample in 0..8 {
-                        state.add_samples(&mut state_target, 1).unwrap();
-                        expected.add_samples(&mut expected_target, 1).unwrap();
-                        let a = sample_audit::read(&state, &state_target, sample).unwrap();
-                        let b = sample_audit::read(&expected, &expected_target, sample).unwrap();
-                        let evidence = sample_audit::evidence(&a, Some(&b));
-                        let invalid = a.invalid_pixels > 0 || b.invalid_pixels > 0;
-                        let mut changed = Vec::new();
-                        for kind in 0..3 {
-                            let actual = state.read_target(&state_target, kind).unwrap();
-                            let reference = expected.read_target(&expected_target, kind).unwrap();
-                            if actual != reference
-                                || !actual
+                state
+                    .retained
+                    .as_ref()
+                    .unwrap()
+                    .accept_geometry(&writes)
+                    .unwrap();
+                let (expected, mut expected_target) = make(&input);
+                for sample in 0..8 {
+                    state.add_samples(&mut state_target, 1).unwrap();
+                    expected.add_samples(&mut expected_target, 1).unwrap();
+                    for kind in 0..3 {
+                        let actual = state.read_target(&state_target, kind).unwrap();
+                        let reference = expected.read_target(&expected_target, kind).unwrap();
+                        assert!(
+                            actual == reference
+                                && actual
                                     .chunks_exact(4)
-                                    .chain(reference.chunks_exact(4))
-                                    .all(|v| f32::from_le_bytes(v.try_into().unwrap()).is_finite())
-                            {
-                                changed.push(kind);
-                            }
-                        }
-                        if invalid || evidence.is_some() || !changed.is_empty() {
-                            let test = format!("interleaved-retained-edits-refit{optional_refit}");
-                            let retry = sample_audit::retry_event(
-                                &test,
-                                attempt,
-                                step,
-                                sample,
-                                evidence.as_ref(),
-                                &input,
-                                [(&state, &state_target), (&expected, &expected_target)],
-                            )
-                            .unwrap();
-                            assert!(
-                                retry,
-                                "{test} step {step} sample {sample}: audit {a:?}/{b:?}, changed {changed:?}; no permitted rerun remains"
-                            );
-                            continue 'attempts;
-                        }
+                                    .all(|v| f32::from_le_bytes(v.try_into().unwrap()).is_finite()),
+                            "refit={optional_refit} step {step} sample {sample} output {kind} differs or is nonfinite"
+                        );
                     }
                 }
             }
-            break;
         }
     }
     #[test]
@@ -3552,38 +3175,4 @@ pub unsafe extern "C" fn mt_context_backend(
         })
     };
     write_result(error, capacity, result)
-}
-
-/// Snapshot only; AOT packaging and GPU work happen after releasing REGISTRY.
-pub(crate) fn aov_query(handle: u64) -> Result<crate::aov::Query> {
-    blocking(|| {
-        with_registry(|registry| {
-            let (state, linked) = with_scene(registry, handle)?;
-            idle(state)?;
-            let (scene, target) = render_parts(state, linked)?;
-            crate::aov::Query::snapshot(scene, target)
-        })
-    })
-}
-
-pub(crate) fn temporal_query(
-    handle: u64,
-) -> Result<(denoiser_inputs::ProducerScene, scene::PreparedState)> {
-    blocking(|| {
-        with_registry(|registry| {
-            let (state, linked) = with_scene(registry, handle)?;
-            idle(state)?;
-            let scene = match linked {
-                Some(scene) => scene,
-                None => ready(state)?,
-            };
-            Ok((
-                denoiser_inputs::ProducerScene::snapshot(scene),
-                scene
-                    .retained
-                    .clone()
-                    .ok_or("Temporal inputs require a retained scene")?,
-            ))
-        })
-    })
 }

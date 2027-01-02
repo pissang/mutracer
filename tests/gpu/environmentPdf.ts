@@ -1,5 +1,4 @@
 import wgsl from '../../src/renderer/wgsl/chunks/envMap.wgsl.js';
-import glsl from '../../src/renderer/glsl/chunks/envMap.glsl.js';
 import { envMapDistribution } from '../../src/renderer/envMapDistribution.js';
 
 // Exact poles, their nearest useful f32 neighbours, and both sides of the seam.
@@ -9,7 +8,6 @@ const cases = new Float32Array([
   0, .5, .5, 0, 1, .5, .5, 1 - 2 ** -24, .5, .5, .5, .5
 ]);
 const count = cases.length / 4;
-const constants = 'const float PI=3.141592653589793; const float TWOPI=6.283185307179586; const float INVPI=0.3183098861837907; const float INVPI2=0.10132118364233778;';
 
 async function webgpu(distribution: Float32Array, width: number, height: number) {
   const adapter = await navigator.gpu?.requestAdapter();
@@ -50,58 +48,12 @@ ${wgsl}
   } finally { device.destroy(); }
 }
 
-function webgl(distribution: Float32Array, width: number, height: number) {
-  const canvas = document.createElement('canvas');
-  const gl = canvas.getContext('webgl2');
-  if (!gl || !gl.getExtension('EXT_color_buffer_float')) throw new Error('WebGL 2 float outputs are required');
-  const shader = (type: number, source: string) => {
-    const shader = gl.createShader(type)!; gl.shaderSource(shader, source); gl.compileShader(shader);
-    if (!gl.getShaderParameter(shader, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(shader)!);
-    return shader;
-  };
-  const program = gl.createProgram()!;
-  gl.attachShader(program, shader(gl.VERTEX_SHADER, `#version 300 es
-void main(){vec2 p=vec2((gl_VertexID<<1)&2,gl_VertexID&2);gl_Position=vec4(p*2.-1.,0,1);}`));
-  gl.attachShader(program, shader(gl.FRAGMENT_SHADER, `#version 300 es
-precision highp float; precision highp int; precision highp sampler2D;
-${constants}
-uniform sampler2D envMap,envMapDistribution,backgroundMap,inputCases;
-uniform mat3 environmentRotation,backgroundMapRotation;
-uniform vec4 backgroundMapTransform,groundedBackgroundParams; uniform vec2 groundedBackgroundCenter;
-vec4 textureLinear(sampler2D image,vec2 uv){return vec4(0);}
-${glsl.main}
-out vec4 result;
-void main(){vec4 c=texelFetch(inputCases,ivec2(int(gl_FragCoord.x),0),0);vec2 uv;float pdf;
-vec3 direction=sampleEnvmap(c.zw,uv,pdf);result=vec4(envMapPdf(c.xy),pdf,envMapPdf(uv),length(direction));}`));
-  gl.linkProgram(program);
-  if (!gl.getProgramParameter(program, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(program)!);
-  const texture = (unit: number, name: string, w: number, h: number, data: Float32Array | null, format: number = gl.RG32F, channels: number = gl.RG) => {
-    const texture = gl.createTexture(); gl.activeTexture(gl.TEXTURE0 + unit); gl.bindTexture(gl.TEXTURE_2D, texture);
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
-    gl.texImage2D(gl.TEXTURE_2D, 0, format, w, h, 0, channels, gl.FLOAT, data);
-    gl.uniform1i(gl.getUniformLocation(program, name), unit); return texture;
-  };
-  try {
-    gl.useProgram(program);
-    texture(0, 'envMap', width - 2, height - 1, null); texture(1, 'envMapDistribution', width, height, distribution);
-    texture(2, 'inputCases', count, 1, cases, gl.RGBA32F, gl.RGBA);
-    gl.uniformMatrix3fv(gl.getUniformLocation(program, 'environmentRotation'), false, [1,0,0,0,1,0,0,0,1]);
-    const target = texture(3, 'unused', count, 1, null, gl.RGBA32F, gl.RGBA), framebuffer = gl.createFramebuffer();
-    gl.bindFramebuffer(gl.FRAMEBUFFER, framebuffer); gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, target, 0);
-    if (gl.checkFramebufferStatus(gl.FRAMEBUFFER) !== gl.FRAMEBUFFER_COMPLETE) throw new Error('Incomplete float framebuffer');
-    gl.viewport(0, 0, count, 1); gl.drawArrays(gl.TRIANGLES, 0, 3);
-    const result = new Float32Array(cases.length); gl.readPixels(0, 0, count, 1, gl.RGBA, gl.FLOAT, result);
-    if (gl.getError() !== gl.NO_ERROR) throw new Error('WebGL PDF check failed');
-    return result;
-  } finally { gl.getExtension('WEBGL_lose_context')?.loseContext(); }
-}
-
-export async function runEnvironmentPdfChecks(backend: 'webgpu' | 'webgl') {
+export async function runEnvironmentPdfChecks(backend: 'webgpu') {
   const results = [];
   for (const [width, height] of [[1, 1], [4, 8]]) {
     const distribution = envMapDistribution({width, height, data: new Float32Array(width * height * 3).fill(1)});
     const data = distribution.data as Float32Array;
-    const actual = backend === 'webgpu' ? await webgpu(data, distribution.width, distribution.height) : webgl(data, distribution.width, distribution.height);
+    const actual = await webgpu(data, distribution.width, distribution.height);
     const rowWeights = Array.from({length: height}, (_, y) => Math.sin(Math.PI * (y + .5) / height));
     const equatorPdf = rowWeights[Math.floor(height / 2)] * height / rowWeights.reduce((a, b) => a + b) / (2 * Math.PI * Math.PI);
     for (let i = 0; i < count; i++) {
@@ -117,7 +69,7 @@ export async function runEnvironmentPdfChecks(backend: 'webgpu' | 'webgl') {
 }
 
 if (document.querySelector('#summary')) {
-  const backend = location.search.includes('webgl') ? 'webgl' : 'webgpu';
+  const backend = 'webgpu';
   runEnvironmentPdfChecks(backend).then(result => {
     document.querySelector('#summary')!.textContent = JSON.stringify(result);
   }).catch(error => { document.querySelector('#summary')!.textContent = String(error.stack ?? error); });

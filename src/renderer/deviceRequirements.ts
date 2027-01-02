@@ -34,7 +34,7 @@ export function validateDevice(device: GPUDevice): void {
 export function getRecommendedDeviceDescriptor(adapter: GPUAdapter): GPUDeviceDescriptor {
   const features: GPUFeatureName[] = [];
   for (const feature of ['timestamp-query', 'bgra8unorm-storage', 'shader-f16', 'subgroups',
-    'texture-formats-tier1', 'texture-formats-tier2', 'float32-filterable'] as GPUFeatureName[]) {
+    'texture-formats-tier1', 'texture-formats-tier2', 'float32-filterable', 'chromium-experimental-subgroup-matrix'] as GPUFeatureName[]) {
     if (adapter.features.has(feature)) features.push(feature);
   }
   const limits = adapter.limits;

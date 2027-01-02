@@ -3,7 +3,7 @@ import {mkdirSync, readFileSync, writeFileSync} from 'node:fs';
 import {dirname, resolve} from 'node:path';
 import {fileURLToPath, pathToFileURL} from 'node:url';
 import {build} from 'esbuild';
-import {spawnCompiler} from '../scripts/compiler.mjs';
+import {spawnCachedCompiler} from '../scripts/compiler.mjs';
 import {archiveName,cCompiler,cLinkFlags,executable} from '../scripts/platform.mjs';
 import {compareStorageBytes} from './storage-comparison.mjs';
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
@@ -13,7 +13,7 @@ const profile = resolve(out, 'profile.json'), archive = resolve(out, archiveName
 writeFileSync(profile, JSON.stringify({profile_format:1, name:'storage_typed', entry:resolve(root, 'native/tests/storage-typed.ts'), emission:'llvm',
   abi:{prefix:'mt_module_', init_symbol:'mt_module_init', collect_symbol:'mt_module_collect', result_reset_symbol:'mt_module_reset', sink_register_symbol:'mt_module_sink', localize_runtime:true},
   exports:[{export:'storageParameters', symbol:'mt_module_run', params:['bytes'], returns:'bytes'}]}));
-const built = spawnCompiler(process.env.MUTRACER_SCRIPTC ?? 'scriptc', ['build', '--lib', '--profile', profile, '-o', archive],
+const built = spawnCachedCompiler(process.env.MUTRACER_SCRIPTC ?? 'scriptc', ['build', '--lib', '--profile', profile, '-o', archive],
   {cwd:root, encoding:'utf8', maxBuffer:32*1024*1024}, true);
 writeFileSync(resolve(out, 'build.log'), (built.stdout ?? '') + (built.stderr ?? ''));
 if (built.status !== 0) throw new Error('Concrete storage compilation failed; see build.log');

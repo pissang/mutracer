@@ -1,10 +1,17 @@
 //! Scene construction with checked, generational handles. Arrays are shared; edits
 //! take effect when the scene is passed to `Engine::set_scene_object` and updated.
+#[doc(hidden)]
+pub mod descriptor_transport;
 mod encoder;
+pub(crate) use descriptor_transport::SceneDelta;
+pub(crate) mod volumes;
+pub use volumes::{SceneVolume, SceneVolumeNoise, VolumeBounds, VolumeShape};
 mod material_graph;
 pub use material_graph::schema as graph_schema;
 pub use material_graph::{GraphInput, GraphNode, GraphTerminal, MaterialGraph};
 mod picking;
+mod predict;
+pub(crate) use predict::{predict_with, predict_with_hints, textures_unchanged};
 mod types;
 pub use picking::{Ray, RaycastHit, RaycastOptions, ScenePicker};
 #[cfg(feature = "viewer-support")]
@@ -168,7 +175,7 @@ impl Geometry {
 }
 /// OpenPBR values. Defaults: gray 0.8, roughness 0.3, IOR 1.5, opaque,
 /// no emission, transmission, maps or coating; solid surfaces.
-#[derive(Clone)]
+#[derive(Clone, PartialEq)]
 pub struct OpenPbrMaterial {
     /// Common OpenPBR values. Other properties use [`OpenPbrMaterial::set_float`]
     /// and [`OpenPbrMaterial::set_uint`].
@@ -493,19 +500,6 @@ impl Changes {
         self.lights.extend(&other.lights);
     }
 }
-/// Changes from recent descriptors of one scene to the descriptor it travels
-/// with. A weak entry never matches a descriptor other than the one it names.
-#[derive(Default)]
-pub(crate) struct SceneDelta(Vec<(std::sync::Weak<Vec<u8>>, Changes)>);
-impl SceneDelta {
-    /// Changes since `previous`, or None when it is not a recent descriptor.
-    pub(crate) fn since(&self, previous: &Arc<Vec<u8>>) -> Option<&Changes> {
-        self.0
-            .iter()
-            .find(|(base, _)| std::ptr::eq(base.as_ptr(), Arc::as_ptr(previous)))
-            .map(|(_, changes)| changes)
-    }
-}
 /// Descriptors a delta may still describe; older engines compare whole scenes.
 const DELTA_HISTORY: usize = 4;
 /// `MUTRACER_SCENE_DIRTY=0` encodes every edited scene completely and publishes
@@ -568,6 +562,7 @@ pub struct Scene {
     lights: Arena<Light>,
     environment: Environment,
     environment_settings: EnvironmentSettings,
+    volumes: Vec<SceneVolume>,
     grounded_background: Option<GroundedBackground>,
     camera: Option<Camera>,
     dirty: Mutex<Dirty>,
@@ -592,6 +587,7 @@ impl Scene {
             lights: Arena::new(owner),
             environment: Environment::default(),
             environment_settings: EnvironmentSettings::default(),
+            volumes: Vec::new(),
             grounded_background: None,
             camera: None,
             dirty: Mutex::new(Dirty {
@@ -693,6 +689,69 @@ struct Resolved {
     background_index: u32,
 }
 impl Scene {
+    /// Copies meshes and their scene-owned resource tables from another scene.
+    /// Returns new mesh handles in source order. Geometry and texture pixel
+    /// storage are shared until edited. Lights, environment and camera are
+    /// unchanged. Invalid source handles return an error before any additions.
+    pub fn append_meshes_from(&mut self, source: &Scene) -> Result<Vec<MeshId>> {
+        for (_, material) in source.materials.iter() {
+            material.validate_references(source)?;
+        }
+        for (_, mesh) in source.meshes.iter() {
+            mesh.validate_references(source)?;
+        }
+
+        let geometries = source
+            .geometries
+            .iter()
+            .map(|(key, value)| {
+                (
+                    GeometryId(key),
+                    GeometryId(self.geometries.add(value.clone())),
+                )
+            })
+            .collect::<BTreeMap<_, _>>();
+        let textures = source
+            .textures
+            .iter()
+            .map(|(key, value)| (TextureId(key), TextureId(self.textures.add(value.clone()))))
+            .collect::<BTreeMap<_, _>>();
+        let map_texture = |id: Option<TextureId>| id.map(|id| textures[&id]);
+        let materials = source
+            .materials
+            .iter()
+            .map(|(key, value)| {
+                let mut value = value.clone();
+                value.textures = value.textures.map(map_texture);
+                for id in value.texture_properties.values_mut() {
+                    *id = map_texture(*id);
+                }
+                if let Some(graph) = &mut value.graph {
+                    for id in &mut graph.textures {
+                        *id = map_texture(*id);
+                    }
+                }
+                (MaterialId(key), MaterialId(self.materials.add(value)))
+            })
+            .collect::<BTreeMap<_, _>>();
+        let meshes = source
+            .meshes
+            .iter()
+            .map(|(_, value)| {
+                let mut value = value.clone();
+                value.geometry = geometries[&value.geometry];
+                value.material = materials[&value.material];
+                for id in &mut value.materials {
+                    *id = materials[id];
+                }
+                MeshId(self.meshes.add(value))
+            })
+            .collect();
+        self.dirty.get_mut().unwrap().structure = true;
+        self.changed();
+        Ok(meshes)
+    }
+
     /// Sets visibility without removing resources or changing the mesh identity.
     /// Default true; false hides the entire instance batch. Invalid/stale handles
     /// return InvalidHandle without editing the scene. Commit the next snapshot
@@ -919,32 +978,6 @@ impl Scene {
         self.encode_into(&mut words, None)?;
         Ok(words)
     }
-    fn write_aov_ids(&self, words: &mut Vec<u32>) {
-        for (field, ids) in [
-            (
-                h::MESH_AOV_IDS,
-                self.meshes
-                    .iter()
-                    .map(|(key, _)| self.aov_handles.get(&key).copied().unwrap_or(key.aov))
-                    .collect::<Vec<_>>(),
-            ),
-            (
-                h::MATERIAL_AOV_IDS,
-                self.materials
-                    .iter()
-                    .map(|(key, _)| self.aov_handles.get(&key).copied().unwrap_or(key.aov))
-                    .collect::<Vec<_>>(),
-            ),
-        ] {
-            if words[field] == 0 {
-                words[field] = words.len() as u32;
-                words.resize(words.len() + ids.len(), 0);
-            }
-            let offset = words[field] as usize;
-            words[offset..offset + ids.len()].copy_from_slice(&ids);
-        }
-        words[h::LENGTH] = words.len() as u32;
-    }
     /// Encodes the whole scene, patching `words` in place when its layout still
     /// fits. Returns the resolved payloads that later patches compare against.
     fn encode_into(
@@ -981,7 +1014,7 @@ impl Scene {
             .map_err(|e| api::error(Status::InvalidArgument, e.to_string()))?;
         // Camera/environment settings and stable identity tables are appended below.
         let total = count
-            .checked_add(r.meshes.len() + r.materials.len() + 22 + self.graph_word_count()?)
+            .checked_add(r.meshes.len() + r.materials.len() + self.extra_words()?)
             .filter(|n| *n <= u32::MAX as usize)
             .ok_or_else(|| {
                 api::error(
@@ -991,16 +1024,19 @@ impl Scene {
             })?;
         crate::memory_budget::check(total * 4, "Scene descriptor")
             .map_err(|e| api::error(Status::InvalidArgument, e.to_string()))?;
-        if !self.graphs_fit(words) || !data.patch_selected(words, &camera, [1, 1], &env, previous) {
+        if !self.extensions_fit(words)
+            || !data.patch_selected(words, &camera, [1, 1], &env, previous)
+        {
             *words = data.encode(&camera, [1, 1], &env);
         }
-        if self.materials.iter().any(|(_,m)|m.graph.is_some()) {
+        if self.materials.iter().any(|(_, m)| m.graph.is_some()) {
             self.write_graphs(words, &self.dense())?;
         }
         words[h::ENVIRONMENT_TEXTURE] = r.environment_index;
         words[h::BACKGROUND_TEXTURE] = r.background_index;
         self.environment_settings.encode(words);
         GroundedBackground::encode(self.grounded_background, words);
+        self.encode_volumes(words);
         self.write_aov_ids(words);
         Ok((r.geometries, r.textures))
     }
@@ -1037,7 +1073,9 @@ impl Scene {
                 + crate::layout::material::GRAPH] as usize;
             let material = self.materials.get(k).ok()?;
             material.validate_references(self).ok()?;
-            if let Some(graph) = &material.graph { graph.word_count().ok()?; }
+            if let Some(graph) = &material.graph {
+                graph.word_count().ok()?;
+            }
             let graph = &material.graph;
             if !graph
                 .as_ref()
@@ -1125,6 +1163,13 @@ impl Scene {
             .collect();
         Some((changes, geometries))
     }
+    /// Checks a scene descriptor's layout, references, values and input budgets
+    /// without opening a device. Invalid descriptors return InvalidArgument.
+    /// Adapter-specific limits are checked when preparing a render.
+    pub fn validate_descriptor(bytes: &[u8]) -> Result<()> {
+        crate::scene::validate(bytes).map_err(|error| invalid(&error.to_string()))
+    }
+
     /// Encodes an immutable snapshot. Repeated calls without edits share one buffer.
     pub fn descriptor(&self) -> Result<Arc<Vec<u8>>> {
         self.descriptor_with_delta().map(|(bytes, _)| bytes)
@@ -1233,18 +1278,27 @@ impl Scene {
         let (dense, delta) = match (changes, cache.take()) {
             (Some(changes), Some(c)) => {
                 let mut entries = Vec::with_capacity(DELTA_HISTORY);
-                for (base, previous) in c.delta.0.iter().rev().take(DELTA_HISTORY - 1).rev() {
+                for (base, previous) in c.delta.records.iter().rev().take(DELTA_HISTORY - 1).rev() {
                     let mut previous = previous.clone();
                     previous.extend(&changes);
                     entries.push((base.clone(), previous));
                 }
                 entries.push((Arc::downgrade(&bytes), Changes::default()));
-                (c.dense, SceneDelta(entries))
+                (
+                    c.dense,
+                    SceneDelta {
+                        records: entries,
+                        validated: None,
+                    },
+                )
             }
             _ if mode == DirtyMode::Off => (self.dense(), SceneDelta::default()),
             _ => (
                 self.dense(),
-                SceneDelta(vec![(Arc::downgrade(&bytes), Changes::default())]),
+                SceneDelta {
+                    records: vec![(Arc::downgrade(&bytes), Changes::default())],
+                    validated: None,
+                },
             ),
         };
         let delta = Arc::new(delta);
@@ -1312,188 +1366,51 @@ fn valid_instances(m: &Mesh) -> bool {
             .is_none_or(|c| c.len() == i.transforms.len() * 3)
     })
 }
-/// Predicts the commit kind of `next` over `previous`; with `changes`, only the
-/// listed records can differ.
-pub(crate) fn predict_with(previous: &[u8], next: &[u8], changes: Option<&Changes>) -> CommitKind {
-    fn aligned(bytes: &[u8]) -> std::borrow::Cow<'_, [u32]> {
-        match bytemuck::try_cast_slice(bytes) {
-            Ok(words) => std::borrow::Cow::Borrowed(words),
-            Err(_) => std::borrow::Cow::Owned(bytemuck::pod_collect_to_vec::<u8, u32>(bytes)),
-        }
-    }
-    let a = aligned(previous);
-    let b = aligned(next);
-    if a[h::MATERIAL_COUNT] != b[h::MATERIAL_COUNT]
-        || a[h::GEOMETRY_COUNT] > b[h::GEOMETRY_COUNT]
-    {
-        return CommitKind::Full;
-    }
-    let geometry_append = b[h::GEOMETRY_COUNT] > a[h::GEOMETRY_COUNT];
-    if geometry_append {
-        let old_geometry_count = a[h::GEOMETRY_COUNT] as usize;
-        let old_mesh_count = a[h::MESH_COUNT] as usize;
-        let new_mesh_count = b[h::MESH_COUNT] as usize;
-        if new_mesh_count <= old_mesh_count || a[h::TEXTURE_COUNT] != b[h::TEXTURE_COUNT] {
-            return CommitKind::Full;
-        }
-        if let Some(changes) = changes {
-            if !changes.materials.is_empty()
-                || changes.geometries.iter().any(|&i| i < old_geometry_count)
-                || changes.meshes.iter().any(|&i| i < old_mesh_count)
-            {
-                return CommitKind::Full;
-            }
-        }
-        // Existing geometry and mesh records must remain semantically identical.
-        for i in 0..old_geometry_count {
-            if crate::commit_plan::geometry_unchanged_payload(
-                bytemuck::cast_slice(&a), bytemuck::cast_slice(&b), i,
-            ) != Some(true) {
-                return CommitKind::Full;
-            }
-        }
-        let mut referenced_append = false;
-        let mut referenced_geometries = vec![false; b[h::GEOMETRY_COUNT] as usize - old_geometry_count];
-        for i in 0..new_mesh_count {
-            let mo = b[h::MESH_OFFSET] as usize + i * m::WORDS;
-            let geometry = b[mo + m::GEOMETRY] as usize;
-            if geometry >= old_geometry_count {
-                referenced_append = true;
-                referenced_geometries[geometry - old_geometry_count] = true;
-                let material_count = b[mo + m::MATERIAL_COUNT];
-                if i < old_mesh_count || material_count > 1 {
-                    return CommitKind::Full;
-                }
-                let material_index = if material_count == 0 {
-                    b[mo + crate::layout::mesh::MATERIAL] as usize
-                } else {
-                    let table = b[mo + m::MATERIAL_TABLE] as usize;
-                    b[table] as usize
-                };
-                let material = b[h::MATERIAL_OFFSET] as usize + material_index * crate::layout::material::WORDS;
-                let ext = b[material + crate::layout::material::EXTENSION_OFFSET] as usize;
-                let ext_count = b[material + crate::layout::material::EXTENSION_COUNT] as usize;
-                for e in 0..ext_count {
-                    let x = ext + e * crate::layout::extension::WORDS;
-                    if b[x + crate::layout::extension::ID] == 59 {
-                        if b[x + crate::layout::extension::X] != u32::MAX {
-                            return CommitKind::Full;
-                        }
-                    }
-                }
-            } else if i >= old_mesh_count {
-                return CommitKind::Full;
-            }
-        }
-        for i in old_geometry_count..b[h::GEOMETRY_COUNT] as usize {
-            let go = b[h::GEOMETRY_OFFSET] as usize + i * crate::layout::geometry::WORDS;
-            if b[go + crate::layout::geometry::MATERIAL_INDEX] != 0 {
-                return CommitKind::Full;
-            }
-        }
-        if !referenced_append || referenced_geometries.iter().any(|used| !used) {
-            return CommitKind::Full;
-        }
-        let sync = crate::scene::SceneSync {
-            meshes: 2,
-            lights: true,
-            background: true,
-            camera: true,
-            resolution: false,
-            quality: false,
-            visibility: vec![],
-            transforms: vec![],
-            colors: vec![],
-            geometries: (old_geometry_count..b[h::GEOMETRY_COUNT] as usize).collect(),
-            materials: vec![],
-        };
-        return if crate::commit_plan::plan_with(previous, next, &sync, true, changes.is_some()).is_some() {
-            CommitKind::Incremental
-        } else {
-            CommitKind::Full
-        };
-    }
-    if a[h::MESH_COUNT] != b[h::MESH_COUNT] {
-        return CommitKind::Incremental;
-    }
-    let n = b[h::MESH_COUNT] as usize;
-    // Changed records keep their identities; otherwise every mesh is a candidate.
-    let meshes: Vec<usize> = match changes {
-        Some(c) => c.meshes.iter().copied().collect(),
-        None => (0..n).collect(),
-    };
-    let mut structural = false;
-    for &i in &meshes {
-        let ao = a[h::MESH_OFFSET] as usize + i * m::WORDS;
-        let bo = b[h::MESH_OFFSET] as usize + i * m::WORDS;
-        if a[ao..ao + 4] != b[bo..bo + 4] {
-            structural = true;
-        }
-    }
-    let mut colors = Vec::new();
-    for &i in &meshes {
-        let (aa, bb) = (a[h::BATCH_OFFSET] as usize, b[h::BATCH_OFFSET] as usize);
-        if (aa == 0) != (bb == 0) {
-            structural = true;
-            continue;
-        }
-        if aa != 0 {
-            let ao = aa + i * crate::layout::batch::WORDS;
-            let bo = bb + i * crate::layout::batch::WORDS;
-            if a[ao] != b[bo] {
-                structural = true;
-                continue;
-            }
-            if b[bo] != u32::MAX {
-                let (ac, bc) = (a[ao + 2] as usize, b[bo + 2] as usize);
-                let count = b[bo] as usize * 3;
-                if (ac == 0) != (bc == 0) {
-                    structural = true;
-                } else if ac != 0 && a[ac..ac + count] != b[bc..bc + count] {
-                    colors.push(i);
-                }
-            }
-        }
-    }
-    let sync = crate::scene::SceneSync {
-        meshes: if structural { 2 } else { 1 },
-        lights: true,
-        background: true,
-        camera: true,
-        resolution: false,
-        quality: false,
-        visibility: meshes
-            .iter()
-            .copied()
-            .filter(|&i| {
-                a[a[h::MESH_OFFSET] as usize + i * m::WORDS + m::FLAGS]
-                    != b[b[h::MESH_OFFSET] as usize + i * m::WORDS + m::FLAGS]
-            })
-            .collect(),
-        transforms: meshes,
-        colors,
-        geometries: match changes {
-            Some(c) => c.geometries.iter().copied().collect(),
-            None => (0..b[h::GEOMETRY_COUNT] as usize).collect(),
-        },
-        materials: match changes {
-            Some(c) => c.materials.iter().copied().collect(),
-            None => (0..b[h::MATERIAL_COUNT] as usize).collect(),
-        },
-    };
-    // Changes never include textures: texture edits encode the whole scene.
-    let textures_unchanged = changes.is_some();
-    if (textures_unchanged || !crate::commit_plan::displacement_map_changed(previous, next))
-        && crate::commit_plan::plan_with(previous, next, &sync, true, textures_unchanged).is_some()
-    {
-        CommitKind::Incremental
-    } else {
-        CommitKind::Full
-    }
-}
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn append_meshes_remaps_resources_and_rejects_stale_sources() {
+        let mut source = Scene::new();
+        let texture = source
+            .add_texture(Texture::rgba8(1, 1, vec![12, 34, 56, 255]))
+            .unwrap();
+        let mut material = OpenPbrMaterial::default();
+        material.textures[0] = Some(texture);
+        let material = source.add_material(material).unwrap();
+        let geometry = source
+            .add_geometry(Geometry::new(
+                vec![-1., -1., -3., 1., -1., -3., 0., 1., -3.],
+                vec![0, 1, 2],
+            ))
+            .unwrap();
+        let mut mesh = Mesh::new(geometry, material);
+        mesh.transform = Mat4::from_translation(Vec3::Y);
+        let source_mesh = source.add_mesh(mesh).unwrap();
+        let mut target = Scene::new();
+        let first = target.append_meshes_from(&source).unwrap()[0];
+        let second = target.append_meshes_from(&source).unwrap()[0];
+        assert_ne!(first, second);
+        assert_ne!(first, source_mesh);
+        let mesh = target.mesh(first).unwrap();
+        assert_eq!(mesh.transform, Mat4::from_translation(Vec3::Y));
+        assert!(target.geometry(geometry).is_err());
+        assert!(Arc::ptr_eq(
+            &target.geometry(mesh.geometry).unwrap().positions,
+            &source.geometry(geometry).unwrap().positions,
+        ));
+        let copied = target.material(mesh.material).unwrap().textures[0].unwrap();
+        match &target.texture(copied).unwrap().pixels {
+            TexturePixels::Rgba8(pixels) => assert_eq!(&**pixels, &[12, 34, 56, 255]),
+            _ => panic!("unexpected texture encoding"),
+        }
+
+        source.remove_texture(texture).unwrap();
+        assert!(target.append_meshes_from(&source).is_err());
+        assert_eq!(target.meshes.iter().count(), 2);
+    }
+
     #[test]
     fn arena_reuses_lowest_hole_without_reviving_handles_or_exhausted_slots() {
         let mut arena = Arena::new(17);
@@ -1591,20 +1508,29 @@ mod tests {
         let (mut s, mesh) = triangle();
         s.descriptor().unwrap();
         let material = s.mesh(mesh).unwrap().material;
-        let geometry = s.add_geometry(Geometry::new(
-            vec![-0.5, 0., 0., 0.5, 0., 0., 0., 0.5, 0.],
-            vec![0, 1, 2],
-        )).unwrap();
+        let geometry = s
+            .add_geometry(Geometry::new(
+                vec![-0.5, 0., 0., 0.5, 0., 0., 0., 0.5, 0.],
+                vec![0, 1, 2],
+            ))
+            .unwrap();
         s.add_mesh(Mesh::new(geometry, material)).unwrap();
         assert_eq!(s.pending_commit_kind().unwrap(), CommitKind::Incremental);
         let appended = s.descriptor().unwrap();
-        let full = s.next_words(None).unwrap().iter().flat_map(|w| w.to_le_bytes()).collect::<Vec<_>>();
+        let full = s
+            .next_words(None)
+            .unwrap()
+            .iter()
+            .flat_map(|w| w.to_le_bytes())
+            .collect::<Vec<_>>();
         assert_eq!(*appended, full);
 
-        let geometry = s.add_geometry(Geometry::new(
-            vec![-0.25, 0., 0., 0.25, 0., 0., 0., 0.25, 0.],
-            vec![0, 1, 2],
-        )).unwrap();
+        let geometry = s
+            .add_geometry(Geometry::new(
+                vec![-0.25, 0., 0., 0.25, 0., 0., 0., 0.25, 0.],
+                vec![0, 1, 2],
+            ))
+            .unwrap();
         let second = s.add_material(OpenPbrMaterial::default()).unwrap();
         s.add_mesh(Mesh::new(geometry, second)).unwrap();
         assert_eq!(s.pending_commit_kind().unwrap(), CommitKind::Full);
@@ -1712,7 +1638,6 @@ mod tests {
         assert_eq!(*a, b);
     }
 }
-#[cfg(any(feature = "gltf", feature = "viewer-support"))]
 mod descriptor;
 #[cfg(test)]
 mod gpu_tests;
@@ -1721,7 +1646,6 @@ mod gpu_tests;
 mod gltf;
 #[cfg(feature = "gltf")]
 pub use gltf::{ImportedScene, Names};
-
 mod abi;
 impl OpenPbrMaterial {
     /// Sets a float/color/vec2 property by its frozen native property ID. Unused
@@ -1807,7 +1731,9 @@ impl References for Texture {
 }
 impl References for OpenPbrMaterial {
     fn validate_references(&self, s: &Scene) -> Result<()> {
-        if let Some(graph) = &self.graph { graph.word_count()?; }
+        if let Some(graph) = &self.graph {
+            graph.word_count()?;
+        }
         for id in self
             .textures
             .iter()

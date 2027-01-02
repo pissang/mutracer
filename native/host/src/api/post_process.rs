@@ -2,7 +2,7 @@
 use super::display::{Display, DisplaySettings, Presented, Selection, select};
 use super::engine::{Engine, Inner};
 use super::render::{Render, display_readiness};
-use super::{Result, Status, error};
+use super::{Result, Status, context_result, error};
 use std::sync::{Arc, Mutex, Weak};
 
 /// Borrowed GPU image to inspect. There is no default; select a kind explicitly.
@@ -104,6 +104,7 @@ impl Drop for PostProcessSubscription {
 }
 #[derive(Default)]
 pub(super) struct OutputState {
+    regional: Option<wgpu::Texture>,
     pub(super) epoch: u64,
     pub(super) latest: Option<(DisplaySettings, Option<wgpu::Texture>)>,
     // Per output size, the second image exists only when consecutive passes
@@ -122,7 +123,6 @@ pub(super) struct Composed {
     pub(super) id: u64,
     pub(super) texture: wgpu::Texture,
     pub(super) premultiplied: bool,
-    pub(super) settings: DisplaySettings,
     pub(super) presented: Presented,
     pub(super) pass_revision: u64,
 }
@@ -211,6 +211,12 @@ impl Display {
         fallback: bool,
         hdr: bool,
     ) -> Result<Option<Composed>> {
+        self.compose_mode_with_alpha(render, fallback, hdr, false)
+    }
+
+    pub(super) fn compose_mode_with_alpha(
+        &self, render: &Render, fallback: bool, hdr: bool, straight: bool,
+    ) -> Result<Option<Composed>> {
         self.check(render)?;
         let mut state = self.engine.live()?;
         if state.display.processing {
@@ -240,7 +246,36 @@ impl Display {
             }
             id
         };
-        let settings = state.display.settings;
+        let mut settings = state.display.settings;
+        if settings.auto_exposure.is_some() && settings.channel == super::Channel::Final {
+            let state = &mut *state;
+            let render = state.renders.get_mut(&selected).unwrap();
+            let depth = if settings
+                .auto_exposure
+                .is_some_and(|o| o.metering == super::Metering::Focus)
+                && render.aov_samples_for_display() > 0
+                && render.aov_mask() & super::PixelKind::Depth.aov_mask() != 0
+            {
+                let camera = state
+                    .camera
+                    .as_ref()
+                    .and_then(|bytes| super::Camera::from_bytes(bytes));
+                let texture = context_result(render.aov.as_mut().unwrap().texture(0))?.0;
+                camera.map(|c| (texture, c.focus_distance))
+            } else {
+                None
+            };
+            let capture = render.presentation_capture().unwrap();
+            context_result(state.display.meter.apply(
+                &self.engine.inner.gpu,
+                &mut settings,
+                capture.size,
+                &capture.linear,
+                capture.samples,
+                None,
+                depth,
+            ))?;
+        }
         let passes = if hdr {
             state.display.hdr_passes.clone()
         } else {
@@ -254,12 +289,14 @@ impl Display {
         } else {
             r.presented_samples()
         };
-        let size = if aov_kind.is_some() {
+        let reconstructed = matches!(settings.channel, super::Channel::Final | super::Channel::Shadow);
+        let mut size = if aov_kind.is_some() {
             r.published_size()
         } else {
-            r.capture.as_ref().unwrap().size
+            if reconstructed { r.presentation_capture().unwrap().size } else { r.capture.as_ref().unwrap().size }
         };
-        let original = if let Some(kind) = aov_kind {
+        let region = r.published_region().filter(|region| region.size() != size && r.published_size() == size);
+        let mut original = if let Some(kind) = aov_kind {
             match r.visualize_aov(kind, &settings.aov, hdr) {
                 Ok(image) => image,
                 Err(e)
@@ -272,14 +309,14 @@ impl Display {
                 Err(e) => return Err(e),
             }
         } else {
-            let capture = r.capture.as_mut().unwrap();
+            let capture = if reconstructed { r.presentation_capture_mut().unwrap() } else { r.capture.as_mut().unwrap() };
             if hdr {
-                capture.compose_hdr(&settings.composition())
-            } else if passes.is_empty() {
-                capture.compose_with(&settings.composition());
+                context_result(capture.compose_hdr(&settings.composition()))?
+            } else if !straight && passes.is_empty() && region.is_none() {
+                context_result(capture.compose_with(&settings.composition()))?;
                 capture.texture.clone()
             } else {
-                capture.compose_straight(&settings.composition())
+                context_result(capture.compose_straight(&settings.composition()))?
             }
         };
         let format = if hdr {
@@ -287,6 +324,32 @@ impl Display {
         } else {
             wgpu::TextureFormat::Rgba8Unorm
         };
+        if let Some(region) = region {
+            size = region.size();
+            let gpu = &self.engine.inner.gpu;
+            if r.output.regional.as_ref().is_none_or(|texture| {
+                [texture.width(), texture.height()] != size || texture.format() != original.format()
+            }) {
+                r.output.regional =
+                    Some(crate::display::image(&gpu.device, size, original.format()));
+            }
+            let target = r.output.regional.as_ref().unwrap();
+            let mut encoder = gpu.device.create_command_encoder(&Default::default());
+            encoder.copy_texture_to_texture(
+                wgpu::TexelCopyTextureInfo {
+                    origin: wgpu::Origin3d {
+                        x: region.x,
+                        y: region.y,
+                        z: 0,
+                    },
+                    ..original.as_image_copy()
+                },
+                target.as_image_copy(),
+                target.size(),
+            );
+            gpu.queue.submit([encoder.finish()]);
+            original = target.clone();
+        }
         let epoch = r.output.epoch;
         let display_size = state.display.size;
         let limit = self
@@ -405,12 +468,16 @@ impl Display {
             .renders
             .get_mut(&selected)
             .ok_or_else(|| error(Status::InvalidHandle, "Render is disposed"))?;
-        let premultiplied = !hdr && aov_kind.is_none() && (passes.is_empty() || failure.is_some());
-        if failure.is_some() && !hdr && aov_kind.is_none() {
+        let premultiplied = region.is_none()
+            && !straight
+            && !hdr
+            && aov_kind.is_none()
+            && (passes.is_empty() || failure.is_some());
+        if failure.is_some() && premultiplied {
             // Keep native presentation bit-identical to the unfiltered path,
             // including premultiplication before RGBA8 quantization.
-            let capture = r.capture.as_mut().unwrap();
-            capture.compose_with(&settings.composition());
+            let capture = if reconstructed { r.presentation_capture_mut().unwrap() } else { r.capture.as_mut().unwrap() };
+            context_result(capture.compose_with(&settings.composition()))?;
             image = capture.texture.clone();
         }
         if !hdr {
@@ -423,7 +490,6 @@ impl Display {
             id: selected,
             texture: image,
             premultiplied,
-            settings,
             pass_revision,
             presented: Presented {
                 fallback: selected != id,

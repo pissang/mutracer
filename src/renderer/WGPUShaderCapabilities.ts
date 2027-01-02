@@ -18,7 +18,7 @@ export class WGPUShaderCapabilities {
 
   constructor(private capacity = 128) {}
 
-  find(structure: string, required: ShaderCapabilities) {
+  find(structure: string, required: ShaderCapabilities, touch = true) {
     const exactKey = structure + ':' + capabilityKey(required);
     let key = exactKey;
     let found = this.variants.get(key);
@@ -33,8 +33,10 @@ export class WGPUShaderCapabilities {
       }
     }
     if (!found) return;
-    this.variants.delete(key);
-    this.variants.set(key, found);
+    if (touch) {
+      this.variants.delete(key);
+      this.variants.set(key, found);
+    }
     return found.capabilities;
   }
 

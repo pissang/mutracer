@@ -4,8 +4,7 @@ import { Engine, Render } from '../../src/main.js';
 import { THREESync } from '../../src/three.js';
 
 async function run() {
-  const webgl = location.search.includes('webgl');
-  const engine = new Engine({canvas: document.createElement('canvas'), backend: webgl ? 'webgl' : 'webgpu'});
+  const engine = new Engine({canvas: document.createElement('canvas'), backend: 'webgpu'});
   engine.display.setSize(16,16);
   const render = new Render(engine);
   const source = new THREE.Scene();
@@ -56,15 +55,15 @@ async function run() {
       record('grounded default yaw ignores backgroundRotation',expected,await capture());
       groundMap.dispose();
     } else if (location.search.includes('rotation')) {
-      mesh.material.dispose(); mesh.material=webgl?new THREE.MeshStandardMaterial({roughness:1}):new THREE.MeshPhysicalMaterial({roughness:.5,metalness:1,anisotropy:.5}); mesh.geometry.computeTangents();
+      mesh.material.dispose(); mesh.material=new THREE.MeshPhysicalMaterial({roughness:.5,metalness:1,anisotropy:.5}); mesh.geometry.computeTangents();
       source.environment=original; source.remove(...source.children.filter(child=>child!==mesh));
       camera.matrixAutoUpdate=false; mesh.matrixAutoUpdate=false;
       const base=new THREE.Matrix4().makeTranslation(0,0,2);
-      render.bounces=webgl?3:1;
+      render.bounces=1;
       for (const kind of ['lighting','background','explicit background','backgroundRotation']) {
         const baseMesh=kind==='lighting'?new THREE.Matrix4():new THREE.Matrix4().makeTranslation(100,0,0);
         source.background=kind==='lighting'?new THREE.Color(0,0,0):kind==='explicit background'||kind==='backgroundRotation'?original:null;
-        const rotations=webgl&&kind==='lighting'?[new THREE.Euler(0,Math.PI/2,0),new THREE.Euler(0,.7,0)]:[new THREE.Euler(0,Math.PI/2,0),new THREE.Euler(.3,.7,-.2,'ZYX')];
+        const rotations=[new THREE.Euler(0,Math.PI/2,0),new THREE.Euler(.3,.7,-.2,'ZYX')];
         for (const euler of rotations) {
           const inverse=new THREE.Matrix4().makeRotationFromEuler(euler).invert();
           source.environmentRotation.set(0,0,0); source.backgroundRotation.set(0,0,0);

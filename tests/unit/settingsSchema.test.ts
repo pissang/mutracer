@@ -9,11 +9,12 @@ const renderChanges: Record<string, unknown> = {
   aovs: ['depth'], aovSamples: 8, aovResolution: 'display',
   bounces: 5, clamping: 2, bevel: false, bevelSamples: 12, dispersionWavelengths: 1,
   caustics: {photonMapping: true, lightTracing: {photonsPerSample: 32}},
-  directLightCandidates: 8, alphaBlendStrategy: 'deterministic-source-over', transmissiveOutputAlphaMin: .3,
+  directLightCandidates: 8, volumeLightSamples: 'auto', alphaBlendStrategy: 'deterministic-source-over', transmissiveOutputAlphaMin: .3,
   samplingPattern: 'random', timeBudgetMs: 50, maxTiles: 2, batchSamples: true,
 };
 const displayChanges: Record<string, unknown> = {
   aovDepthRange:[1,20],aovPositionScale:2,aovMotionScale:32,aovIdComponent:'material',
+  agxContrast: 1.3,
   toneMapping: 'linear', toneMappingExposure: 2, contrast: 2, saturation: .5, temperature: .2,
   tint: .1, vignette: .4, bloomIntensity: .5, bloomThreshold: 2, bloomRadius: .2,
   hdrOutputEnabled: true, channel: 'normal', shadowCatcherColor: [.2, .4, .6], shadowCatcherAlpha: .5,
@@ -91,11 +92,24 @@ describe('settings schemas', () => {
       engine.dispose();
     });
   }
+  it('preserves auto through construction and numeric overrides', () => {
+    const {engine, targets} = renderFixture();
+    const render = new Render(engine, {directLightCandidates: 'auto'});
+    expect(render.effectiveDirectLightCandidates).toBeUndefined();
+    expect({...render}).not.toHaveProperty('effectiveDirectLightCandidates');
+    for (const setting of ['auto', 2, 'auto'] as const) {
+      render.directLightCandidates = setting;
+      render.refine();
+      expect(targets[0].configure).toHaveBeenLastCalledWith(expect.objectContaining({directLightCandidates: setting}));
+    }
+    expect(targets[0].restartSamples).toHaveBeenCalledTimes(3);
+    engine.dispose();
+  });
   it('normalizes at submission while preserving ordinary property values and serialization', () => {
     const {engine, targets} = renderFixture(); const render = new Render(engine);
-    render.bevelSamples = 100; render.directLightCandidates = 100; render.refine();
-    expect(targets[0].configure).toHaveBeenLastCalledWith(expect.objectContaining({bevelSamples: 32, directLightCandidates: 16}));
-    expect({...render}).toMatchObject({bevelSamples: 100, directLightCandidates: 100});
+    render.bevelSamples = 100; render.directLightCandidates = 100; render.volumeLightSamples = 100; render.refine();
+    expect(targets[0].configure).toHaveBeenLastCalledWith(expect.objectContaining({bevelSamples: 32, directLightCandidates: 16, volumeLightSamples: 4}));
+    expect({...render}).toMatchObject({bevelSamples: 100, directLightCandidates: 100, volumeLightSamples: 100});
     expect(Object.keys(render)).toContain('bounces'); engine.dispose();
   });
   it('uses engine descriptors for CPU build and resource settings without invalidating on worker count', () => {

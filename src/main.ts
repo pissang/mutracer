@@ -1,8 +1,7 @@
 /// <reference types="@webgpu/types" preserve="true" />
 
 /**
- * MuTracer: a physically based WebGPU path tracer with a
- * WebGL 2 fallback.
+ * MuTracer: a physically based WebGPU path tracer.
  *
  * Build a {@link Scene} from {@link Mesh}es and lights, then call {@link Engine.update} and {@link Render.refine} once
  * per animation frame.
@@ -21,11 +20,12 @@ export type {
   OfflineAdaptiveSamplingOptions,
   OfflineVarianceHistory
 } from './renderer/OfflineAdaptiveSampling.js';
-export type { OIDNModel, OIDNEngine, OIDNPrecision, OIDNHDRTransfer, OIDNDynamicTileOptions, OIDNDynamicTileSetting, OIDNAuxiliaryModelUrls } from './oidn.js';
+export type { OIDNModel, OIDNPriority, OIDNEngine, OIDNPrecision, OIDNHDRTransfer, OIDNDynamicTileOptions, OIDNDynamicTileSetting, OIDNAuxiliaryModelUrls } from './oidn.js';
 export { DEFAULT_JNLM_OPTIONS } from './renderer/jnlm.js';
 export type { JNLMOptions } from './renderer/jnlm.js';
 
 // Scene description
+export {MAX_VOLUMES, type SceneVolume, type SceneVolumeNoise} from './scene/SceneVolume.js';
 export type {
   AnalyticLight,
   EquirectBackground,
@@ -106,7 +106,7 @@ export type { EngineParams, EngineInfo, EngineDiagnostics, PrepareOptions, WaitF
 export { default as Display } from './Display.js';
 export type { BlobOptions, DisplayChannel, AovIdComponent, DisplaySettings, PostProcess, PostProcessContext, PostProcessOptions } from './Display.js';
 export { default as Render } from './Render.js';
-export type { RenderOptions, RenderSettings, CausticSettings, RefineOptions, ConvergeOptions, ConvergeResult, DenoiserOptions, Denoiser, DenoiseInput, CustomDenoiserOptions, DenoiseSchedule, JNLMDenoiserOptions, OIDNDenoiserOptions, RenderStatus, SampleEvent } from './Render.js';
+export type { RenderOptions, RenderRegion, RenderSettings, CausticSettings, RefineOptions, ConvergeOptions, ConvergeResult, DenoiserOptions, Denoiser, DenoiseInput, CustomDenoiserOptions, DenoiseSchedule, JNLMDenoiserOptions, OIDNDenoiserOptions, RenderStatus, SampleEvent } from './Render.js';
 
 export { default as Sync } from './Sync.js';
 export { default as RenderLoop } from './RenderLoop.js';
@@ -118,3 +118,4 @@ export type {AovKind} from './renderer/aov.js';
 
 export {createEasuPass} from './renderer/easu.js';
 export type {EasuOptions, EasuPass} from './renderer/easu.js';
+export type { AutoExposureOptions } from './renderer/exposure.js';

@@ -6,10 +6,9 @@ import {spawnSync} from 'node:child_process';
 import {copyFileSync, cpSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync} from 'node:fs';
 import {dirname, resolve} from 'node:path';
 import {fileURLToPath} from 'node:url';
-import {archiveName, cCompiler, executable, macosDeploymentTarget, nativeTar, nativeToolchainEnv, spawnNative, viewerPlatform, windows} from './platform.mjs';
-import {checkSdkExports, nativeLinkArguments, publicApiSymbols} from './sdk-symbols.mjs';
+import {archiveName, cCompiler, executable, macosDeploymentTarget, nativeTar, nativeToolchainEnv, sdkBuildFlags, spawnNative, viewerPlatform, windows} from './platform.mjs';
+import {checkSdkExports, sdkLinkArguments, sdkExports} from './sdk-symbols.mjs';
 import {bundleWindowsRuntime} from './windows-redist.mjs';
-import {prepareDxc} from './fetch-dxc.mjs';
 import {finalizeHostLibrary} from './finalize-host-library.mjs';
 import {sdkCmakeConfig, sdkVersion, sdkVersionHeader} from './sdk-cmake.mjs';
 import {checkArchiveEntries} from './sdk-archive.mjs';
@@ -40,13 +39,13 @@ function run(command, args, {cwd = root, env: commandEnv = env, raw = false} = {
 // Query rustc instead of duplicating its platform/system library dependencies.
 // This uses the ordinary release profile and all default features; no size
 // optimization, panic-policy or codegen changes are made by packaging.
-const nativeLibraries = nativeLinkArguments(run('cargo', ['rustc', '--release', '--locked', '--lib',
-  '--manifest-path', 'native/host/Cargo.toml', '--', '--print', 'native-static-libs']));
+const nativeLibraries = sdkLinkArguments(run('cargo', ['build', '--release', '--locked', '--lib',
+  '--manifest-path', 'native/host/Cargo.toml', '--message-format=json'], {env: {...env, ...sdkBuildFlags(env)}}));
 // The query can relink Cargo's cdylib too; preserve the ordinary development
 // artifact's corrected install name/SONAME for subsequent C consumers.
 finalizeHostLibrary(target);
 const headers = readdirSync(resolve(root, 'native/include')).filter(file => file.endsWith('.h')).sort();
-const exports = publicApiSymbols(headers.map(file => readFileSync(resolve(root, 'native/include', file), 'utf8')));
+const exports = sdkExports(headers.map(file => readFileSync(resolve(root, 'native/include', file), 'utf8')));
 const abi = Number(/#define\s+MT_ABI_VERSION\s+(\d+)/.exec(readFileSync(resolve(root, 'native/include/mutracer-status.h'), 'utf8'))?.[1]);
 if (!abi) throw Error('Missing C ABI version');
 if (readFileSync(resolve(root, 'native/include/mutracer-version.h'), 'utf8') !== sdkVersionHeader(version))
@@ -125,10 +124,6 @@ for (const component of ['', 'native']) {
 copyFileSync(resolve(root, 'LICENSE'), resolve(stage, 'LICENSE'));
 if (windows) {
   bundleWindowsRuntime(lib, licenses, env);
-  const dxc = prepareDxc(), notices = resolve(licenses, 'DXC');
-  mkdirSync(notices, {recursive: true});
-  for (const file of ['dxcompiler.dll', 'dxil.dll']) copyFileSync(resolve(dxc, 'bin/x64', file), resolve(lib, file));
-  for (const file of ['LICENSE-LLVM.txt', 'LICENSE-MS.txt', 'LICENSE-MIT.txt']) copyFileSync(resolve(dxc, file), resolve(notices, file));
 }
 
 // The consumer has a relocation for every declared API, including platform

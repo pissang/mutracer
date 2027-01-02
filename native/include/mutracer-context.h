@@ -39,8 +39,8 @@ extern "C" {
  * Fatal runtime errors, including out-of-memory and abort, terminate the process;
  * use process isolation if recovery is required. Diagnostics use mutracer-log.h
  * and are silent by default; the process-wide Rust panic hook may still print.
- * Render/read/reset and incremental commit GPU failures mark the scene failed and return
- * MT_ERROR_CONTEXT_FAILED; later calls return MT_ERROR_INVALID_STATE until a
+ * Unrecovered GPU errors in render, read, reset or incremental commit return
+ * MT_ERROR_CONTEXT_FAILED. Later calls return MT_ERROR_INVALID_STATE until a
  * successful commit. Device-loss recovery is unavailable.
  *
  * read_pixels kind (mt_image_kind) MT_IMAGE_HDR, MT_IMAGE_NORMAL or
@@ -92,6 +92,10 @@ int32_t mt_context_cancel_commit(mt_context handle, char *error, size_t capacity
  * mt_context_snapshot.last_commit reports which ran. Every successful commit
  * restarts accumulation. Comparison cost grows with descriptor size. */
 int32_t mt_context_commit(mt_context handle, const uint8_t *input, size_t length, char *error, size_t capacity);
+/* OR into mt_render_settings.caustic_flags to select 1, 4 or 8 direct-light
+ * candidates from the sampled lights after each lighting edit. Default off. */
+#define MT_CONTEXT_AUTO_DIRECT_LIGHT_CANDIDATES 32u
+
 /* Settings are copied by commit_with_settings. Initialize with
  * mt_render_settings_default, then change fields. Defaults: Sobol, seed 12345,
  * max_samples 64, bounces 6, direct-light candidates 2, bevel samples 8,
@@ -115,7 +119,7 @@ typedef struct mt_render_settings {
   uint32_t struct_size, sampling_pattern, seed, max_samples;
   uint32_t bounces, direct_light_candidates, bevel_samples, sample_sequence_offset;
   double clamping, transmissive_output_alpha_min;
-  uint32_t caustic_flags; /* MT_CAUSTIC_* bit mask, default 0 (all disabled). */
+  uint32_t caustic_flags; /* MT_CAUSTIC_* and MT_CONTEXT_AUTO_DIRECT_LIGHT_CANDIDATES. Default 0. */
   uint32_t light_photons, photon_map_photons; /* Default 0: pixel count / 4, capped by device limits;
                                                 photon_map_photons also at most 262144. */
   /* Nonnegative first-batch radius in scene units, independent of photon_map_photons;
@@ -146,28 +150,25 @@ int32_t mt_context_read_pixels(mt_context handle, uint32_t kind, void *pixels, s
 /* One job per context. submit records the request without GPU dispatch. Poll
  * drives progress on the calling thread, submits at most max_new_samples (0..64)
  * when no batch is in flight, and checks completion without waiting for the GPU.
- * CPU batch preparation/submission still takes time; no fixed latency guarantee.
- * A budget of 0 only checks completion. info reports the last polled snapshot;
- * it does not submit work or advance completion. No background polling thread.
+ * A budget of 0 checks completion without submitting new samples. Recovery
+ * can block while restoring completed samples. info reports the last polled
+ * snapshot without advancing the job. No background polling thread.
  *
- * requested/submitted/completed counts are additional samples, excluding base.
- * Context info counts only completed samples. Active jobs reject (with
- * MT_ERROR_INVALID_STATE) blocking render, reset, read_pixels and destroy. Cancel is idempotent:
- * queued work stops immediately; in-flight work finishes, then poll reaches
- * cancelled or complete.
- * Submitted batches cannot be interrupted. Completed samples remain accumulated;
- * a later job continues the same sequence. Full completion takes precedence over
- * late cancellation. GPU failures mark the scene/job failed; failed contexts may
- * be destroyed or replaced by commit. On SDK-created or imported Metal devices,
- * a native execution error in a sampling batch returns MT_ERROR_CONTEXT_FAILED;
- * none of that batch is credited, even after cancellation. Earlier completed
- * counts remain in job info, but the accumulation cannot be read or continued
- * until a successful full commit restarts it. Batches are not retried.
- * Host-owned wgpu devices do not expose this Metal execution check.
- * D3D12/Vulkan device loss is reported through wgpu's device-lost callback;
- * the in-flight batch is not credited and MT_ERROR_UNAVAILABLE is returned.
- * Device loss is terminal: recreate the device and context, rather than commit
- * to a lost device. Device-loss recovery remains unavailable.
+ * requested/submitted/completed counts exclude the base samples. Context info
+ * counts only completed samples. Active jobs reject blocking render, reset,
+ * read_pixels and destroy with MT_ERROR_INVALID_STATE. Cancel is idempotent.
+ * It stops queued work. Keep polling for completion, cancellation or failure.
+ * A later job continues the same sequence. Full completion takes precedence over
+ * late cancellation. Metal HWRT can retry once per accumulation after a
+ * detected miss or reported tracing hang. Completing a sampling batch after
+ * a reported sampling hang allows one more retry for a later interruption.
+ * Observed queues preserve earlier batches. Keep polling with a positive
+ * budget. Cancellation disables hang retries.
+ * On observed Metal queues, unrecovered execution errors return
+ * MT_ERROR_CONTEXT_FAILED. Earlier completed counts remain in job info.
+ * Discard the image and commit again before continuing.
+ * D3D12/Vulkan device loss returns MT_ERROR_UNAVAILABLE without crediting the
+ * in-flight batch. Device loss is terminal. Recreate the device and context.
  *
  * A job handle expires on the next submit, blocking render, successful reset
  * or commit, or context destruction; an expired handle returns MT_ERROR_INVALID_HANDLE.
