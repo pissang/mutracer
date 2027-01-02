@@ -1,3 +1,4 @@
+import {shouldInlineMaterialGraphs} from '../../src/renderer/materialGraph/inlineGraph.js';
 import {packPaneFlags} from '../../src/renderer/straightPane.js';
 import {sceneGraphProgram} from '../../src/renderer/materialGraph/fixed.js';
 import {type GraphProgram} from '../../src/renderer/materialGraph/interpreter.js';
@@ -141,7 +142,8 @@ export interface NativeGraphPlan {
     structures:GraphIR[];
     specialized:GraphIR[];
     programs:Map<string,GraphProgram>;
-    interpreter?:ReturnType<typeof interpreterConfig>;
+    deferred: boolean;
+    interpreter?:ReturnType<typeof interpreterConfig> & {inlineFixed: boolean};
     diagnostics:NativeGraphDiagnostic[];
 }
 /** Stable program IDs also address the inline fallback and auxiliary queries. */
@@ -156,7 +158,10 @@ export function nativeGraphPlan(materials:MaterialState[]):NativeGraphPlan {
     }
     const keys=Array.from(graphs.keys()).sort(),structures=keys.map(key=>graphs.get(key)!);
     const plan = fixedGraphPlan(structures, (graph, i) => ({key: keys[i], program: sceneGraphProgram(graph).program}));
-    return {key: keys.join('\n'), structures, diagnostics, ...nativeGraphTransport(materials, structures), ...plan};
+    const inlineFixed = shouldInlineMaterialGraphs(structures);
+    const interpreter = plan.interpreter && {...plan.interpreter, inlineFixed};
+    return {key: keys.join('\n'), structures, diagnostics, ...nativeGraphTransport(materials, structures),
+        ...plan, interpreter, deferred: structures.length > 0 && !inlineFixed};
 }
 
 // Parameter-only changes keep the existing graph programs and structure IDs.

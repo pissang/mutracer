@@ -1,7 +1,7 @@
 import Render from '../../src/Render';
 import {renderFixture} from '../helpers/renderPipeline';
 import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest';
-import {materialEdits, MaterialPrefetch, trimTraceVariants} from '../../src/renderer/materialPrefetch';
+import {scheduleEditingPrefetch, editingPrefetchPlan, selectEditingTrace, editingPrefetchEdits, materialEdits, MaterialPrefetch, trimTraceVariants} from '../../src/renderer/materialPrefetch';
 import type {TraceRequest, TraceVariant} from '../../src/renderer/traceCompilation';
 import {compactVertexLayout, generatedTangentLayout} from '../../src/renderer/compactVertices';
 import {createPlaneGeometry} from '../../src/util/commonGeometry';
@@ -28,6 +28,37 @@ function preparation() {
 describe('idle material pipelines', () => {
   beforeEach(() => { vi.useFakeTimers({toFake: ['setTimeout', 'clearTimeout', 'performance']}); });
   afterEach(() => { vi.useRealTimers(); });
+
+  it('allows scene setup before speculative compilation and cancels on disposal', () => {
+    const start = vi.fn();
+    const cancel = scheduleEditingPrefetch(start);
+    expect(start).not.toHaveBeenCalled();
+    cancel();
+    vi.runAllTimers();
+    expect(start).not.toHaveBeenCalled();
+    scheduleEditingPrefetch(start);
+    vi.runAllTimers();
+    expect(start).toHaveBeenCalledOnce();
+  });
+
+  it.each([false, true])('prepares the opposite displacement traversal after the editing queue (%s)', async enabled => {
+    const {job, start, finish} = preparation();
+    const scheduler = new MaterialPrefetch();
+    const first = {signature: 'editing', graphPlan: {shape: {fixed: new Map()}},
+      runtimeVertexLayout: true, hasDisplacement: enabled} as TraceRequest;
+    const displacement = vi.fn(() => ({signature: 'alternate'} as TraceRequest));
+    scheduler.prepare({...job, first, displacement, candidates: [], parallelism: 1});
+    scheduler.finish(true);
+    await vi.advanceTimersByTimeAsync(200);
+    expect(start).toHaveBeenCalledWith(first);
+    expect(displacement).not.toHaveBeenCalled();
+    finish.shift()!();
+    await vi.advanceTimersByTimeAsync(200);
+    expect(displacement).toHaveBeenCalledWith(!enabled);
+    expect(start.mock.calls.map(([r]) => r.signature)).toEqual(['editing', 'alternate']);
+    finish.shift()!();
+    scheduler.stop();
+  });
 
   it('discards a pending GPU fence when an on-demand scene changes without another frame', async () => {
     const {engine, scene, targets, pipeline} = renderFixture();
@@ -263,4 +294,70 @@ describe('idle material pipelines', () => {
     expect(edits.filter(edit => edit.HAS_MEDIUM).every(edit => edit.HAS_SUBSURFACE ||
       Number(edit.MATERIAL_CAPABILITIES) & MATERIAL_SHADER_CAPABILITIES.transmission)).toBe(true);
   });
+
+  it('yields only missing bevel, spectral, and non-runtime tangent complements for editor prefetch', () => {
+    const plane = createPlaneGeometry();
+    const {constants, stride} = compactVertexLayout([plane]);
+    const base = {...constants, MATERIALINDEX_OFF: plane.vertexCount * stride};
+    const runtime = [...editingPrefetchEdits(base, {runtimeVertexLayout: true})];
+    expect(runtime).toHaveLength(2);
+    expect(runtime[0]).toEqual(expect.objectContaining({HAS_BEVEL: true}));
+    expect(runtime[1]).toEqual(expect.objectContaining({SPECTRAL: true}));
+    expect([...editingPrefetchEdits({...base, HAS_BEVEL: true}, {runtimeVertexLayout: true})]).toHaveLength(1);
+    expect([...editingPrefetchEdits({...base, HAS_BEVEL: true, SPECTRAL: true}, {runtimeVertexLayout: true})]).toHaveLength(0);
+    const staticLayout = [...editingPrefetchEdits(base, {runtimeVertexLayout: false})];
+    expect(staticLayout).toHaveLength(3);
+    expect(staticLayout[2]).toEqual(expect.objectContaining({HAS_VERTEX_TANGENT: true, USE_TANGENT: true}));
+  });
+
+  it('respects a custom prefetch parallelism cap', async () => {
+    const scheduler = new MaterialPrefetch();
+    const {job, start, finish, variants} = preparation();
+    job.candidates.push(...[3, 4, 5].map(id => ({id})));
+    scheduler.prepare({...job, parallelism: 2});
+    scheduler.finish();
+    await vi.advanceTimersByTimeAsync(400);
+    expect([...variants.keys()]).toEqual(['1', '3']);
+    expect(scheduler.inFlight).toBe(2);
+    scheduler.stop();
+    finish.forEach(done => done());
+    await vi.runAllTimersAsync();
+    expect(start).toHaveBeenCalledTimes(2);
+  });
+});
+
+it('prewarms the queue first and never schedules an uncached lean after structural edits', () => {
+  const variants = new Map<string, TraceVariant>();
+  const request = (key: string, editing: boolean): TraceRequest => ({
+    constants: {}, hasDisplacement: false, hasAlpha: false, hasSceneAlpha: false, defineCode: '', pipelineConstantsKeys: [],
+    structureKey: key, baseSignature: key, fallbackSignature: '', blasLayoutMask: 1,
+    lightTree: false, captureReflections: false, viewportCapture: editing,
+    capabilities: {SCENE_CAPABILITIES: 0, LIGHT_CAPABILITIES: 0, MATERIAL_CAPABILITIES: 0},
+    graphPlan: {key, graphs: [], structures: [], shape: {
+      fixed: new Map(), shaderKey: key, specialized: [], features: [], specializedBytes: 0, interpreterBytes: 0
+    }},
+    signature: key + (editing ? '/editing' : '/lean'), inlineGraph: !editing
+  });
+  const lean = request('original', false), editing = request('original', true);
+  const select = (key: string) => selectEditingTrace(request(key, false), request(key, true),
+    undefined, variants, 'original', false, false);
+  const ready = (r: TraceRequest) => variants.set(r.signature, {status: 'ready'} as TraceVariant);
+  expect(select('original').chosen.inlineGraph).toBe(true);
+  ready(lean);
+  const prefetch = editingPrefetchPlan('editing', lean.graphPlan, editing.graphPlan, {},
+    {chosenIsLean: true, editingRequest: editing});
+  expect(prefetch.first).toBe(editing);
+  ready(editing);
+  for (let i = 0; i < 12; i++) {
+    const key = String(i);
+    const next = select(key);
+    expect(next.chosen.inlineGraph).toBe(false);
+    const plan = next.chosen.graphPlan;
+    const followUp = editingPrefetchPlan('editing', plan, plan, {}, {chosenIsLean: false, editingRequest: next.chosen});
+    expect(followUp.first).toBeUndefined();
+    expect([...followUp.candidates]).toEqual([]);
+    ready(next.chosen);
+    expect(select(key)).toEqual({chosen: next.chosen});
+  }
+  expect(select('original')).toEqual({chosen: lean});
 });

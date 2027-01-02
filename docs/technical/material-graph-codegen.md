@@ -53,21 +53,131 @@ outputs retain their declared scalar ports.
 Browser packing uses the existing two reserved ALPHA components for topology ID
 and graph-parameter record offset. Additional records use their first vec4 for
 one parameter, preserving every existing material record and the native layout.
-This intentionally spends one material record per parameter; measure that cost
-before introducing a different browser binding layout. Source functions dispatch
-by topology, so many materials using one structure emit one function. A scene's
-set of functions remains one megakernel variant, rather than one pipeline per
-material or per topology.
+Materials with the same topology share code and keep separate parameters.
+
+## WebGPU trace variants
+
+The graph plan determines which surface programs are available. The browser
+chooses where to run them and whether the target needs
+[viewport capture](./metal-denoising-guides.md#webgpu-trace-and-guide-dispatch).
+A **lean** kernel specializes for the current scene and target. An **editing**
+kernel covers more material features so compatible edits can reuse `main`.
+
+### Surface evaluation
+
+In automatic mode with the interpreter available and no explicit budget,
+`MaterialGraphState` builds a fixed plan for the current set of structures.
+The program set stays fixed while its parameters remain editable.
+
+| Surface plan | Lean execution | Cost |
+| --- | --- | --- |
+| No graph | Evaluate OpenPBR directly in `main`. | No graph dispatch or material queue. |
+| One eligible small structure | Emit its evaluator in `main`. | Avoid storing and reloading path state at each graph hit. |
+| Larger graphs or multiple structures | On compatible layouts, suspend at a hit, evaluate the surface in `graphPass` and resume tracing. Some batches also group hits by program. | Extra storage and dispatches keep complex material code out of the trace kernel. |
+
+[The shared inline policy](../../src/renderer/materialGraph/inlineGraph.ts) counts
+reachable nodes in the lowered graph. It accepts one structure with 1–16
+nodes. It excludes `fractal3d` and both 2D and 3D Worley and cell noise. A fixed
+program must supply `queuedSurface`. A fully specialized single structure
+can also qualify. Universal and mixed interpreter plans stay outside this
+optimization. The limit bounds how much graph code a hit can add to `main`.
+
+An inlined fixed program reads the same negative program ID, parameter
+offset, scalar copies and terminal mask as its queued counterpart. Surface,
+emission and opacity queries resolve that ID to the same evaluator. A change
+to a numeric input can update the records without generating new code.
+
+Queue eligibility also depends on the transport, sampling pattern, resource
+layout and device limits. For example, spectral paths and deterministic
+source-over blending bypass the surface queue. A plan that cannot use the
+queue retains its direct or interpreted evaluation path.
+
+### Native trace variants
+
+Native software and hardware tracing use the same small-graph rule. Scene
+preparation counts distinct structures, so many materials with different
+parameters can share one inline evaluator. An inline scene requests no
+material queue or graph scratch buffer. Other continuation queues, such as
+the one for long surface paths, have independent eligibility rules.
+
+The native host selects [viewport capture](./metal-denoising-guides.md#webgpu-trace-and-guide-dispatch)
+per target. Ordinary and spatial renders can reuse a pipeline. The first
+temporal preview of a surface scene can compile a second pipeline. Numeric
+edits retain the graph key. Changing the structure set can compile a new
+native trace shader. The editing prefetch behavior below applies to WebGPU.
+
+### Structural edits and undo
+
+With [editing prefetch](../updates.md#editing-prefetch), a ready lean pipeline
+takes priority. If a compatible editing pipeline serves the initial scene
+while lean is missing, the renderer can start compiling lean once the scene
+has been stable for two seconds and the compile queue is idle. When lean
+serves a fixed graph first, the next update or idle job starts preparing
+the shared editing pipeline so the first frame can submit promptly.
+
+Fixed graphs with runtime vertex offsets have two editing kernels. Without
+displacement, the Web queue saves the triangle, local hit position and
+all three intersection weights. The evaluator uses the local point for
+projected UVs and transforms it to world space for graph evaluation.
+A round trip through world space can shift projected UVs. Recomputing
+the last weight from the first two can also shift interpolated UVs.
+The evaluator and trace read the same UV and tangent layout flags.
+Displaced hits retain the full shading frame because the base triangle
+cannot reproduce a microtriangle hit.
+
+Idle prefetch prepares the other traversal and its matching evaluator.
+Both RGB editing kernels include bevel support, gated by the render
+setting and material radius. This saves a separate bevel pipeline at the
+cost of more code in the shared kernels. Spectral transport still has a
+separate variant. Static vertex layouts may also need a tangent variant.
+
+Consider a fixed graph A followed by two changes to its connections, B and C.
+
+| Request | Pipeline choice |
+| --- | --- |
+| Open A | Use lean A when ready. An eligible small A runs inline. |
+| Edit A to B | If lean B is absent, select the editing pipeline when the planner requests B. A compatible queued edit reuses `main` and may compile `graphPass` for B. |
+| Edit B to C, then pause | If lean C is absent, keep using the editing kernel with C's program. The pause triggers no lean compile or speculative prefetch for C. |
+| Undo to A | Reuse lean A if its compatible variant is still cached. |
+
+Reusing the kernel can reduce compilation time at the cost of slower sampling.
+Even a small edited graph can keep using the queue. Reuse depends on
+preparation finishing and the pipeline staying cached. A different binding
+layout, transport or feature requirement can still need another `main`.
+The [GPU regression](../../tests/gpu/materialQueue.ts) counts pipeline
+creations separately from dispatches so a cached trace cannot hide a
+missing graph evaluation.
+
+### Reusing a queued scalar evaluator
+
+For a single float terminal, the Web queue can reuse an evaluator across
+edits to a chain of additions and an optional final gain. Each addition
+must consume the preceding node and a scalar parameter. The parameters
+must occupy consecutive slots at the end of the program. Folded
+parameters and shared intermediate outputs limit reuse.
+
+With runtime vertex offsets and compact hits, the evaluator reserves
+15 additions and a gain in four spare rows of the first parameter record.
+It can serve zero through 15 offsets without another compile. At 16, the
+first block becomes part of the compiled graph and a new block starts.
+The evaluator applies each offset in order, with zero for missing offsets
+and one for a missing gain. Inline, shadow and light queries continue to
+read the original parameters.
+
+Graphs that read UVs, normals or tangent frames use the shorter groups
+of up to three offsets, as do displaced hits and static vertex layouts.
+Extending the arithmetic after interpolation changed rounding in GPU
+comparisons. Edits to earlier connections or operations can still require
+a new `graphPass` even when the trace is cached.
 
 ## Interpreter tier
 
-WebGPU and native share `planGraphTiers`, the WGSL interpreter and the program
-record layout. Specialized source grows with the number of structures.
-The interpreter depends on the terminals and opcode families in use.
-Native chooses one plan at scene preparation using the default cost model
-and equal weight per material. Browser installations can also use measured
-device performance and surface usage. Native keeps the full set of structures
-and their tier assignments in the variant key.
+WebGPU and native share the WGSL interpreter and program record layout.
+Specialized source grows with the number of structures. Interpreter size
+depends on the terminals and opcode families in use. The browser can use
+measured device performance and surface usage to choose tiers. Native
+builds a fixed plan in structural key order and specializes graphs that
+exceed the bytecode limits.
 
 `buildGraphProgram` lowers validated IR into three dependency-pruned programs
 for surface, coverage and emission. Coverage includes both `opacity` and
@@ -283,7 +393,8 @@ clamps, the cap and the upgrade gate below.
 
 ### Edit-aware tiers
 
-A new structure set is first served by a variant that renders it correctly:
+Outside the [fixed surface path](#surface-evaluation), the adaptive
+planner selects a serving variant for a new set of structures.
 
 - If the installed variant still covers it, nothing compiles. Covered means
   every structure is specialized there or interpretable with its opcode
@@ -291,48 +402,40 @@ A new structure set is first served by a variant that renders it correctly:
   alpha, coat, ...) include the set's. Specialized functions keep their IDs, so
   a structure removed by the edit stays as dead code until the next upgrade, and
   new or changed structures run as interpreter programs.
-- Otherwise, after a first installation (a structural edit), the editing
-  interpreter compiles: every opcode family, every plain terminal (those that
-  change neither pipeline constants nor shared hooks) and every terminal seen in
-  the session, with the union of the old and new pipeline features. Later edits
-  then fit it. If its increment is predicted over the correct-frame budget, only
-  the set's families are used, unless a compiled prefetched editing interpreter
-  (below) covers the set.
-- On the first load, a small set whose fully specialized variant fits the
-  correct-frame budget compiles directly; otherwise the interpreter with only
-  the set's families serves it.
+- If a structural edit exceeds this coverage, the editing interpreter
+  includes every opcode family, every plain terminal (those that change
+  neither pipeline constants nor shared hooks) and every terminal seen in
+  the session. It combines the old and new pipeline features. If the extra
+  compile would exceed the correct-frame budget, the renderer limits the
+  families to those in the set unless a prefetched interpreter covers it.
+- On first load, a small set whose fully specialized variant fits the
+  correct-frame budget compiles directly. Otherwise the interpreter uses
+  only the set's families.
 
-Right after the first graph installation, the editing interpreter (with the
-installed pipeline features) also compiles once in the background, so later
-structural edits find it ready and compile nothing. It is skipped when its
-compile is predicted over the 10 s upgrade ceiling below. An edit uses it only
-once it has compiled; until then, or without it, an edit compiles as described
-above.
-This ordinary prefetch requires an installed graph: without one, its source is
-graph-free and must never be registered as a ready interpreter. Only the explicit
-universal editing variant emits interpreter code for an empty structure set.
+After installing a graph, the adaptive planner can prefetch an editing
+interpreter with the installed pipeline features if it fits the upgrade
+budget. A ready interpreter can accept compatible programs without waiting
+for a debounce. An empty scene cannot supply this interpreter.
 
-With the engine's editing prefetch, the backend's editing variant instead carries
-the universal editing interpreter: every opcode family in the surface, emission and
-opacity entries and every terminal, compiled with every graph pipeline feature
-(frames, UV1, alpha, emissive light sampling) and every lobe. It fits any
-interpretable structure set, so once it has compiled, a structural edit installs the
-new programs on it at once, without the debounce, and accumulation restarts as for
-any structure change. The set's own serving variant compiles once the scene has
-been stable for 2 s and replaces it without a restart; the upgrade policy waits for
-that. The universal shape never becomes a structure set's serving shape, and other
-variants keep compiling the installed structures' own plan. Forced tiers and
-uninterpretable structures retain the existing fallback.
+The universal editing variant can start before the scene contains graphs.
+It covers all opcode families, terminals and lobes, including the features
+needed for emission and opacity queries. When a new set fits, the renderer
+uploads the programs and restarts accumulation. Forced tiers and structures
+outside the interpreter's coverage keep their own fallback paths.
 
 ### Eager editing kernels and signature bounds
 
-D3D12 and Metal begin the eligible universal request when the rendering pipeline
-is constructed after device initialization, before a committed scene or a target
-exists. This uses the existing compile queue, with one slot reserved for a
-first-frame/edit request. A pending or ready request remains eligible if later
-calibration raises its predicted cost. Adding scene bevel to that accepted family
-remains eligible too; other new capacities and algorithm combinations pay the
-budget again.
+On D3D12 and Metal, editing prefetch starts loading the graph compiler
+at pipeline creation. It waits one submission interval (80 ms) before
+requesting a speculative universal interpreter. A fixed graph supplied
+during that interval already has an editing plan and skips this request.
+Scene compilation can start immediately. Disposing the pipeline cancels
+the timer.
+
+The compile queue reserves a slot for a first frame or edit. A pending
+or ready universal request remains eligible if later calibration raises
+its predicted cost. Adding bevel to that accepted family remains eligible
+too. Other new capacities and algorithm combinations pay the budget again.
 D3D12 retains the 30 s engine-prefetch ceiling, and Metal retains its existing
 ceiling. Additional D3D12 requests outside the eager kernel's coverage retain the
 lobe-first fallback. Unmeasured backends retain the scene-based sequence.
@@ -373,12 +476,13 @@ material, BSDF, surface-interaction, path or host buffer layout changes. Metal
 keeps its decoder and direct query shape unless explicitly enabled for a
 measurement. Vulkan keeps static vertex offsets until it is measured.
 
-Parameter, transform and visibility edits never recompile: parameters are
-material records, and tier decisions stay fixed per structure set.
+Within a compatible feature set, parameter, transform and visibility edits
+reuse the pipeline. Parameters live in material records and tier decisions
+stay fixed while the structure set is unchanged.
 
 ### Upgrades
 
-The planned final variant compiles only when the gate allows it:
+The adaptive planner starts a tier upgrade when all four conditions hold.
 
 1. The structure set has been unchanged for 2 s.
 2. Its predicted compile, including the graph-free part, is at most 10 s. A WebGPU
@@ -436,15 +540,18 @@ is Vulkan-only; graphs add no disk-cache format.
 
 `MaterialGraphState` snapshots requested and installed plans. Backend caches
 still own scheduling. Parameter/assignment changes covered by the installed
-structure set can install without compiling. A different set waits for a short
-debounce. WebGPU queues a normal async trace variant. When layout-compatible,
-the old variant and its parameter records continue tracing; installation uploads
-new records and binds the new variant together.
+structure set can install without compiling. Interactive changes to the set
+can wait for a short debounce. A ready universal interpreter or a blocking
+offline request for a fixed plan can skip that wait. When layouts match,
+WebGPU can continue tracing with the old variant and its parameter records
+until it installs the new records and pipeline together.
 
-WebGPU compiles the serving and upgrade variants through the same queue; the
-installed variant keeps tracing until the requested one is ready. Both tiers
-evaluate the same graph with identical HDR, so a tier switch of unchanged
-structures keeps accumulation; only structure or assignment changes restart it.
+WebGPU compiles serving and upgrade variants through the same queue.
+Switching tiers for unchanged structures keeps accumulation. Different
+evaluation orders can change rounding, especially in chains of procedural
+noise and arithmetic. A small HDR difference can persist in temporal
+history. Compare matched sample sequences and reset history before comparing
+steady variants. Test the transition separately to catch switching artifacts.
 
 Only a plan matching the current request can install. Validation/compile failures
 retain the successful plan and appear in the existing engine diagnostics. A

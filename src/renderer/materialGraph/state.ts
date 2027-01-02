@@ -355,7 +355,7 @@ export class MaterialGraphState {
         return features([...shape.features, ...base.structures]) === features(shape.features);
     }
     // Explicit budgets and forced tiers exercise the adaptive planner.
-    // In production only graphPass specializes the fixed surface set.
+    // A fixed surface plan can feed either graphPass or an inline lean kernel.
     private fixedSurface(structures: NormalizedGraph[]) {
         return this.interpreterAvailable && planner.tier === 'auto' && !planner.budget && structures.length > 0;
     }

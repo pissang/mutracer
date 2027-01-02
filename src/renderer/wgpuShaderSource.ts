@@ -111,19 +111,21 @@ export function allowTransmissionEdits(constants: Record<string, boolean | numbe
 // Include the viewport requirement even when transmission is temporarily
 // inactive. A retained pipeline can still support paired transmission.
 export function requireViewportGuides(constants: Record<string, boolean | number>, hasAlpha: boolean) {
-  if (constants.USE_COAT_NORMAL_FRAMES && materialQueueOptions(constants, constants.SAMPLING_PATTERN, hasAlpha)?.volume === false) {
+  if (materialQueueOptions(constants, constants.SAMPLING_PATTERN, hasAlpha)?.volume === false) {
     constants.MATERIAL_CAPABILITIES = Number(constants.MATERIAL_CAPABILITIES) | QUEUED_VIEWPORT_GUIDES;
   }
 }
 
 // Both RGB integrators can stop between intersection and material evaluation.
-export function materialQueueOptions(constants: Record<string, boolean | number>, sampling: number | boolean, hasAlpha: boolean, options: {independent?: boolean; opaque?: boolean; runtimeVertexLayout?: boolean} = {}): MaterialQueueOptions | undefined {
+export function materialQueueOptions(constants: Record<string, boolean | number>, sampling: number | boolean, hasAlpha: boolean, options: {independent?: boolean; opaque?: boolean; runtimeVertexLayout?: boolean; viewport?: boolean; lightTree?: boolean; compactHit?: boolean; hwrtIndexed?: boolean} = {}): MaterialQueueOptions | undefined {
   const volume = !!constants.HAS_VOLUMES;
   if (hasAlpha || constants.SPECTRAL || sampling !== samplingPatternCode('sobol')) return;
-  const {independent = false, opaque = false, runtimeVertexLayout = false} = options;
+  const {independent = false, opaque = false, runtimeVertexLayout = false, lightTree = false, compactHit = false, hwrtIndexed = false} = options;
   const count = Number(constants.NUM_MAPS);
   const maps = count > 0 ? {count, udim: !!constants.USE_UDIM_MAPS, independent} : undefined;
-  const paired = !opaque && !!(Number(constants.MATERIAL_CAPABILITIES) & MATERIAL_SHADER_CAPABILITIES.transmission);
+  const materialMask = Number(constants.MATERIAL_CAPABILITIES ?? 0);
+  const paired = !opaque && !!(materialMask & MATERIAL_SHADER_CAPABILITIES.transmission);
+  const viewport = options.viewport ?? !!(materialMask & QUEUED_VIEWPORT_GUIDES);
   // A cached pipeline can reactivate any map covered by its capabilities.
   const scene = Number(constants.SCENE_CAPABILITIES ?? wgpuSceneFeatureFlags(constants));
   return {volume, coatFrames: !!constants.USE_COAT_NORMAL_FRAMES, maps, medium: !!constants.HAS_MEDIUM,
@@ -132,7 +134,9 @@ export function materialQueueOptions(constants: Record<string, boolean | number>
     // Editing kernels can switch vertex layouts without a new main.
     tangent: runtimeVertexLayout || !!constants.USE_TANGENT,
     vertexColor: runtimeVertexLayout || !!constants.USE_VERTEX_COLOR,
-    guides: volume ? 'volume' : paired ? 'pair' : 'blend'};
+    guides: volume ? 'volume' : paired ? 'pair' : 'blend',
+    viewport, lightTree, compactHit,
+    ...(compactHit ? {compactVertex: {compactVertices: true, runtimeVertexLayout, hwrtIndexed, constants}} : {})};
 }
 export function wgpuShaderSource(constants: Record<string, boolean | number>, features: WGPUShaderFeatures, bake = false, sceneIntersections?: (transparentShadows: boolean) => string, pathDiagnostic = false, inputHooks?: RayTraceInputHooks): string {
   if (!constants.HAS_VOLUMES) constants = researchTransport()?.constants(constants, features) ?? constants;

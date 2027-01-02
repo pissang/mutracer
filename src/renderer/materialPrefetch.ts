@@ -1,3 +1,4 @@
+import {graphShaderKey, loadMaterialGraphRuntime} from './materialGraph/lazy.js';
 import {scheduleFrame} from '../util/frame.js';
 import {generatedTangentLayout} from './compactVertices.js';
 import {LIGHT_SHADER_CAPABILITIES, MATERIAL_SHADER_CAPABILITIES, type ShaderCapabilities} from './shaderCapabilities.js';
@@ -74,12 +75,77 @@ export function* materialEdits(scene: Constants, options: {followUp?: boolean; g
   for (const change of changes) yield {...scene, ...change};
 }
 
+// Minimal set of editing-variant complements to prewarm in Web editor mode.
+// The primary editing variant already covers surface lobes, alpha, shadow catcher,
+// emissive, and (with runtimeVertexLayout) tangent-layout changes; only enabling
+// bevel or spectral transport requires distinct kernels.
+export function* editingPrefetchEdits(scene: Constants, options: {runtimeVertexLayout?: boolean} = {}): Generator<Constants> {
+  if (!scene.HAS_BEVEL) yield {...scene, HAS_BEVEL: true};
+  if (!scene.SPECTRAL) yield {...scene, SPECTRAL: true};
+  if (!options.runtimeVertexLayout) {
+    const layout = generatedTangentLayout(scene);
+    if (layout.HAS_VERTEX_TANGENT) yield {...scene, ...layout, USE_TANGENT: true};
+  }
+}
+
+// An edited structure may need a new graphPass even when the shader cache
+// already holds its editing main. Request that pair immediately and never
+// schedule a structure-specific lean compile after the settle delay.
+export function selectEditingTrace(lean: TraceRequest, editing: TraceRequest, fallback: TraceRequest | undefined,
+  variants: ReadonlyMap<string, TraceVariant>, initialGraph: string | undefined, universal: boolean, tierChange: boolean) {
+  const ready = (r: TraceRequest) => variants.get(r.signature)?.status === 'ready';
+  if (tierChange || ready(lean) || editing.signature === lean.signature) return {chosen: lean};
+  const plan = lean.graphPlan;
+  if (plan.shape?.fixed && initialGraph !== undefined && plan.key !== initialGraph &&
+      variants.get(editing.signature)?.status !== 'failed') return {chosen: editing};
+  const covers = (r: TraceRequest) => graphShaderKey(r.graphPlan) === graphShaderKey(plan);
+  const serving = ready(editing) && (universal || covers(editing)) ? editing :
+    fallback && ready(fallback) && covers(fallback) ? fallback : undefined;
+  return serving ? {chosen: serving, leanRequest: {...lean, since: performance.now()}} : {chosen: lean};
+}
+
+export function editingPrefetchPlan<P extends {key: string; graphs: readonly unknown[]; shape?: {universal?: unknown; fixed?: unknown}}>(
+  mode: ShaderPrefetch,
+  graphPlan: P,
+  editingPlan: P | undefined,
+  scene: Constants,
+  options: {followUp?: boolean; runtimeVertexLayout?: boolean; chosenIsLean: boolean; editingRequest?: TraceRequest; leanRequest?: TraceRequest}
+) {
+  const canEdit = mode === 'editing' && (!!editingPlan?.shape?.universal || !!editingPlan?.shape?.fixed);
+  // After a structural edit the queue already serves the new program. In
+  // particular, predicting spectral transport here would compile a separate
+  // interpreter main whenever the edited program gains an opcode family.
+  const servingEdit = canEdit && graphPlan.shape?.fixed && !options.chosenIsLean && !options.leanRequest;
+  // Graph-free scenes prewarm bevel/spectral on the lighter graph-free editing kernel.
+  const plan = canEdit && !graphPlan.key ? graphPlan : (canEdit ? editingPlan! : graphPlan);
+  return {
+    editing: canEdit,
+    plan,
+    parallelism: canEdit ? 2 : undefined,
+    first: canEdit ? (options.chosenIsLean ? options.editingRequest : undefined) : (options.leanRequest ?? (options.followUp ? undefined : options.editingRequest)),
+    candidates: servingEdit ? [] : canEdit
+      ? editingPrefetchEdits({...scene}, {runtimeVertexLayout: options.runtimeVertexLayout})
+      : materialEdits({...scene}, {followUp: options.followUp, graphs: graphPlan.graphs})
+  };
+}
+
 const variantLimit = 32;
 const idleParallelism = 4;
 const followUpLimit = 2;
 // Pipeline creation front-loads work on the driver thread. Space out
 // submissions so a frame resuming mid-prefetch need not wait behind a burst.
 const launchSpacing = 80;
+
+// Give an immediately supplied scene one submission interval to select its
+// fixed graph queue. That plan cannot use the universal interpreter.
+// Scene requests still start their own preparation without waiting.
+export function scheduleEditingPrefetch(start: () => void) {
+  // Fetch the compiler immediately so the first render can share the
+  // import. The graph state handles retries and reports demand failures.
+  void loadMaterialGraphRuntime().catch(() => {});
+  const timer = setTimeout(start, launchSpacing);
+  return () => clearTimeout(timer);
+}
 
 export function trimTraceVariants(variants: Map<string, TraceVariant>, active?: TraceVariant, editing?: string) {
   // Never evict a previously used pipeline for speculative work.
@@ -99,6 +165,8 @@ interface Preparation {
   ready(inFlight: number): boolean;
   candidates: Iterable<Constants>;
   first?: TraceRequest;
+  displacement?(enabled: boolean): TraceRequest;
+  parallelism?: number;
   request(scene: Constants): TraceRequest;
   variants: Map<string, TraceVariant>;
   failed: Set<string>;
@@ -108,7 +176,13 @@ interface Preparation {
 // Finish the current scene's specialization or shared editing shader first.
 // Otherwise a busy compiler at the final frame defers that work until undo.
 function* requests(job: Preparation) {
-  if (job.first) yield job.first;
+  if (job.first) {
+    yield job.first;
+    // Displaced hits retain the complete shading frame. Warm the alternate
+    // trace and its matching evaluator before a map is added or removed.
+    if (job.displacement && job.first.runtimeVertexLayout && job.first.graphPlan.shape?.fixed)
+      yield job.displacement(!job.first.hasDisplacement);
+  }
   for (const scene of job.candidates) yield job.request(scene);
 }
 
@@ -190,8 +264,9 @@ export class MaterialPrefetch {
       clearTimeout(timer);
       if (idle !== undefined) cancelIdleCallback(idle);
     };
+    const concurrency = job.parallelism ?? idleParallelism;
     const schedule = () => {
-      if (stopped || scheduled || !this.finished || running >= idleParallelism) return;
+      if (stopped || scheduled || !this.finished || running >= concurrency) return;
       scheduled = true;
       const remaining = nextLaunch - performance.now();
       if (remaining > 0 || !job.ready(running)) {
@@ -260,7 +335,7 @@ export class MaterialPrefetch {
         launched++;
         if (followUp && launched >= followUpLimit) return complete();
         nextLaunch = performance.now() + launchSpacing;
-        if (running < idleParallelism) schedule();
+        if (running < concurrency) schedule();
         return;
       }
       this.stop();

@@ -1,4 +1,5 @@
 import {INSTANCE_VEC4_STRIDE} from '../../src/renderer/bvhAccel.js';
+import {graphSlot} from '../../src/renderer/continuationLayout.js';
 import {materialAlphaModeConstants} from '../../src/renderer/materialConstants.js';
 import {GROUP, HWRT_BINDING} from './layout.js';
 import {cameraJitterWgsl} from '../../src/renderer/wgsl/chunks/sampling.wgsl.js';
@@ -197,12 +198,15 @@ fn mtSurfaceMaterial(fallback: i32, index: vec3i, barycentric: vec3f, record: i3
   hashedCounter = savedHash;
   return material;
 }
-fn mtComplete(ray: Ray, si: ptr<function, SurfaceInteraction>, hit: MtHit) {
+fn mtComplete(ray: Ray, si: ptr<function, SurfaceInteraction>, hit: MtHit, resolvedMaterial: i32) {
   (*si).hit = false;
   if (hit.kind == 0u) { return; }
   let w2l = mtWorldToLocal(hit.instance);
   let o = (w2l * vec4f(ray.o, 1.0)).xyz;
   let d = (w2l * vec4f(ray.d, 0.0)).xyz;
+  mtCompleteAt(si, hit, o + hit.t * d, resolvedMaterial);
+}
+fn mtCompleteAt(si: ptr<function, SurfaceInteraction>, hit: MtHit, localPos: vec3f, resolvedMaterial: i32) {
   let index = mtIndices(hit.instance, hit.record);
   (*si).triangleIndex = hit.record;
   (*si).rayT = hit.t;
@@ -210,12 +214,39 @@ fn mtComplete(ray: Ray, si: ptr<function, SurfaceInteraction>, hit: MtHit) {
   let tri = mtTriangle(index);
   let normal = ${flat ? 'mtTriangleNormal(tri)' : 'hit.normal'};
   completeSurfaceInteraction(si, tri, hit.barycentric, index, hit.micro,
-    hit.instance, normal, o + hit.t * d, -1);
+    hit.instance, normal, localPos, resolvedMaterial);
 }
 fn intersectScene(ray: Ray, si: ptr<function, SurfaceInteraction>, bounces: i32, doubleSided: bool, isRefractionRay: bool, resolveCoincident: bool) {
-  let hit = mtClosest(ray, RAY_MAX_DISTANCE, -1, (*si).triangleIndex, (*si).instanceIndex, doubleSided, isRefractionRay, resolveCoincident);
+${features.materialHooks?.compactHit && flat ? `  var hit: MtHit;
+  var resolvedMat = -1;
+  if (graphReady) {
+    let h = &${graphSlot('graphLast-1u')};
+    hit.kind = 1u; hit.t = (*h).distance; hit.instance = (*h).instance; hit.record = (*h).triangle;
+    hit.barycentric = vec3f((*h).bx, (*h).by, (*h).bz); hit.micro = false;
+    mtCompleteAt(si, hit, (*h).position, (*h).material);
+    return;
+  } else {
+    hit = mtClosest(ray, RAY_MAX_DISTANCE, -1, (*si).triangleIndex, (*si).instanceIndex, doubleSided, isRefractionRay, resolveCoincident);
+${pathDiagnostic ? `    mtPathRecord(ray, (*si).albedoSampled, hit.kind != 0u, hit.instance, hit.record, hit.t, hit.barycentric, bounces, doubleSided, isRefractionRay, (*si).triangleIndex);` : ''}
+    if (hit.kind != 0u) {
+      let fallback = i32(unpackMaterialIndex(bitcast<i32>(instancesBuffer[hit.instance * 10].z)).x);
+      let matIdx = triangleMaterial(fallback, hit.record);
+      if (materialsBuffer[matIdx]._padding1 != 0.0) {
+        let w2l = mtWorldToLocal(hit.instance);
+        let localPos = (w2l * vec4f(ray.o, 1.0)).xyz + hit.t * (w2l * vec4f(ray.d, 0.0)).xyz;
+        (*si).hit = true; (*si).triangleIndex = hit.record; (*si).rayT = hit.t;
+        (*si).sourceOrder = hit.instance; (*si).instanceIndex = hit.instance;
+        (*si).materialIndex = matIdx; (*si).barycentrics = hit.barycentric.xy;
+        // Preserve the ray query's third weight and the unprojected local hit.
+        (*si).barycentricZ = hit.barycentric.z; (*si).position = localPos;
+        return;
+      }
+      resolvedMat = matIdx;
+    }
+  }
+  mtComplete(ray, si, hit, resolvedMat);` : `  let hit = mtClosest(ray, RAY_MAX_DISTANCE, -1, (*si).triangleIndex, (*si).instanceIndex, doubleSided, isRefractionRay, resolveCoincident);
 ${pathDiagnostic ? `  mtPathRecord(ray, (*si).albedoSampled, hit.kind != 0u, hit.instance, hit.record, hit.t, hit.barycentric, bounces, doubleSided, isRefractionRay, (*si).triangleIndex);` : ''}
-  mtComplete(ray, si, hit);
+  mtComplete(ray, si, hit, -1);`}
 }
 fn intersectSceneShadow(ray: Ray, lightDistance: f32, currTriangleIndex: i32,currInstanceIndex:i32) -> bool {
   let limit = min(max(lightDistance, 0.0), RAY_MAX_DISTANCE);
@@ -224,7 +255,7 @@ fn intersectSceneShadow(ray: Ray, lightDistance: f32, currTriangleIndex: i32,cur
   return mtTrace(ray, limit, true, -1, currTriangleIndex, currInstanceIndex, true, false, miss, hashedCounter).kind != 0u;
 }
 fn intersectSceneBevel(ray: Ray, si: ptr<function, SurfaceInteraction>, instanceIndex: i32, maxDistance: f32) {
-  mtComplete(ray, si, mtClosest(ray, maxDistance, instanceIndex, -1, -1, true, false, false));
+  mtComplete(ray, si, mtClosest(ray, maxDistance, instanceIndex, -1, -1, true, false, false), -1);
 }
 `;
 }

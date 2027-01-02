@@ -2,7 +2,7 @@ import {researchTransport} from './researchTransport.js';
 import {samplingPatternCode} from './sampling.js';
 
 import {materialWaveLimit, supportsSurfaceDepth, graphBytes, graphBlock, graphHeader, graphMaxMiB, WORKGROUP_SIZE,
-  graphSlotsForStride, compactGraphStride, argsBytes, bufferBytes, continuationCapacity, continuationDispatch, type VolumeContinuation} from './continuationLayout.js';
+  graphSlotsForStride, compactHitGraphStride, argsBytes, bufferBytes, continuationCapacity, continuationDispatch, type VolumeContinuation} from './continuationLayout.js';
 export {CONTINUATION_BINDING, CONTINUATION_HEADER_BYTES, CONTINUATION_BYTES, continuationCapacity, type VolumeContinuation} from './continuationLayout.js';
 
 export type TraceContinuation = VolumeContinuation | 'surface';
@@ -24,7 +24,7 @@ export function continuationMode(requested: TraceContinuation | undefined, limit
 
 export function fitsMaterialQueue(limits: GPUSupportedLimits, edge: number) {
   return limits.maxStorageBuffersPerShaderStage >= 10 && limits.maxStorageBufferBindingSize >= graphBytes &&
-    limits.maxBufferSize >= graphBytes && limits.maxComputeWorkgroupsPerDimension * edge * edge >= graphSlotsForStride(compactGraphStride);
+    limits.maxBufferSize >= graphBytes && limits.maxComputeWorkgroupsPerDimension * edge * edge >= graphSlotsForStride(compactHitGraphStride);
 }
 
 // One ticket per padded camera lane. Later waves reuse the same slots.

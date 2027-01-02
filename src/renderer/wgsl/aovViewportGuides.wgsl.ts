@@ -17,11 +17,14 @@ fn aovViewportReflectance(material: OpenPbrResolvedMaterial, cosine: f32) -> Vie
   let eta = openpbr_apply_specular_weight_to_ior(material.specularIor, material.specularWeight);
   let dielectric = 1.0 - openpbr_opaque_energy_complement(eta, alpha, cosine);
   let metallic = material.specularWeight * openpbr_metal_fresnel(cosine, base, material.specularColor);
+  let diffuseColor = mix(base, material.subsurfaceColor, material.subsurfaceWeight);
+  let diffuse = diffuseColor * (1.0 - metal) * (1.0 - material.transmissionWeight) * (1.0 - dielectric);
+  if (!HAS_COAT && !HAS_FUZZ) {
+    return ViewportReflectance(diffuse, mix(material.specularColor * dielectric, metallic, metal), material.specularRoughness);
+  }
   let coat = material.coatWeight * openpbr_coat_energy(material, cosine);
   let underCoat = (1.0 - coat) * openpbr_coat_passage(material, cosine) * openpbr_coat_passage(material, 0.667);
   let fuzz = material.fuzzWeight * openpbr_fuzz_directional_albedo(cosine, material.fuzzRoughness);
-  let diffuseColor = mix(base, material.subsurfaceColor, material.subsurfaceWeight);
-  let diffuse = diffuseColor * (1.0 - metal) * (1.0 - material.transmissionWeight) * (1.0 - dielectric);
   let substrate = mix(material.specularColor * dielectric, metallic, metal) * underCoat;
   let specular = (substrate + coat) * (1.0 - fuzz);
   let roughness = select(material.specularRoughness, material.coatRoughness, coat > openpbr_luminance(substrate));

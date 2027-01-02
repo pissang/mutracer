@@ -311,7 +311,7 @@ fn cold_target_does_not_block_scene_publication_or_preview() {
 
 #[test]
 #[ignore = "requires a real GPU; run npm run native:ci:gpu"]
-fn direct_viewport_and_ordinary_sampling_share_beauty() {
+fn direct_viewport_and_ordinary_sampling_cache_separate_variants() {
     let _lock = crate::abi_test_lock();
     let (engine, initial) = fixture();
     engine.display().set_size(32, 24).unwrap();
@@ -324,8 +324,11 @@ fn direct_viewport_and_ordinary_sampling_share_beauty() {
         .begin_with_warmup(&initial, 0)
         .unwrap();
     temporal.render_frame(ConvergeOptions::new(1)).unwrap();
+    assert_eq!(engine.diagnostics().compilations_started, warm + 1);
+    temporal.render_frame(ConvergeOptions::new(1)).unwrap();
     drop(temporal);
-    assert_eq!(engine.diagnostics().compilations_started, warm);
+    initial.converge(ConvergeOptions::new(1)).unwrap();
+    assert_eq!(engine.diagnostics().compilations_started, warm + 1);
 
     // Random needs a different beauty shader from the shared Sobol scene.
     let settings = RenderSettings {
@@ -355,7 +358,7 @@ fn direct_viewport_and_ordinary_sampling_share_beauty() {
 
     // Same camera and sample range must still select a dispatchable target.
     render.converge(input()).unwrap();
-    assert_eq!(engine.diagnostics().compilations_started, before + 1);
+    assert_eq!(engine.diagnostics().compilations_started, before + 2);
     let reference = Render::new(&engine, settings).unwrap();
     reference.converge(input()).unwrap();
     assert!(

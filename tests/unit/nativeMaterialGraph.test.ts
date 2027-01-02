@@ -11,7 +11,7 @@ import {normalizeGraph} from '../../src/renderer/materialGraph/normalize.js';
 import {flattenGraph} from '../../src/renderer/materialGraph/flatten.js';
 import {MaterialGraphState} from '../../src/renderer/materialGraph/state.js';
 import {materialGraphFixtures} from '../../native/validation/material-graph-fixtures.js';
-import {materialGraphShaderIR} from '../../src/renderer/materialGraph/specialize.js';
+import {nativeGraphFeatures} from '../../native/src/scene-shader.js';
 import {NativeMaterial,nativeMaterialConstants,refreshNativeGraph,packNativeGraphs,nativeGraphPlan,nativeGraphAffectsCausticCaster,inheritNativeGraph,seedGraphFallbacks,releaseGraphFallbacks,attachGraphFallbacks} from '../../native/src/material-graph.js';
 import {MATERIAL_FLOAT_COUNT,materialLayoutFields} from '../../src/renderer/materialLayoutSchema.js';
 
@@ -21,8 +21,11 @@ function raw(graph:ReturnType<typeof normalizeGraph>,unlit=true) {
     refreshNativeGraph(material);return material;
 }
 function author() {return new MaterialGraph({nodes:[{id:'uv',category:'texcoord',type:'vector2'},{id:'c',category:'convert',type:'color3',inputs:{in:{type:'vector2',connection:{node:'uv'}}}}],terminal:{baseColor:{node:'c'}}});}
-function queued(plan: ReturnType<typeof nativeGraphPlan>, volume = false) {
-    return materialGraphShaderIR(plan.specialized,true,plan.interpreter,true,true,[],{volume,coatFrames:true});
+function targetHooks(plan: ReturnType<typeof nativeGraphPlan>, volume = false) {
+    return nativeGraphFeatures({
+        hasAnisotropyDirections:true, hasCoatNormals:true, hasDisplacement:false,
+        hasAlpha:false, hasSceneAlpha:false, blasLayoutMask:1
+    },plan,{volume,coatFrames:true}).materialHooks!;
 }
 describe('native material graph preparation',()=>{
     it('retains graph frame and layer support only when the material can use it',()=>{
@@ -82,7 +85,7 @@ describe('native material graph preparation',()=>{
         const graph=largeSurfaceGraph(19),native=raw(normalizeGraph(graph),false);
         const plan=nativeGraphPlan([native]);
         expect(plan.specialized).toHaveLength(0);
-        expect(queued(plan,true).deferred).toBeDefined();
+        expect(targetHooks(plan,true).deferred).toBeDefined();
         const web=new OpenPBRMaterial({graph}),state=new MaterialGraphState();
         state.interpreterAvailable=true;
         state.request([web]);
@@ -94,7 +97,7 @@ describe('native material graph preparation',()=>{
     it.each([3,19])('shares a cheap neighbour with a queued surface of width %i',width=>{
         const graphs=[author(),largeSurfaceGraph(width)];
         const native=graphs.map(g=>raw(normalizeGraph(g),false)),plan=nativeGraphPlan(native);
-        expect(queued(plan).deferred).toBeDefined();
+        expect(targetHooks(plan).deferred).toBeDefined();
         expect(plan.specialized).toHaveLength(0);
         expect(plan.programs.size).toBe(2);
         const state=new MaterialGraphState();
@@ -106,19 +109,23 @@ describe('native material graph preparation',()=>{
     });
     it.each([false,true])('orders four distinct queued graphs but skips sorting three (volume=%s)',volume=>{
         const materials=[3,5,19,7].map(width=>raw(normalizeGraph(largeSurfaceGraph(width)),false));
-        expect(queued(nativeGraphPlan(materials.slice(0,3)),volume).directGraph).toBe(true);
-        const sorted=queued(nativeGraphPlan(materials),volume);
+        expect(targetHooks(nativeGraphPlan(materials.slice(0,3)),volume).directGraph).toBe(true);
+        const sorted=targetHooks(nativeGraphPlan(materials),volume);
         expect(sorted.deferred).toBeDefined();
         expect(sorted.directGraph).toBeFalsy();
     });
-    it.each([2,64,600])('compiles %i nodes in the shared surface pass',count=>{
+    it.each([2,16,17,64,600])('selects the native surface path for %i nodes',count=>{
         const graph=new MaterialGraph({nodes:Array.from({length:count},(_,i)=>({
             id:'n'+i,category:'noise3d',type:'float',
             inputs:i?{amplitude:{connection:{node:'n'+(i-1)}}}:undefined
         })),terminal:{specularRoughness:{node:'n'+(count-1)}}});
         const plan=nativeGraphPlan([raw(normalizeGraph(graph))]);
-        expect(queued(plan).directGraph).toBe(true);
-        expect(queued(plan,true).directGraph).toBe(true);
+        expect(plan.deferred).toBe(count > 16);
+        for (const volume of [false,true]) {
+            const hooks=targetHooks(plan,volume);
+            expect(!!hooks.deferred).toBe(plan.deferred);
+            if (plan.deferred) expect(hooks.directGraph).toBe(true);
+        }
     });
     it('selects shared bytecode for costly graphs and preserves both coverage terminals',()=>{
         const graph=new MaterialGraph({nodes:Array.from({length:64},(_,i)=>({
@@ -129,7 +136,7 @@ describe('native material graph preparation',()=>{
         const small=nativeGraphPlan([raw(normalizeGraph(author()))]);
         expect(small.specialized).toHaveLength(0);
         expect(small.interpreter).toBeDefined();
-        expect(queued(small).directGraph).toBe(true);
+        expect(targetHooks(small).deferred).toBeUndefined();
         const materials=[first,second],plan=nativeGraphPlan(materials);
         expect(first.graphDiagnostics).toEqual([]);
         expect(plan.programs.size).toBe(1);
@@ -144,7 +151,7 @@ describe('native material graph preparation',()=>{
         expect(packed[header+offset('roughness')]).toBe(high);
         expect(packed[header+offset('color')+1]).toBeGreaterThan(0);
     });
-    it('uses the same trace shader from first load through rewiring and scene rebuilds',()=>{
+    it('keeps inline program identity across value edits and reselects it on rewiring',()=>{
         const build=(value:number)=>raw(normalizeGraph(new MaterialGraph({
             nodes:[{id:'n',category:'constant',type:'float',inputs:{value:{value}}}],
             terminal:{specularRoughness:{node:'n'}}
@@ -160,8 +167,8 @@ describe('native material graph preparation',()=>{
         for(const material of [first,changed,rewired,rebuilt]) {
             const plan=nativeGraphPlan([material]);
             expect(plan.specialized).toHaveLength(0);
-            expect(queued(plan).graph).toEqual(queued(initial).graph);
-            expect(queued(plan).deferred).toBeDefined();
+            expect(plan.key===initial.key).toBe(material!==rewired);
+            expect(targetHooks(plan).deferred).toBeUndefined();
             const packed=packNativeGraphs(new Float32Array(MATERIAL_FLOAT_COUNT),[material],[],false,plan);
             buffers.add(packed.join(','));
         }

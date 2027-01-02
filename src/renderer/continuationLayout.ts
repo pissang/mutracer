@@ -27,13 +27,15 @@ export const graphCounters = `first: u32, repeated: atomic<u32>, fast: atomic<u3
       misses: atomic<u32>, lights: atomic<u32>, mismatch: atomic<u32>,
       bins: array<atomic<u32>, ${graphBins}>,`;
 // The material layout determines how many complete blocks fit in a binding.
-export const compactGraphStride = CONTINUATION_BYTES + 8 * 16;
+export const compactHitGraphStride = CONTINUATION_BYTES + 4 * 16;
+export const compactGraphStride = CONTINUATION_BYTES + 7 * 16;
 export const framedGraphStride = compactGraphStride + 16;
 export function graphRecordBytes(frames: boolean, fields: string[], state: GraphStateLayout = {}) {
-  return (frames ? framedGraphStride : compactGraphStride) + queuedResults(fields, frames).bytes + stateMembers(state).bytes;
+  const base = state.compactHit ? compactHitGraphStride : frames ? framedGraphStride : compactGraphStride;
+  return base + queuedResults(fields, frames, !!state.compactHit).bytes + stateMembers(state).bytes;
 }
 export const graphStride = graphRecordBytes(true, graphTerminals, {
-  guides: 'pair', medium: true, shading: true, coatNormal: true, tangent: true, vertexColor: true
+  guides: 'pair', viewport: true, lightTree: true, medium: true, shading: true, coatNormal: true, tangent: true, vertexColor: true
 });
 // The camera can hit a graph once more after its last scatter. A volume
 // walk also has its own primary query. A sharp sheet can trace both guide
@@ -98,7 +100,7 @@ export function continuationDispatch(edge: number, includeDraw = false, graph = 
       atomicStore(&q.count, valid);`;
   return /* wgsl */ `
     struct Header {${queueHeaderFields}
-      ${graph ? graphCounters + ' ' : ''}records: array<array<vec4u, ${(graph ? compactGraphStride : CONTINUATION_BYTES) / 16}>>
+      ${graph ? graphCounters + ' ' : ''}records: array<array<vec4u, ${(graph ? compactHitGraphStride : CONTINUATION_BYTES) / 16}>>
     }
     @group(0) @binding(0) var<storage, read_write> q: Header;
     @group(0) @binding(1) var<storage, read_write> args: array<u32>;

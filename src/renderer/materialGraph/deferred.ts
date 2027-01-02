@@ -1,6 +1,8 @@
+import {scalarTailShader} from './surfaceParameters.js';
 import {claimTicket, CONTINUATION_BINDING, graphBins, graphBlock, graphSlot, graphCounters, queueHeaderFields, WORKGROUP_SIZE} from '../continuationLayout.js';
 import {guideStorage} from '../wgsl/chunks/queuedGuides.wgsl.js';
-import {stateMembers, type GraphStateLayout} from './guideState.js';
+import {needsTailOriginRow, stateMembers, type GraphStateLayout} from './guideState.js';
+import {compactGraphPassDecls, compactGraphPassLoad, graphGeometryNeeds, type CompactVertexConfig} from './compactHit.js';
 import {materialBufferWgsl} from '../materialLayoutSchema.js';
 import {queuedResults, resultSlot, terminalNames} from './queuedResults.js';
 import {type GraphIR} from './ir.js';
@@ -8,6 +10,7 @@ import {type GraphIR} from './ir.js';
 // Both shaders address the same storage, including optional tangent frames.
 interface QueueLayout extends GraphStateLayout {
     splitPair?: boolean;
+    compactVertex?: CompactVertexConfig;
     frames: boolean;
     volume: boolean;
     fields: string[];
@@ -22,7 +25,11 @@ function queue(layout: QueueLayout) {
 // Keep frequent writes contiguous even when a graph only changes roughness.
 struct GraphOutput { color: vec3f, roughness: f32, }
 struct GraphHit {
-  position: vec3f, material: i32,
+${layout.compactHit ? `  position: vec3f, material: i32,
+  bx: f32, by: f32, distance: f32, source: i32,
+  pixel: u32, counter: u32, triangle: i32, instance: i32,
+  layer: i32, bz: f32,
+  ${queuedResults(fields, frames, true).members}` : `  position: vec3f, material: i32,
   normal: vec3f, bx: f32,
   uv: vec4f,
   face: vec3f, distance: f32,
@@ -30,6 +37,7 @@ struct GraphHit {
   pixel: u32, counter: u32, triangle: i32, instance: i32,
   ${frames ? 'geomT: vec3f, by: f32, geomB: vec3f, layer: i32,' : 'by: f32, layer: i32,'}
   ${queuedResults(fields, frames).members}
+  ${state.hitFields}`}
 }
 // The integrator can reconstruct the initial path without loading this state.
 struct GraphPath {
@@ -45,11 +53,10 @@ ${layout.guides === 'volume' ? `struct GraphReplay {
 }` : ''}
 struct GraphTail {
   ${state.frame}
-  origin: vec3f, maximum: f32,
-  ${state.members}
+  ${needsTailOriginRow(layout) ? 'origin: vec3f, maximum: f32,\n  ' : ''}${state.members}
   path: GraphPath,
 }
-${layout.guides === 'pair' ? guideStorage : ''}
+${layout.guides === 'pair' ? guideStorage(layout.viewport !== false) : ''}
 struct GraphBlock {
   hits: array<GraphHit, ${graphBlock}>,
   outputs: array<GraphOutput, ${graphBlock}>,
@@ -159,9 +166,23 @@ fn saveSurface(si:ptr<function,SurfaceInteraction>, layer:i32) -> bool {
   }
   graphSave = index + 1u;
   let h = &${graphSlot('index')};
-  let tail = &${graphSlot('index', 'tails')};
-  ${layout.shading ? 'if (USE_NORMAL_MAPS) { (*tail).shading = (*si).normal; }' : ''}${coat ? `
-  ${layout.coatNormal ? 'if (USE_COAT_NORMAL_MAPS) { (*tail).extra = (*si).coatNormal; }' : ''}` : ''}
+  ${layout.medium ? `let tail = &${graphSlot('index', 'tails')};` : ''}
+${layout.compactHit ? `  ${layout.medium ? `(*tail).mediumType = (*si).mediumType;
+  (*tail).extinction = (*si).mediumExtinction;
+  (*tail).scattering = (*si).mediumScattering;
+  (*tail).anisotropy = (*si).mediumAnisotropy;` : `if ((*si).mediumType != 0 || bitcast<u32>((*si).mediumAnisotropy) != 0u ||
+      !sameBits((*si).mediumExtinction,vec3f(0)) || !sameBits((*si).mediumScattering,vec3f(0))) {
+    atomicAdd(&graphQ.mismatch,1u);
+  }`}
+  (*h).pixel = rasterIndex;
+  (*h).instance = (*si).instanceIndex; (*h).triangle = (*si).triangleIndex;
+  (*h).counter = hashedCounter;
+  (*h).material = material;
+  (*h).position = (*si).position;
+  (*h).bx = (*si).barycentrics.x; (*h).by = (*si).barycentrics.y;
+  (*h).bz = (*si).barycentricZ;
+  (*h).distance = (*si).rayT; (*h).source = (*si).sourceOrder;` : `  ${layout.shading ? 'if (USE_NORMAL_MAPS) { (*h).shading = (*si).normal; }' : ''}${coat ? `
+  ${layout.coatNormal ? 'if (USE_COAT_NORMAL_MAPS) { (*h).extra = (*si).coatNormal; }' : ''}` : ''}
   // Reject a hit if a compact frame or medium cannot be reconstructed exactly.
   ${layout.medium ? `(*tail).mediumType = (*si).mediumType;
   (*tail).extinction = (*si).mediumExtinction;
@@ -183,9 +204,9 @@ ${frames ? '  (*h).geomT = (*si).geometryTangent; (*h).geomB = (*si).geometryBit
   (*h).uv = vec4f((*si).uv,(*si).uv1);
   (*h).distance = (*si).rayT; (*h).source = (*si).sourceOrder;
   (*h).face = (*si).faceNormal; (*h).shadow = (*si).shadowOffset;
-  ${layout.tangent ? 'if (USE_TANGENT) { (*tail).meshTangent = (*si).tangent; }' : ''}
+  ${layout.tangent ? 'if (USE_TANGENT) { (*h).meshTangent = (*si).tangent; }' : ''}
   (*h).bx = (*si).barycentrics.x; (*h).by = (*si).barycentrics.y;
-  ${layout.vertexColor ? 'if (USE_VERTEX_COLOR) { (*tail).vertexColor = (*si).vertexColor; }' : ''}
+  ${layout.vertexColor ? 'if (USE_VERTEX_COLOR) { (*h).vertexColor = (*si).vertexColor; }' : ''}`}
 ${volume ? `  if (layer >= 0) {
     // Camera layers precede shading, guide setup and medium transitions.
     // main reconstructs the initial bounce and surface flags on resume.
@@ -193,29 +214,29 @@ ${volume ? `  if (layer >= 0) {
   }` : ''}
   return true;
 }
-fn restoreSurface(si:ptr<function,SurfaceInteraction>) {
+fn restoreSurface(si:ptr<function,SurfaceInteraction>, ray: Ray) {
   let h = &${graphSlot('graphLast-1u')};
-  let tail = &${graphSlot('graphLast-1u', 'tails')};
+  ${layout.medium ? `let tail = &${graphSlot('graphLast-1u', 'tails')};` : ''}
   (*si).hit = true;${layout.medium ? `
   (*si).mediumType = (*tail).mediumType;
   (*si).mediumExtinction = (*tail).extinction;
   (*si).mediumScattering = (*tail).scattering;
   (*si).mediumAnisotropy = (*tail).anisotropy;` : ''}
-  (*si).instanceIndex = (*h).instance; (*si).materialIndex = (*h).material;
+${layout.compactHit ? `  intersectScene(ray, si, 0, false, false, false);` : `  (*si).instanceIndex = (*h).instance; (*si).materialIndex = (*h).material;
   (*si).triangleIndex = (*h).triangle;
   (*si).position = (*h).position; (*si).vertexNormal = (*h).normal;
 ${frames ? '  (*si).geometryTangent = (*h).geomT; (*si).geometryBitangent = (*h).geomB;' : ''}
   (*si).uv = (*h).uv.xy; (*si).uv1 = (*h).uv.zw;
   (*si).normal = (*h).normal;
-  ${layout.shading ? 'if (USE_NORMAL_MAPS) { (*si).normal = (*tail).shading; }' : ''}${coat ? `
+  ${layout.shading ? 'if (USE_NORMAL_MAPS) { (*si).normal = (*h).shading; }' : ''}${coat ? `
   (*si).coatNormal = (*h).normal;
-  ${layout.coatNormal ? 'if (USE_COAT_NORMAL_MAPS) { (*si).coatNormal = (*tail).extra; }' : ''}` : ''}
+  ${layout.coatNormal ? 'if (USE_COAT_NORMAL_MAPS) { (*si).coatNormal = (*h).extra; }' : ''}` : ''}
   (*si).rayT = (*h).distance; (*si).sourceOrder = (*h).source;
   (*si).faceNormal = (*h).face; (*si).shadowOffset = (*h).shadow;
-  ${layout.tangent ? 'if (USE_TANGENT) { (*si).tangent = (*tail).meshTangent; }' : ''}${frames ? ' (*si).directionTangent = (*h).geomT; (*si).directionBitangent = (*h).geomB;' : ''}
+  ${layout.tangent ? 'if (USE_TANGENT) { (*si).tangent = (*h).meshTangent; }' : ''}${frames ? ' (*si).directionTangent = (*h).geomT; (*si).directionBitangent = (*h).geomB;' : ''}
   (*si).barycentrics = vec2f((*h).bx,(*h).by);
   (*si).vertexColor = vec3f(1.0);
-  ${layout.vertexColor ? 'if (USE_VERTEX_COLOR) { (*si).vertexColor = (*tail).vertexColor; }' : ''}
+  ${layout.vertexColor ? 'if (USE_VERTEX_COLOR) { (*si).vertexColor = (*h).vertexColor; }' : ''}`}
 ${volume ? `  // Secondary paths restore their counter along with the path state.
   if (!graphFast) {
     hashedCounter = (*h).counter;
@@ -233,21 +254,30 @@ fn graphRequest(material: i32) -> u32 {
 `;
 }
 
-function storeResults(g: GraphIR) {
+function storeResults(g: GraphIR, tail: boolean) {
     const output = graphSlot('index', 'outputs');
-    return terminalNames(g).map(field => `${resultSlot(field, '(*h)', output)} = r.${field};`).join(' ');
+    return terminalNames(g).map(field => {
+        const value = tail ? `mx_tail(base, r.${field})` : `r.${field}`;
+        return `${resultSlot(field, '(*h)', output)} = ${value};`;
+    }).join(' ');
 }
 
-export function deferredModule(helpers: string, functions: string, structures: GraphIR[], layout: QueueLayout, direct: boolean) {
+export function deferredModule(helpers: string, functions: string, structures: GraphIR[], layout: QueueLayout, direct: boolean, tails = new Set<number>()) {
     const {frames} = layout;
-    const tangents = frames ? 'normalize((*h).geomT),normalize((*h).geomB)' : 'vec3f(1,0,0),vec3f(0,1,0)';
+    const compact = !!layout.compactHit;
+    const allNeeds = compact ? graphGeometryNeeds(structures, frames) : undefined;
+    const compactDecls = compact && allNeeds ? compactGraphPassDecls(allNeeds, layout.compactVertex ?? {compactVertices: true}, frames) : '';
+    const position = compact
+        ? '(mx_l2w(instance) * vec4f((*h).position, 1.0)).xyz' : '(*h).position';
+    const tangents = compact ? 'mx_gt,mx_gb' : frames ? 'normalize((*h).geomT),normalize((*h).geomB)' : 'vec3f(1,0,0),vec3f(0,1,0)';
     return /* wgsl */ `
 ${materialBufferWgsl()}
 @group(0) @binding(1) var<storage, read> instancesBuffer: array<vec4f>;
 @group(0) @binding(3) var<storage, read> materialsBuffer: array<MaterialBuffer>;
-${queue(layout)}
+${compactDecls}${queue(layout)}
 
 ${helpers}
+${tails.size ? scalarTailShader : ''}
 ${functions}
 @compute @workgroup_size(${WORKGROUP_SIZE},${WORKGROUP_SIZE},1)
 fn graphPass(@builtin(global_invocation_id) g: vec3u) {
@@ -267,8 +297,8 @@ ${layout.splitPair ? `  // A new guide already carries all its inputs.
   if (id <= 0 || id > ${structures.length}) { atomicAdd(&graphQ.mismatch, 1u); return; }
   let instance = (*h).instance;
 ${structures.map((graph, i) => `  if (id == ${i + 1}) {
-    let r = mx_eval_${i + 1}(base,(*h).uv.xy,(*h).uv.zw,(*h).position,(*h).normal,${tangents},mx_w2l(instance),mx_l2w(instance),MXResult());
-    ${storeResults(graph)}
+${compact ? compactGraphPassLoad(graphGeometryNeeds([graph], frames), layout.compactVertex) + '\n' : ''}    let r = mx_eval_${i + 1}(base,${compact ? `mx_uv,mx_uv1,${position},mx_n` : '(*h).uv.xy,(*h).uv.zw,(*h).position,(*h).normal'},${tangents},mx_w2l(instance),mx_l2w(instance),MXResult());
+    ${storeResults(graph, tails.has(i))}
   }`).join('\n')}
   atomicAdd(&graphQ.medium, 1u);
 }

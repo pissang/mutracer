@@ -16,7 +16,8 @@ struct GuideTask {
 }
 `;
 
-export const guideStorage = guideTask + /* wgsl */ `
+export function guideStorage(viewport = true) {
+  return guideTask + (viewport ? /* wgsl */ `
 struct GraphReflectance { diffuse: vec3f, specular: vec3f, roughness: f32 }
 struct GraphGuide {
   task: GuideTask,
@@ -28,7 +29,16 @@ struct GraphGuide {
   plane: vec3f, thickness: f32,
   current: GraphReflectance, sampled: GraphReflectance, other: GraphReflectance,
 }
-`;
+` : /* wgsl */ `
+struct GraphGuide {
+  task: GuideTask,
+  tint: vec3f, remain: f32,
+  blendAlbedo: vec3f, layer: i32,
+  blendNormal: vec3f, flags: u32,
+  ownNormal: vec3f, _pad: u32,
+}
+`);
+}
 
 export function queuedGuides(viewport: boolean) {
   return /* wgsl */ `
@@ -133,7 +143,7 @@ export function queueIntegration() {
 export const guideIntersection = /* wgsl */ `
     if (graphReady) {
       layer = guideLayer;
-      restoreSurface(si);
+      restoreSurface(si, ray);
       let h = &${graphSlot('graphLast-1u')};
       hashedCounter = (*h).counter;
     } else {

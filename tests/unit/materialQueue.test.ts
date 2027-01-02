@@ -1,7 +1,10 @@
 
 import MaterialGraph from '../../src/scene/MaterialGraph';
 import OpenPBRMaterial from '../../src/scene/OpenPBRMaterial';
-import {packSurfaceScalars} from '../../src/renderer/materialGraph/surfaceParameters';
+import {sceneGraphProgram} from '../../src/renderer/materialGraph/fixed';
+import {flattenGraph} from '../../src/renderer/materialGraph/flatten';
+import {normalizeGraph} from '../../src/renderer/materialGraph/normalize';
+import {editableSurface, editingScalarPrefix, packSurfaceOffsets, packSurfaceScalars} from '../../src/renderer/materialGraph/surfaceParameters';
 import {MATERIAL_FLOAT_COUNT, materialLayoutFields} from '../../src/renderer/materialLayoutSchema';
 import {largeSurfaceGraph} from '../fixtures/largeSurfaceGraph';
 import {materialGraphShader} from '../../src/renderer/materialGraph/shader';
@@ -100,12 +103,15 @@ describe('shared material queue', () => {
     expect(shaderCapabilitiesInclude(still, viewport)).toBe(false);
     expect(retainedShaderCapabilities(scene, viewport)).toEqual(viewport);
     for (const [overrides, alpha] of [
-      [{HAS_VOLUMES: true}, false], [{SPECTRAL: true}, false], [{USE_COAT_NORMAL_FRAMES: false}, false], [{}, true]
+      [{HAS_VOLUMES: true}, false], [{SPECTRAL: true}, false], [{}, true]
     ] as const) {
       const other = {...scene, ...overrides};
       requireViewportGuides(other, alpha);
       expect(retainedShaderCapabilities(other).MATERIAL_CAPABILITIES & QUEUED_VIEWPORT_GUIDES).toBe(0);
     }
+    const plain = {SAMPLING_PATTERN: samplingPatternCode('sobol'), USE_COAT_NORMAL_FRAMES: false};
+    requireViewportGuides(plain, false);
+    expect(retainedShaderCapabilities(plain).MATERIAL_CAPABILITIES & QUEUED_VIEWPORT_GUIDES).toBe(QUEUED_VIEWPORT_GUIDES);
   });
 
   it('reuses ordering across graph edits and retains in-flight programs', async () => {
@@ -175,7 +181,7 @@ it('reuses main across wide and narrow surface edits with a small compatible nei
   })});
   const queue = materialQueueOptions({}, samplingPatternCode('sobol'), false);
   state.request([small]);
-  expect(materialGraphShader(state.requested, false, true, [], queue).graphStride).toBe(graphRecordBytes(false, [], {guides: 'blend'}));
+  expect(materialGraphShader(state.requested, false, true, [], queue).graphStride).toBe(graphRecordBytes(false, [], {guides: 'blend', viewport: false}));
   const graph = largeSurfaceGraph(19);
   const large = new OpenPBRMaterial({graph});
   for (const width of [19, 3, 19]) {
@@ -282,6 +288,49 @@ it('keeps vectors and the following material intact across a partial scalar row'
   expect(packed).toEqual(expected);
 });
 
+it('mirrors scalar offset groups without touching the inline parameters or adjacent records', () => {
+  const graph = new MaterialGraph({
+    nodes: [{id: 'n0', category: 'noise3d', type: 'float'}],
+    terminal: {specularRoughness: {node: 'n0'}}
+  });
+  const offset = materialLayoutFields().find(field => field.name === 'emission')!.offset / 4;
+  const stride = MATERIAL_FLOAT_COUNT;
+  for (let i = 1; i <= 17; i++) {
+    const node = 'n' + i;
+    graph.setNode({id: node, category: 'add', type: 'float',
+      inputs: {in1: {connection: {node: 'n' + (i - 1)}}, in2: {value: i}}});
+    graph.setNode({id: 'gain', category: 'multiply', type: 'float',
+      inputs: {in1: {connection: {node}}, in2: {value: .5}}});
+    for (const gain of [false, true]) {
+      graph.setTerminalInput('specularRoughness', {node: gain ? 'gain' : node});
+      const ir = flattenGraph(normalizeGraph(graph));
+      const program = sceneGraphProgram(ir).program!;
+      const count = program.parameterWidths.length;
+      const packed = new Float32Array((count + 2) * stride).fill(-1);
+      for (let j = 0; j < count; j++) packed.set(ir.parameters.slice(j * 4, j * 4 + 4), (j + 1) * stride);
+      packSurfaceScalars(packed, stride, count);
+      const expected = packed.slice();
+      packSurfaceOffsets(packed, stride, program);
+      const surface = editableSurface(program);
+      const used = (i - 1) % 3 + 1;
+      const values = [0, 0, 0, gain ? .5 : 1];
+      for (let j = 0; j < used; j++) values[j] = i - used + 1 + j;
+      const slot = surface.inputs.at(-2)!;
+      expect(slot % 4).toBe(3);
+      expect(slot - 3).toBeGreaterThan(count);
+      expect(slot).toBeLessThan(count * 4);
+      expected.set(values, stride * (1 + Math.floor(slot / 4)) + offset);
+      const edit = materialLayoutFields().find(field => field.name === 'ior')!.offset / 4;
+      const tail = Array(16).fill(0);
+      for (let j = 0; j < i % 16; j++) tail[j] = i - i % 16 + j + 1;
+      tail[15] = gain ? .5 : 1;
+      expected.set(tail, stride + edit);
+      expect(editingScalarPrefix(program)!.nodes.length / 5).toBe(1 + i - i % 16);
+      expect(packed).toEqual(expected);
+    }
+  }
+});
+
 it('recompiles small graphs on operation and connection edits while keeping main', async () => {
   const state = new MaterialGraphState();
   state.interpreterAvailable = true;
@@ -332,4 +381,38 @@ it.each(['opacity', 'emissionLuminance', 'coatWeight'])('retains main for %s ari
     state.installShader(plan.shaderKey!);
   }
   expect(created).toEqual(['main', 'graphPass', 'graphPass']);
+});
+
+it('shares negative program headers between lean and queued evaluators across scalar edits', async () => {
+  const state = new MaterialGraphState();
+  state.interpreterAvailable = true;
+  const {cache, created, layout} = fixture();
+  const graph = new MaterialGraph({
+    nodes: [{id: 'n', category: 'constant', type: 'float', inputs: {value: {value: .2}}}],
+    terminal: {specularRoughness: {node: 'n'}}
+  });
+  const material = new OpenPBRMaterial({graph});
+  const offset = (name: string) => materialLayoutFields().find(field => field.name === name)!.offset / 4;
+  const packed: Float32Array[] = [];
+  for (const value of [.2, .7, .2]) {
+    graph.setInput('n', 'value', {value});
+    state.request([material]);
+    const plan = state.requested;
+    state.installShader(plan.shaderKey!);
+    const buffer = state.pack(new Float32Array(MATERIAL_FLOAT_COUNT), []);
+    const header = -buffer[offset('_padding1')];
+    expect(header).toBeGreaterThan(0);
+    expect(buffer[header * MATERIAL_FLOAT_COUNT + offset('normalMapScale')]).toBe(1);
+    packed.push(buffer);
+    for (const queue of [undefined, {volume: false, coatFrames: false}]) {
+      const hooks = materialGraphShader(plan, false, true, [], queue);
+      expect(!!hooks.deferred).toBe(!!queue);
+      const module = cache.createShaderModule({code: hooks.graph!.declarations + hooks.graph!.evaluate});
+      await cache.createComputePipelineAsync({layout, compute: {entryPoint: 'main', module}});
+      if (hooks.deferred) await requestMaterialPipelines(cache, layout, module, hooks.deferred, hooks.directGraph);
+    }
+  }
+  expect(packed[0]).not.toEqual(packed[1]);
+  expect(packed[0]).toEqual(packed[2]);
+  expect(created).toEqual(['main', 'main', 'graphPass']);
 });

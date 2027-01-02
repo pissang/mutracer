@@ -17,8 +17,7 @@ export interface SceneShader {
 export function productionShader(id: number, shader: SceneShader, split = false): Uint8Array {
   const {constants, variantFlags, isEmpty, hardware, opaqueClosest} = shader;
   const graph = split ? shader.features : nativeGraphFeatures(shader.features, shader.graphs);
-  // Ordinary and jittered samples share an entry point. Center-material and
-  // reflection queries require their own AOV records.
+  // Center-material and reflection queries require their own AOV records.
   const features = graph.centerMaterialAov || graph.radianceOutputs
     ? graph : {...nativeFrameFeatures(graph, id === RESOURCE.HWRT_SHADER), nativeAccumulation: true};
   const extra = split ? features.materialHooks?.deferred : undefined;
@@ -31,5 +30,5 @@ export function productionShader(id: number, shader: SceneShader, split = false)
 export function nativeGraphFeatures(features: Parameters<typeof wgpuShaderSource>[1], plan: NativeGraphPlan | undefined, queue?: Parameters<typeof materialGraphShaderIR>[6]): Parameters<typeof wgpuShaderSource>[1] {
   const caustics=!!features.lightTracing||!!features.photonMapping;
   return {...features, materialHooks: {...materialGraphShaderIR(plan?.specialized ?? [],
-    features.hasAnisotropyDirections || features.hasCoatNormals, plan?.interpreter, true, !caustics, features.world, queue), causticGraphFlags:caustics&&!!plan?.key}};
+    features.hasAnisotropyDirections || features.hasCoatNormals, plan?.interpreter, true, !caustics, features.world, plan?.deferred ? queue : undefined), causticGraphFlags:caustics&&!!plan?.key}};
 }

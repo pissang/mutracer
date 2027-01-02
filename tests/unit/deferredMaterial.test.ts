@@ -3,9 +3,11 @@ import {MAX_DENOISING_GUIDE_DEPTH} from '../../src/renderer/denoisingGuidePolicy
 import {expect, it, vi} from 'vitest';
 import {sameTraceInputs, traceQueryStage} from '../../src/renderer/traceCompilation';
 import {makeShaderDataDefinitions} from 'webgpu-utils';
-import {CONTINUATION_BINDING, argsBytes, graphMiB, graphMaxMiB, graphBlock, graphRecordBytes, graphSlotsForStride, graphBytes, graphCapacity, graphHeader, graphReceiptBytes, graphBins, graphStride, framedGraphStride, compactGraphStride,
+import {CONTINUATION_BINDING, argsBytes, graphMiB, graphMaxMiB, graphBlock, graphRecordBytes, graphSlotsForStride, graphBytes, graphCapacity, graphHeader, graphReceiptBytes, graphBins, graphStride, framedGraphStride, compactGraphStride, compactHitGraphStride,
   continuationDispatch, materialWaves, materialWaveLimit, resumeWidth, WORKGROUP_SIZE} from '../../src/renderer/continuationLayout';
 import {deferredModule, deferredTrace} from '../../src/renderer/materialGraph/deferred';
+import {graphGeometryNeeds} from '../../src/renderer/materialGraph/compactHit';
+import {editableResults} from '../../src/renderer/materialGraph/queuedResults';
 import {graphTerminals} from '../../src/renderer/materialGraph/ir';
 import {GPUReadbackPool} from '../../src/renderer/GPUReadbackPool.js';
 import {materialTileParts, materialReadbackBytes, MaterialReadbacks, MaterialStatus, completeMaterialQueue, pendingMaterialChecks} from '../../src/renderer/materialReceipt';
@@ -22,7 +24,7 @@ it('matches the hit buffer to both indirect dispatch layouts', () => {
     expect(graphHeader - graphReceiptBytes).toBe(graphBins * Uint32Array.BYTES_PER_ELEMENT);
     for (const [frames, fields, stride, state] of [
       [false, [], compactGraphStride, {}], [true, [], framedGraphStride, {}],
-      [true, graphTerminals, graphStride, {guides: 'pair', medium: true, ...attributes}]
+      [true, graphTerminals, graphStride, {guides: 'pair', viewport: true, lightTree: true, medium: true, ...attributes}]
     ] as const) {
       expect(graphRecordBytes(frames, [...fields], state)).toBe(stride);
       for (const volume of [false, true]) {
@@ -51,7 +53,8 @@ it('matches the hit buffer to both indirect dispatch layouts', () => {
     }
     for (const frames of [false, true]) {
       for (const fields of [['opacity'], ['opacity', 'baseWeight'], ['opacity', 'coatColor'], graphTerminals]) {
-        for (const state of [{}, {guides: 'blend'}, {guides: 'volume'}, {medium: true}, {guides: 'pair'},
+        for (const state of [{}, {guides: 'blend'}, {guides: 'blend', viewport: false}, {guides: 'volume'},
+          {guides: 'volume', lightTree: true}, {medium: true}, {guides: 'pair'}, {guides: 'pair', viewport: false},
           {coatNormal: true}, {tangent: true, vertexColor: true}, {shading: true, tangent: true, vertexColor: true}] as const) {
           const {GraphBlock} = makeShaderDataDefinitions(deferredTrace({volume: false, frames, fields, ...state}, frames)).structs;
           const stride = graphRecordBytes(frames, fields, state);
@@ -72,9 +75,10 @@ it('matches the hit buffer to both indirect dispatch layouts', () => {
     expect(graphBytes).toBe(graphHeader + graphCapacity * graphStride);
     expect(graphBytes + argsBytes).toBeLessThanOrEqual(graphMiB * 1024 * 1024);
     expect(graphBytes + argsBytes + full.GraphBlock.size).toBeGreaterThan(graphMiB * 1024 * 1024);
-    const {firstIndex, secondIndex, shading, extra} = structs.GraphTail.fields;
-    expect(firstIndex.offset).toBe(shading.offset + 12);
-    expect(secondIndex.offset).toBe(extra.offset + 12);
+    const {firstIndex, secondIndex} = structs.GraphTail.fields;
+    expect(secondIndex.offset).toBe(firstIndex.offset + 4);
+    expect(structs.GraphHit.fields.shading).toBeDefined();
+    expect(structs.GraphHit.fields.extra).toBeDefined();
     for (const draw of [false, true]) {
       const {structs} = makeShaderDataDefinitions(continuationDispatch(WORKGROUP_SIZE, draw, true));
       expect(structs.Header.fields.records.offset).toBe(graphHeader);
@@ -509,4 +513,51 @@ it('bounds the full material grid by actual binding, indirect dispatch and scrat
   const full = queue(graphStride, {}, 4096, 4096) + argsBytes;
   expect(full).toBeLessThanOrEqual(ceiling);
   expect(full + graphBlock * graphStride).toBeGreaterThan(ceiling);
+});
+
+it('reserves three waves after a single-wave transmissive frame to avoid grazing retries', async () => {
+  vi.stubGlobal('GPUBufferUsage', {COPY_DST: 1, MAP_READ: 2});
+  vi.stubGlobal('GPUMapMode', {READ: 1});
+  try {
+    const device = {createBuffer: () => ({
+      mapAsync: async () => {},
+      getMappedRange: () => new Uint32Array([64, 1, 64, 64, 0, 64, 0, 0, 64, 0, 0, 0]).buffer,
+      unmap() {}
+    })} as unknown as GPUDevice;
+    const batch = new MaterialReadbacks(new GPUReadbackPool(device, materialReadbackBytes));
+    batch.beginBatch(0, false, true);
+    batch.capture({copyBufferToBuffer() {}} as unknown as GPUCommandEncoder, {} as GPUBuffer, true);
+    batch.submitted();
+    await pendingMaterialChecks(batch.receipts);
+    expect(batch.consume()).toBe(1);
+    batch.beginBatch(0, false, true);
+    expect(batch.waveBudget).toBe(3);
+    batch.beginBatch(0, false, false);
+    expect(batch.waveBudget).toBe(1);
+  } finally { vi.unstubAllGlobals(); }
+});
+
+it('keeps exact hit weights and two scalar outputs in 64 bytes across frame and attribute layouts', () => {
+  vi.stubGlobal('GPUShaderStage', {COMPUTE: 4});
+  try {
+    const attributes = {shading: true, coatNormal: true, tangent: true, vertexColor: true, compactHit: true};
+    for (const frames of [false, true]) {
+      for (const fields of [[], ['specularWeight', 'baseWeight'], ['opacity', 'specularWeight', 'baseWeight']] as const) {
+        for (const guides of [undefined, 'blend', 'pair', 'volume'] as const) {
+          const state = {...attributes, ...(guides ? {guides} : {})};
+          const options = {volume: guides === 'volume', frames, fields: [...fields], ...state};
+          const trace = makeShaderDataDefinitions(deferredTrace(options, frames)).structs;
+          const evalMod = makeShaderDataDefinitions(deferredModule('', '', [], options, true)).structs;
+          expect(evalMod.GraphBlock).toEqual(trace.GraphBlock);
+          expect(trace.GraphHit.size).toBe(fields.length > 2 ? 80 : 64);
+          expect(trace.GraphBlock.size).toBe(graphBlock * graphRecordBytes(frames, [...fields], state));
+        }
+      }
+    }
+    expect(graphRecordBytes(true, [], {compactHit: true})).toBe(compactHitGraphStride);
+    expect(editableResults([], true, true)).toEqual(['baseColor', 'specularRoughness', 'specularWeight', 'baseWeight']);
+    expect(graphGeometryNeeds([], true)).toEqual({uv: false, normal: false, frame: false});
+  } finally {
+    vi.unstubAllGlobals();
+  }
 });

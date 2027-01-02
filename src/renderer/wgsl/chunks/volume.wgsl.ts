@@ -377,7 +377,7 @@ fn volumePrimary(ray: Ray, si: ptr<function, SurfaceInteraction>, ma: ptr<functi
   for (var layer = 0; layer < ${maxPathEvents}; layer++) {
 ${materialHooks.deferred ? `    if (graphReady) {
       layer = ${graphSlot('graphLast-1u')}.layer;
-      restoreSurface(si);
+      restoreSurface(si, queryRay);
     } else {
       intersectScene(queryRay, si, 0, false, false, layer == 0);
       if (saveSurface(si,layer)) { return; }

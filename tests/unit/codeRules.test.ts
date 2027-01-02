@@ -145,7 +145,7 @@ describe('code structure rules (AGENTS.md)', () => {
   const FILE_LINE_CAPS: Record<string, number> = {
     'native/host/src/api/render.rs': 4591,
     'native/host/src/context.rs': 3178,
-    'src/renderer/WGPURayTracePass.ts': 3052,
+    'src/renderer/WGPURayTracePass.ts': 3049,
     'native/host/src/scene.rs': 3282,
     'native/host/src/api/abi.rs': 2922,
     'native/host/src/lib.rs': 2060,
@@ -153,7 +153,7 @@ describe('code structure rules (AGENTS.md)', () => {
     'native/src/scene-core.ts': 1986,
     'native/host/src/scene_api/mod.rs': 1778,
     'src/renderer/wgsl/chunks/openPbrBsdf.wgsl.ts': 1647,
-    'src/renderer/wgsl/chunks/intersect.wgsl.ts': 1598,
+    'src/renderer/wgsl/chunks/intersect.wgsl.ts': 1596,
     'native/host/src/hardware.rs': 1545,
     'native/host/src/scene_api/abi.rs': 1536,
     'native/cli/src/materialx.rs': 1506,

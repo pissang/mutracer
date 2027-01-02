@@ -1933,7 +1933,7 @@ label: 'Render complete image', size: { width, height }, format: displayTexture.
 export function makeWGPURenderTargets(canvas: HTMLCanvasElement | OffscreenCanvas, device: GPUDevice, options: WGPURenderingPipelineOptions = {}): RenderPipeline {
   const rayTracePass = new WGPURayTracePass(device, options.materialTextures, options.pathCompaction ? 'surface' : undefined, options.lightSampling);
   rayTracePass.shaderPrefetch = options.shaderPrefetch ?? 'off';
-  rayTracePass.startEditingPrefetch();
+  const cancelPrefetch = rayTracePass.startEditingPrefetch(true);
   const traceQueue = new GPUTraceQueue(device.queue);
   const customJobs = new Set<Promise<unknown>>();
   const scratch = new ScratchPool(work => {
@@ -1944,11 +1944,11 @@ export function makeWGPURenderTargets(canvas: HTMLCanvasElement | OffscreenCanva
       .then(() => device.queue.onSubmittedWorkDone()).catch(() => {}).then(work);
   });
   const surface = scratch.get('canvas', () => new WGPUCanvasSurface(canvas, device, options.presentationFormat ?? navigator.gpu.getPreferredCanvasFormat()));
-  const renderPipeline = makeRenderPipeline(rayTracePass, () => {
-    const target = makeWGPUAccumulationTarget(canvas, device, rayTracePass, surface, scratch, customJobs, traceQueue);
-    return target;
-  }, scratch);
-  return {...renderPipeline,
+  const renderPipeline = makeRenderPipeline(rayTracePass, () =>
+    makeWGPUAccumulationTarget(canvas, device, rayTracePass, surface, scratch, customJobs, traceQueue), scratch);
+  return {
+    ...renderPipeline,
+    dispose() { cancelPrefetch?.(); renderPipeline.dispose(); },
     getOIDNBufferGuides: () => getOIDNGuidePasses(scratch, device, true)
   };
 }
