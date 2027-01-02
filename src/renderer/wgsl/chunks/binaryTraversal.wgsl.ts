@@ -1,3 +1,6 @@
+// Portions adapted from ray-tracing-renderer@0.10.15
+// (https://github.com/hoverinc/ray-tracing-renderer).
+// Copyright (c) 2019 HOVER, MIT license; see LICENSES/RayTracingRenderer-MIT.txt.
 // Search until a leaf is ready, then process its triangles together with
 // other lanes. Never advance past a leaf before its hits update tMax.
 // Keep the next BVH2 address in a scalar.
@@ -87,3 +90,24 @@ ${children('tlas')}
   // Even the root leaf starts after the two bounds records.
   if (firstRecord == 0) { break; }`;
 }
+
+export const flatIntersectCode = function () {
+  return /* wgsl */ `
+let hit = intersectTriangle(o, d, tri, maxDim, shear, tMax);
+if (!((hit.t > 0.0) & (hit.t <= tMax))) { continue; }
+let e1 = tri.p1 - tri.p0;
+let e2 = tri.p2 - tri.p0;
+// Keep the candidate normal local: a culled backface must not overwrite the
+// normal of the closest hit accepted so far.
+let candidateNormal = normalize(cross(e1, e2));
+let sideMaterialIndex = i32(unpackMaterialIndex(bitcast<i32>(insData.z)).x);
+let materialDoubleSided = materialsBuffer[sideMaterialIndex].doubleSided > 0.5;
+if (!doubleSided & !materialDoubleSided & (dot(candidateNormal, d) > 0.0)) {
+  continue;
+}
+
+candidateT = hit.t;
+candidateFaceNormal = candidateNormal;
+candidateBarycentric = hit.barycentric;
+`;
+};

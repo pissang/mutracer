@@ -633,6 +633,10 @@ impl Queue {
             {
                 usage |= wgpu::BufferUsages::COPY_SRC;
             }
+            #[cfg(all(test, target_os = "macos"))]
+            if mode == wire::SURFACE {
+                usage |= wgpu::BufferUsages::COPY_DST;
+            }
             device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some(label),
                 size: bytes as u64,

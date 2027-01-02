@@ -179,6 +179,11 @@ fn words(bytes: &[u8]) -> Cow<'_, [u32]> {
         Err(_) => Cow::Owned(bytemuck::pod_collect_to_vec(bytes)),
     }
 }
+// The probe is a single isolated native test. Its instance packet needs
+// bounds before any local geometry exists. Feed the ordinary instance packer
+// a BVH over page bounds, never a triangle BLAS or a fake triangle hit.
+#[cfg(all(test, target_os = "macos"))]
+pub(crate) static PAGE_RANGES: std::sync::Mutex<Option<Vec<usize>>> = std::sync::Mutex::new(None);
 fn build_job(data: &[u8], instances: bool) -> Result<Built> {
     if instances {
         return aabbs(&floats(data));
@@ -201,6 +206,33 @@ fn build_job(data: &[u8], instances: bool) -> Result<Built> {
         return Err("Native TinyBVH request length mismatch".into());
     }
     let positions = floats(&data[p..n]);
+    #[cfg(all(test, target_os = "macos"))]
+    if let Some(groups) = PAGE_RANGES.lock().unwrap().as_ref() {
+        assert_eq!(vertices, groups.iter().sum::<usize>());
+        assert_eq!(displacement, 0);
+        let mut boxes = vec![];
+        let mut start = 0;
+        for &count in groups {
+            let mut lo = [f32::INFINITY; 3];
+            let mut hi = [f32::NEG_INFINITY; 3];
+            for p in positions[start..start + count * 3].chunks_exact(3) {
+                for i in 0..3 {
+                    lo[i] = lo[i].min(p[i]);
+                    hi[i] = hi[i].max(p[i]);
+                }
+            }
+            start += count * 3;
+            boxes.extend_from_slice(&lo);
+            boxes.extend_from_slice(&hi);
+        }
+        let tree = aabbs(&boxes)?;
+        eprintln!(
+            "paging preparation vertices={vertices} upperBoxes={} upperBytes={} triangleBlasBuilds=0",
+            groups.len(),
+            tree.bytes.len()
+        );
+        return Ok(tree);
+    }
     let normals = floats(&data[n..idx]);
     let indices = words(&data[idx..end]);
     let ranges = floats(&data[end..]);

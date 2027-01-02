@@ -1,3 +1,4 @@
+import {probeDeclarations, probeHeader} from './pagingProbe.wgsl.js';
 import {guideState} from '../../materialGraph/guideState.js';
 import {materialCall, type MaterialShaderHooks} from '../materialShaderHooks.js';
 import {resumeWidth, graphSlot, surveyLanes, CONTINUATION_BINDING, probeGroups, probeMasks, probeWords, queueHeaderFields, type PathContinuation} from '../../continuationLayout.js';
@@ -15,7 +16,7 @@ const positiveSpan = 1 << pathFlags(false).length;
 
 export function forIntegrator(mode: PathContinuation | undefined, volume: boolean) {
   if (!mode) return undefined;
-  const surface = mode === 'surface' || mode === 'probeSurface';
+  const surface = mode === 'paged' || mode === 'surface' || mode === 'probeSurface';
   return volume === surface ? undefined : mode;
 }
 
@@ -32,8 +33,8 @@ var<private> surveyBase: u32;
 var<private> surveyBit: u32;
 `;
   return /* wgsl */ `
-${continuationRecord}struct PathQueue {${queueHeaderFields}
-  paths: array<Continuation>
+${continuationRecord}${mode === 'paged' ? probeDeclarations : ''}struct PathQueue {${queueHeaderFields}
+  ${mode === 'paged' ? probeHeader : 'paths: array<Continuation>'}
 }
 @group(3) @binding(${CONTINUATION_BINDING}) var<storage, read_write> queue: PathQueue;
 var<private> slot: u32;
@@ -113,23 +114,39 @@ export function enqueue(mode: PathContinuation, tracking = false) {
     }${rejected}`;
 }
 
+export function checkpoint() {
+  const flags = pathFlags(true).concat('sampleIgnored');
+  return `
+    shadowNumber = 0u; newPrimary = event == 0 && progress.best.complete == 0u;
+    progress.depth = depth; progress.sampling = samplingBounce; progress.bounce = bounceIndex;
+    let flags = ${flags.map((v,i) => `select(0u, ${1 << i}u, ${v})`).join(' | ')};
+    let checkpoint = Continuation(path.ray.o,path.ray.tMin,path.ray.d,path.ray.minOrder,
+      path.li,path.alpha,path.beta,path.scatteringPdf,s0,(*outAux).albedo,1.,(*outAux).normal,
+      rasterIndex,flags | (u32(event)<<16u),hashedCounter,si.triangleIndex,si.instanceIndex);
+`;
+}
+
 export function restore(mode: PathContinuation) {
   if (mode === 'probeSurface') return '  for (var event = 0; event <= eventLimit; event++) {';
   if (mode === 'probeBox') return '';
-  const surface = mode === 'surface';
+  const paged = mode === 'paged';
+  const surface = mode === 'surface' || paged;
   // Surface completeVertex advances depth after the next query. Volumes
   // advance it before enqueue, while the query still uses the prior stream.
   return /* wgsl */ `${surface ? '  var startEvent = 0;' : ''}
   if (queue.resume != 0u) {
-    let p = queue.paths[slot];
+    let p = queue.paths[slot]${paged ? '.path' : ''};${paged ? `
+    progress = queue.paths[slot].progress;
+    workDone = queue.paths[slot].work; missCounts = queue.paths[slot].misses;
+    sampleIgnored = (p.flags & ${1<<pathFlags(true).length}u) != 0u;` : ''}
     path.ray = Ray(p.origin, p.near, p.direction, p.order);
     path.li = p.li; path.alpha = p.alpha; path.beta = p.beta; path.scatteringPdf = p.pdf;
     ${pathFlags(surface).map((v,i) => `${v} = (p.flags & ${1 << i}u) != 0u;`).join('\n    ')}
     s0 = p.rng; hashedCounter = p.counter;
-    samplingBounce = ${nextDepth - 1}u; bounceIndex = samplingBounce;
+    ${paged ? 'samplingBounce = progress.sampling; bounceIndex = progress.bounce;' : `samplingBounce = ${nextDepth - 1}u; bounceIndex = samplingBounce;`}
     si.triangleIndex = p.triangle; si.instanceIndex = p.instance;
     ${surface ? `(*outAux).albedo = p.albedo; (*outAux).normal = p.normal;
-    startEvent = i32(p.flags >> 16u); depth = i32(samplingBounce);
+    startEvent = i32(p.flags >> 16u); depth = ${paged ? 'progress.depth' : 'i32(samplingBounce)'};
   }
   for (var event = startEvent; event <= eventLimit; event++) {` : `first = false; query = true; event = i32(p.flags >> 16u); depth = ${nextDepth};
   }`}`;
@@ -166,7 +183,10 @@ export function coordinates(edge: number, mode: PathContinuation, native = false
     }` : ''}
     if (slot >= atomicLoad(&queue.count)) { return; }
     ${mode === 'count' ? 'atomicAdd(&queue.resumed, 1u);' : ''}
-    let pixel = queue.paths[slot].pixel;
+    ${mode === 'paged' ? `slot = queue.paths[slot].tickets[queue.page - 1u];
+    if (queue.paths[slot].progress.requested != queue.page) { atomicAdd(&queue.overflow,1u); return; }
+    atomicAdd(&queue.resumed,1u);
+    let pixel = slot;` : 'let pixel = queue.paths[slot].pixel;'}
     let width = u32(outputSize.x);
     coord = vec2u(pixel % width, pixel / width);
   }`;

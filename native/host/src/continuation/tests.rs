@@ -858,3 +858,6 @@ fn metal_indirect_resume_matches_compute_on_odd_and_even_rasters() {
         }
     }
 }
+
+#[cfg(target_os = "macos")]
+mod paging;

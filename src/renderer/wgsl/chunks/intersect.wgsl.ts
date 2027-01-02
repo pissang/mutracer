@@ -1,7 +1,8 @@
 // Portions adapted from ray-tracing-renderer@0.10.15
 // (https://github.com/hoverinc/ray-tracing-renderer).
 // Copyright (c) 2019 HOVER, MIT license; see LICENSES/RayTracingRenderer-MIT.txt.
-import {directBlasLoop, directBlasChildren, nextInstance} from './binaryTraversal.wgsl.js';
+import {probePages, probeTriangle, loadHit, rememberHit, shadowPrefix} from './pagingProbe.wgsl.js';
+import {flatIntersectCode, directBlasLoop, directBlasChildren, nextInstance} from './binaryTraversal.wgsl.js';
 import {compactIntersectDeferWgsl, compactIntersectRestoreWgsl} from '../../materialGraph/compactHit.js';
 import {POINT_LIGHT_HIT_RADIUS} from '../../lightConstants.js';
 import {transparentShadowHit} from './transparentShadow.wgsl.js';
@@ -12,27 +13,6 @@ import { uvProjectionConstants } from '../../materialConstants.js';
 import { INSTANCE_VEC4_STRIDE } from '../../bvhAccel.js';
 import displacementWgsl from './pdm_displacement.wgsl.js';
 import { createIntersectionAlphaWgsl } from './intersectionAlpha.wgsl.js';
-
-const flatIntersectCode = function () {
-  return /* wgsl */ `
-let hit = intersectTriangle(o, d, tri, maxDim, shear, tMax);
-if (!((hit.t > 0.0) & (hit.t <= tMax))) { continue; }
-let e1 = tri.p1 - tri.p0;
-let e2 = tri.p2 - tri.p0;
-// Keep the candidate normal local: a culled backface must not overwrite the
-// normal of the closest hit accepted so far.
-let candidateNormal = normalize(cross(e1, e2));
-let sideMaterialIndex = i32(unpackMaterialIndex(bitcast<i32>(insData.z)).x);
-let materialDoubleSided = materialsBuffer[sideMaterialIndex].doubleSided > 0.5;
-if (!doubleSided & !materialDoubleSided & (dot(candidateNormal, d) > 0.0)) {
-  continue;
-}
-
-candidateT = hit.t;
-candidateFaceNormal = candidateNormal;
-candidateBarycentric = hit.barycentric;
-`;
-};
 
 function getPDMDisplacmentCode(anyHit: boolean | string) {
   return /*wgsl */ `
@@ -211,7 +191,7 @@ function getBVHTraverseCode(
   skipTriangleCode = '',
   perInstanceBounds = false,
   compactVertices = false,
-  resolveCoincident = 'resolveCoincident', directBvh2 = false, outerVars = false
+  resolveCoincident = 'resolveCoincident', directBvh2 = false, outerVars = false, paging = false
 ) {
   const closest = anyHit !== true;
   const closestCandidate = /* wgsl */ `
@@ -255,14 +235,14 @@ function getBVHTraverseCode(
       let insData = instancesBuffer[insIdx * ${INSTANCE_VEC4_STRIDE}];
       let vertexOffset = vec3i(bitcast<i32>(insData.y));
       for (var k = 0; k < primitiveCount; k++) {
-        let triangleIndex = primitiveOffset + k;
+        ${paging ? probeTriangle(anyHit === true) : `let triangleIndex = primitiveOffset + k;
         ${skipTriangleCode}
         if ((triangleIndex == currentTriangleIndex) & (insIdx == currentInstanceIndex)) {
           continue;
         }
         
         let r3 = bvhBuffer[triangleIndex];
-        let index = bitcast<vec3i>(r3.xyz) + vertexOffset;
+        let index = bitcast<vec3i>(r3.xyz) + vertexOffset;`}
         var tri = Triangle(
           vertexPosition(index.x),
           vertexPosition(index.y),
@@ -311,11 +291,12 @@ for (var traversalPass = 0; traversalPass < 2; traversalPass++) {
   nearest = queryLimit;
   tMax = queryLimit;
   isHit = false;
+  ${paging ? loadHit : ''}
 ` : ''}if (intersectBox(ray.o, bvhBuffer[0].xyz, bvhBuffer[1].xyz, worldInvD, tMax) > 0.0) {
-${nextInstance(perInstanceBounds)}
-      let insIdx = bitcast<i32>(instanceRecord.x);
+${paging ? probePages(anyHit === true) : nextInstance(perInstanceBounds)}
+      ${paging ? '' : `let insIdx = bitcast<i32>(instanceRecord.x);
       let sourceInstance = bitcast<i32>(instanceRecord.z);
-      let blasRoot = bitcast<i32>(instanceRecord.y);
+      let blasRoot = bitcast<i32>(instanceRecord.y);`}
       let insData = instancesBuffer[insIdx * ${INSTANCE_VEC4_STRIDE}];
       let w2l = mat4x4<f32>(
         instancesBuffer[insIdx * ${INSTANCE_VEC4_STRIDE} + 1],
@@ -331,8 +312,8 @@ ${nextInstance(perInstanceBounds)}
 
       let encodedBlasOffset = bitcast<u32>(insData.x);
       let blasLayout = encodedBlasOffset >> 30u;
-      let blasOffset = i32(encodedBlasOffset & 0x3fffffffu);
-      let bufferOff = rtUniform.blasOffset;
+      let blasOffset = ${paging ? '0' : 'i32(encodedBlasOffset & 0x3fffffffu)'};
+      let bufferOff = ${paging ? 'i32(mapping.x)' : 'rtUniform.blasOffset'};
 
       ${(blasLayoutMask & 8) !== 0 ? /* wgsl */ `
       if (blasLayout == 3u) {
@@ -619,6 +600,7 @@ ${directBvh2 ? directBlasChildren : /* wgsl */ `            if (d0 > d1) {
 ${closest ? /* wgsl */ `
   if (traversalPass == 1) { hashedCounter = finalHash; break; }
   if (!tied) { break; }
+  ${paging ? 'atomicAdd(&queue.overflow,1u);' : ''}
   tieLimit = tMax;
   finalHash = hashedCounter;
   hashedCounter = initialHash;
@@ -685,11 +667,11 @@ fn querySceneSoftware(ray: Ray) -> SceneQueryHit {
 
 export function createSceneIntersectionsWgsl({
   perInstanceBounds = false, compactVertices = false, hasDisplacement, hasAnisotropyDirections = true, hasCoatNormals = false, blasLayoutMask = 1,
-  materialHooks = {}, transparentShadows = false,
+  paging = false, materialHooks = {}, transparentShadows = false,
   closestName = 'intersectScene', shadowName = 'intersectSceneShadow', bevelName = 'intersectSceneBevel', closestHitHook = ''
 }: {
   perInstanceBounds?: boolean; compactVertices?: boolean; hasDisplacement: boolean; hasAnisotropyDirections?: boolean; hasCoatNormals?: boolean;
-  materialHooks?: MaterialShaderHooks; transparentShadows?: boolean; blasLayoutMask?: number; closestName?: string; shadowName?: string; bevelName?: string; closestHitHook?: string;
+  paging?: boolean; materialHooks?: MaterialShaderHooks; transparentShadows?: boolean; blasLayoutMask?: number; closestName?: string; shadowName?: string; bevelName?: string; closestHitHook?: string;
 }) {
   const directBvh2 = blasLayoutMask === 1, compact = !!(materialHooks.compactHit && !hasDisplacement);
   const closestTraverse = getBVHTraverseCode(
@@ -698,8 +680,9 @@ export function createSceneIntersectionsWgsl({
 (*si).triangleIndex = triangleIndex;
 hitTri = tri;
 hitIndex = index;
+${paging ? rememberHit : ''}
   `,
-    hasDisplacement, false, blasLayoutMask, hasAnisotropyDirections, '', perInstanceBounds, compactVertices, undefined, directBvh2, compact
+    hasDisplacement, false, blasLayoutMask, hasAnisotropyDirections, '', perInstanceBounds, compactVertices, undefined, directBvh2, compact, paging
   );
   return /* wgsl */ `// Traverse BVH, find closest triangle intersection, and return surface information
 fn ${closestName}(ray: Ray, si: ptr<function, SurfaceInteraction>, bounces: i32, doubleSided: bool, isRefractionRay: bool, resolveCoincident: bool) {
@@ -721,6 +704,7 @@ fn ${closestName}(ray: Ray, si: ptr<function, SurfaceInteraction>, bounces: i32,
 
 ${compact ? `${compactIntersectRestoreWgsl()}\n  ${closestTraverse}\n${compactIntersectDeferWgsl(compactVertices)}\n${closestHitHook}  if (isHit) { completeSurfaceInteraction(si, hitTri, hitBarycentric, hitIndex, false, hitInsIdx, hitNormal, hitPosition, resolvedMat); }` : `  ${closestTraverse}
 
+${paging ? '  if (progress.cursor != 0u) { atomicAdd(&queue.overflow,1u); } progress.best.complete = 1u;' : ''}
 ${closestHitHook}  if (isHit) {
     completeSurfaceInteraction(
       si,
@@ -823,6 +807,7 @@ ${hasAnisotropyDirections ? /* wgsl */ `
 }
 
 fn ${shadowName}(ray: Ray, lightDistance: f32, currTriangleIndex: i32, currInstanceIndex:i32) -> bool {
+  ${paging ? shadowPrefix : ''}
   if (rtUniform.isEmpty > 0) {
     return false;
   }
@@ -862,16 +847,16 @@ if (isOccluded) {
   }
 }
 if (isOccluded) {
-  ${transparentShadows ? transparentShadowHit : 'return true;'}
+  ${paging ? 'return cacheShadow(true);' : transparentShadows ? transparentShadowHit : 'return true;'}
 }
     `,
     hasDisplacement,
     true,
     blasLayoutMask,
-    hasAnisotropyDirections, '', perInstanceBounds, compactVertices, undefined, directBvh2
+    hasAnisotropyDirections, '', perInstanceBounds, compactVertices, undefined, directBvh2, false, paging
   )}
 
-  return false;
+  return ${paging ? 'cacheShadow(false)' : 'false'};
 }
 
 `;
@@ -881,14 +866,14 @@ export default function getIntersectCode({
   perInstanceBounds = false, compactVertices = false, hasDisplacement,
   hasAnisotropyDirections = true, hasCoatNormals = false, blasLayoutMask = 1,
   sceneIntersections = '', materialHooks = {},
-  queryPoints = false, transparentShadows = false
+  paging = false, queryPoints = false, transparentShadows = false
 }: {
   perInstanceBounds?: boolean; hasDisplacement: boolean;
   hasAnisotropyDirections?: boolean; hasCoatNormals?: boolean; blasLayoutMask?: number;
   sceneIntersections?: string;
   materialHooks?: MaterialShaderHooks;
   compactVertices?: boolean;
-  queryPoints?: boolean; transparentShadows?: boolean;
+  paging?: boolean; queryPoints?: boolean; transparentShadows?: boolean;
 }) {
   return /*wgsl*/ `
 
@@ -1230,9 +1215,9 @@ fn fetchAttributes(
   // Otherwise use the normal from the microtriangle
   // The exception is spherical projection, we need the original normal to project the uv. Or the case like earth has wrong normal.
   if (!isHitMicroTriangle || isSphericalProj) {
-    n0 = vertexNormal(i0);
+    ${paging ? 'n0 = progress.best.n0; n1 = progress.best.n1; n2 = progress.best.n2;' : `n0 = vertexNormal(i0);
     n1 = vertexNormal(i1);
-    n2 = vertexNormal(i2);
+    n2 = vertexNormal(i2);`}
     smoothNormal = ${smoothNormal};
     normalForSphericalProj = normalize(smoothNormal);
     if (!isHitMicroTriangle) {
@@ -1527,5 +1512,5 @@ ${createIntersectionAlphaWgsl(hasAnisotropyDirections, compactVertices, material
 
 
 
-${queryPoints ? createUnifiedSceneQuery(hasDisplacement, hasAnisotropyDirections, perInstanceBounds, compactVertices) + '\n' : ''}${sceneIntersections || createSceneIntersectionsWgsl({materialHooks, perInstanceBounds, compactVertices, hasDisplacement, hasAnisotropyDirections, hasCoatNormals, blasLayoutMask, transparentShadows})}`;
+${queryPoints ? createUnifiedSceneQuery(hasDisplacement, hasAnisotropyDirections, perInstanceBounds, compactVertices) + '\n' : ''}${sceneIntersections || createSceneIntersectionsWgsl({paging, materialHooks, perInstanceBounds, compactVertices, hasDisplacement, hasAnisotropyDirections, hasCoatNormals, blasLayoutMask, transparentShadows})}`;
 }

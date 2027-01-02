@@ -4,7 +4,7 @@ import {queuedResults} from './materialGraph/queuedResults.js';
 import {MAX_DENOISING_GUIDE_DEPTH, MAX_GUIDE_LAYERS} from './denoisingGuidePolicy.js';
 import {PATH_EVENTS_PER_BOUNCE, MAX_PATH_EVENTS_WGPU} from './pathLimits.js';
 export type VolumeContinuation = 'compact' | 'count';
-export type PathContinuation = VolumeContinuation | 'surface' | 'probeSurface' | 'probeBox';
+export type PathContinuation = VolumeContinuation | 'paged' | 'surface' | 'probeSurface' | 'probeBox';
 // Leave enough work after the split to amortize the indirect dispatch.
 export function supportsSurfaceDepth(bounces: number) { return bounces >= 6; }
 export const WORKGROUP_SIZE = 8;

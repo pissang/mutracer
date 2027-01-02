@@ -248,7 +248,7 @@ export function sceneTargetParameters(bytes: Uint8Array, token: number): Uint8Ar
       rt.views.lightSamplingTextureWidth[0]=caustics.metadata.lightWidth;
     }
     const volume = volumeTarget(configuration.variants, targetConstants, frameFeatures,
-      configuration.bounces, state.shader.singleBox, shaderId === RESOURCE.HWRT_SHADER && (!frameInputs || viewport) && !configuration.causticFlags && !raster && !radianceOutputs && !centerMaterialAov);
+      configuration.bounces, state.shader.singleBox, (!frameInputs || viewport) && !configuration.causticFlags && !raster && !radianceOutputs && !centerMaterialAov, shaderId === RESOURCE.SOFTWARE_SHADER);
     // A viewport target needs its own capture shader even without material specialization.
     const targetCapabilities = state.shader.graphs?.targetCapabilities;
     if (targetCapabilities !== undefined) targetConstants.MATERIAL_CAPABILITIES = targetCapabilities;

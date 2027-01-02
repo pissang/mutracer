@@ -99,6 +99,13 @@ impl PreparedState {
             TargetInputs::ViewportFrame => 31 | layout::viewport::CAPTURE_VARIANT as u32,
             TargetInputs::Viewport => 15 | layout::viewport::CAPTURE_VARIANT as u32,
         };
+        // Only the Metal paging test requests both survey and surface bits.
+        #[cfg(all(test, target_os = "macos"))]
+        let variants = if !hardware && volume_request == layout::continuation::SURFACE {
+            variants | layout::continuation::PROBE as u32
+        } else {
+            variants
+        };
         let mut input = settings.wire(variants | volume_request as u32)?;
         let shader = if hardware {
             res::HWRT_SHADER
@@ -171,7 +178,10 @@ impl PreparedState {
             if volume_request == 0
                 || w.u(4) != volume_request
                 || shader == 0
-                || (!hardware && volume_request != layout::continuation::MATERIAL)
+                || (!hardware
+                    && volume_request != layout::continuation::MATERIAL
+                    && !(cfg!(all(test, target_os = "macos"))
+                        && volume_request == layout::continuation::SURFACE))
             {
                 return Err("Unexpected volume target specialization".into());
             }

@@ -7,7 +7,7 @@ import type {WGPUShaderFeatures} from '../../src/renderer/wgpuShaderSource.js';
 
 // Resolve generic requests here, after normalizing zero-density volumes.
 export function volumeTarget(variants: number, constants: Record<string, boolean | number>,
-  features: WGPUShaderFeatures, bounces: number, singleBox: boolean | undefined, eligible: boolean) {
+  features: WGPUShaderFeatures, bounces: number, singleBox: boolean | undefined, eligible: boolean, software = false) {
   // The material queue carries its own path state and can also use the
   // single-box integrator without enabling compact path continuation.
   if (features.materialHooks?.deferred) {
@@ -16,7 +16,11 @@ export function volumeTarget(variants: number, constants: Record<string, boolean
   }
   // The compact continuation record cannot store the spatial MIS origin.
   if (!eligible || features.lightTree || constants.SPECTRAL || constants.SAMPLING_PATTERN !== samplingPatternCode('sobol')) return 0;
-  const request = variants & (V.BOX | V.COMPACT | V.COUNT | V.SURFACE | V.ON | V.PROBE);
+  const requested = variants & (V.BOX | V.COMPACT | V.COUNT | V.SURFACE | V.ON | V.PROBE);
+  // Ordinary software targets never request compact continuation. The native
+  // paging fixture combines two mutually exclusive modes on its test target.
+  if (software && requested !== (V.SURFACE | V.PROBE)) return 0;
+  const request = software ? V.SURFACE : requested;
   const probe = request === V.PROBE;
   let mode = request;
   if (probe || request === V.ON) {
@@ -25,7 +29,7 @@ export function volumeTarget(variants: number, constants: Record<string, boolean
   }
   if (mode === V.SURFACE) {
     if (constants.HAS_VOLUMES || features.hasAlpha || features.unifiedEditingQueries || !supportsSurfaceDepth(bounces)) return 0;
-    features.continuation = probe ? 'probeSurface' : 'surface';
+    features.continuation = software ? 'paged' : probe ? 'probeSurface' : 'surface';
   } else {
     if (!constants.HAS_VOLUMES || (mode !== V.BOX && mode !== V.COMPACT && mode !== V.COUNT)) return 0;
     if (singleBox) constants.SINGLE_VOLUME_BOX = true;
