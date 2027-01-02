@@ -30,7 +30,7 @@ async function read(source, base, dependencies) {
 }
 
 const surfaces = ['open_pbr_surface', 'standard_surface', 'gltf_pbr', 'UsdPreviewSurface'];
-const surfaceHint = `Use ${surfaces.join(', ')}. Bake unsupported graph inputs to texture maps or set uniform material properties.`;
+const surfaceHint = `Use ${surfaces.join(', ')}. Use supported graph inputs, texture maps or uniform material properties.`;
 
 function materialXDiagnostic(xml, url, materialName, shaderTag, warnings) {
   const entries = [];
@@ -146,13 +146,25 @@ export function loaders(worker, moduleUrl, dependencies) {
     if (warnings.length) throw materialXDiagnostic(xml, url, materialName, parsed.shader, warnings);
     if (parsed.graph) {
       const used = new Set(normalizeGraph(parsed.graph).nodes.map(node => node.id));
+      // Projection axes and finite differences reuse the same decoded pixels.
+      const images = new Map();
+      const samplers = new Map();
       for (const [id, reference] of parsed.images) {
         if (!used.has(id)) continue;
-        const decoded = await image(await readMaterialXAsset(reference.file, url, dependencies), false);
-        const texture = new Texture(decoded.image);
-        texture.colorSpace = reference.srgb ? 'srgb' : 'linear';
-        if (reference.wrapS) texture.wrapS = reference.wrapS;
-        if (reference.wrapT) texture.wrapT = reference.wrapT;
+        const path = new URL(reference.file, url).href;
+        if (!images.has(path)) {
+          const decoded = await image(await readMaterialXAsset(path, url, dependencies), false);
+          images.set(path, decoded.image);
+        }
+        const key = JSON.stringify([path, reference.srgb, reference.wrapS, reference.wrapT]);
+        let texture = samplers.get(key);
+        if (!texture) {
+          texture = new Texture(images.get(path));
+          texture.colorSpace = reference.srgb ? 'srgb' : 'linear';
+          if (reference.wrapS) texture.wrapS = reference.wrapS;
+          if (reference.wrapT) texture.wrapT = reference.wrapT;
+          samplers.set(key, texture);
+        }
         parsed.graph.setInput(id, 'file', {type:'filename', value:texture});
       }
     }

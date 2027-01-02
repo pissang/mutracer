@@ -5,7 +5,7 @@ import json
 import math
 import re
 import sys
-import tempfile
+from contextlib import contextmanager
 import time
 from pathlib import Path
 
@@ -16,9 +16,9 @@ sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import geometry
 import surfaces
-import bake
+import materials
+import procedural
 import mtlx
-import preview
 import reuse
 
 
@@ -28,30 +28,14 @@ def options():
     cache = parser.add_mutually_exclusive_group()
     cache.add_argument("--no-cache", action="store_true")
     cache.add_argument("--refresh-cache", action="store_true")
-    parser.add_argument("--world-size", type=int, default=2048)
     frames = parser.add_mutually_exclusive_group()
     frames.add_argument("--still-frame", default="auto")
     frames.add_argument("--frames")
-    parser.add_argument("--bake-mode", choices=["auto", "always", "colors", "never"], default="auto")
     parser.add_argument("--mtlx-mode", choices=["auto", "off"], default="auto")
-    parser.add_argument("--force-bake-materials", default="")
-    parser.add_argument("--keep-uv", action="store_true")
-    parser.add_argument("--bake-preview", action="store_true")
-    parser.add_argument("--bake-budget-mb", type=int)
-    parser.add_argument("--bake-device", choices=["project", "cpu"], default="project")
-    parser.add_argument("--bake-res", type=int, default=1024)
     parser.add_argument("--max-deform-mb", type=float, default=512)
     args = parser.parse_args(sys.argv[sys.argv.index("--") + 1:])
-    if args.bake_preview and args.bake_mode == "never":
-        parser.error("--bake-preview requires baking to be enabled")
-    if args.bake_budget_mb is not None and (not args.bake_preview or args.bake_budget_mb < 1):
-        parser.error("--bake-budget-mb requires --bake-preview and a positive size")
-    if args.bake_budget_mb is None:
-        args.bake_budget_mb = 512
-    args.force_bake_materials = {name.strip() for name in args.force_bake_materials.split(",") if name.strip()}
-    if (not 8 <= args.world_size <= 16384 or not 16 <= args.bake_res <= 16384
-            or not math.isfinite(args.max_deform_mb) or args.max_deform_mb < 0):
-        parser.error("Invalid world or bake resolution or negative deformation budget")
+    if not math.isfinite(args.max_deform_mb) or args.max_deform_mb < 0:
+        parser.error("Invalid deformation budget")
     return args
 
 
@@ -143,9 +127,7 @@ def light(obj, matrix, export, graph):
     pi = math.pi
     result = dict(name=obj.name, color=color, transform=geometry.transform(matrix, scale, True))
     if data.type == "SUN":
-        result.update(type="directional", intensity=power)
-        if data.angle > 0:
-            export.warn("UNSUPPORTED_SUN_ANGLE", obj.name, "Sun shadows use a sharp edge.")
+        result.update(type="directional", intensity=power, angularDiameter=data.angle)
     elif data.type == "AREA":
         w = max(1e-6, data.size * matrix.col[0].xyz.length * scale)
         height = data.size_y if data.shape in ("RECTANGLE", "ELLIPSE") else data.size
@@ -185,68 +167,24 @@ def light(obj, matrix, export, graph):
     return result
 
 
-def panorama(scene, export):
-    result = dict(mode="panorama", filmTransparent=scene.render.film_transparent,
-                  environment=None, background=None)
-    if not scene.world:
-        result["mode"] = "black"
-        return result
-    world = scene.world.copy()
-    temp = bpy.data.scenes.new("MuTracer World")
-    temp.world = world
-    cam = bpy.data.cameras.new("Panorama")
-    cam.type = "PANO"
-    panorama_camera = cam if hasattr(cam, "panorama_type") else cam.cycles
-    panorama_camera.panorama_type = "EQUIRECTANGULAR"
-    obj = bpy.data.objects.new(cam.name, cam)
-    temp.collection.objects.link(obj)
-    temp.camera = obj
-    obj.rotation_euler = (math.pi/2, 0, -math.pi/2)
-    r = temp.render
-    r.engine = "CYCLES"
-    temp.cycles.samples = 1
-    temp.cycles.use_denoising = False
-    r.resolution_x = export.args.world_size
-    r.resolution_y = r.resolution_x // 2
-    r.resolution_percentage = 100
-    r.image_settings.file_format = "OPEN_EXR"
-    r.image_settings.color_depth = "32"
-
-    def render():
-        with tempfile.TemporaryDirectory() as scratch:
-            r.filepath = str(Path(scratch) / "world.exr")
-            bpy.ops.render.render(scene=temp.name, write_still=True)
-            image = bpy.data.images.load(r.filepath)
-            w, h = image.size
-            data = np.empty(w*h*4, np.float32)
-            image.pixels.foreach_get(data)
-            bpy.data.images.remove(image)
-            # Blender image pixels start at the bottom. MuTracer starts at the zenith.
-            blob = data.reshape(h, w, 4)[::-1].tobytes()
-            return dict(file=export.asset("env", blob, ".f32rgba"), width=w, height=h,
-                        intensity=1, rotationY=0)
-
+@contextmanager
+def object_mode():
+    # Leave edit mode before capturing evaluated geometry. Restore the original selection afterwards.
+    layer = bpy.context.view_layer
+    active = layer.objects.active
+    mode = active.mode if active else "OBJECT"
+    selected = list(bpy.context.selected_objects)
+    if mode != "OBJECT":
+        bpy.ops.object.mode_set(mode="OBJECT")
     try:
-        tree = world.node_tree if world.use_nodes else None
-        if tree:
-            paths = [n for n in tree.nodes if n.type == "LIGHT_PATH"]
-            links = [link for n in paths for link in n.outputs["Is Camera Ray"].links]
-            if links:
-                result["background"] = dict(type="Equirect", **render())
-                zero = tree.nodes.new("ShaderNodeValue")
-                zero.outputs[0].default_value = 0
-                for link in links:
-                    tree.links.new(zero.outputs[0], link.to_socket)
-            if paths or any(n.type == "GROUP" or n.type == "OUTPUT_WORLD" and n.inputs["Volume"].is_linked
-                            for n in tree.nodes):
-                export.warn("WORLD_APPROXIMATION", world.name, "Only top-level camera-ray switches are separated.")
-        result["environment"] = render()
+        yield
     finally:
-        bpy.data.scenes.remove(temp)
-        bpy.data.objects.remove(obj)
-        bpy.data.cameras.remove(cam)
-        bpy.data.worlds.remove(world)
-    return result
+        bpy.ops.object.select_all(action="DESELECT")
+        for obj in selected:
+            obj.select_set(True)
+        layer.objects.active = active
+        if mode != "OBJECT":
+            bpy.ops.object.mode_set(mode=mode)
 
 
 class Capture(bpy.types.RenderEngine):
@@ -257,12 +195,7 @@ class Capture(bpy.types.RenderEngine):
         try:
             if depsgraph.mode != "RENDER":
                 raise RuntimeError("Expected a render dependency graph")
-            if job.measuring:
-                job.preview.observe(depsgraph)
-                if job.cameras is not None:
-                    job.cameras.append(camera(depsgraph.scene_eval, job))
-            else:
-                job.capture(depsgraph)
+            job.capture(depsgraph)
             self.end_result(self.begin_result(0, 0, 1, 1))
         except Exception as error:
             job.error = error
@@ -283,24 +216,10 @@ class Export:
         self.materials = []
         self.geometries = []
         self.ids = {}
-        self.pending = []
-        self.bake_uv = {}
-        self.volume_samples = []
-        self.sampled_volumes = False
         self.reused = 0
-        self.baked = 0
-        self.bake_passes = 0
-        self.volume_bakes = 0
-        self.corner_bakes = 0
-        self.prototype_hits = 0
-        self.resolutions = {}
-        self.preview = preview.Preview(args) if args.bake_preview else None
-        self.check_noise = (args.mtlx_mode == "auto" and args.bake_mode != "always" and any(
+        self.check_noise = (args.mtlx_mode == "auto" and any(
             mat.node_tree and any(n.type == "TEX_NOISE" for n in mat.node_tree.nodes)
             for mat in bpy.data.materials))
-        self.measuring = False
-        self.cameras = None
-        self.atlas_savings = self.bake_bytes = 0
         self.deformations = geometry.Deformations(self)
 
     def warn(self, code, target, message, hint="Compare with a Cycles reference."):
@@ -328,30 +247,10 @@ class Export:
 
     def capture(self, graph):
         self.extents = geometry.world_extents(graph) if self.check_noise else {}
-        before = len(self.warnings)
-        try:
-            self.capture_objects(graph)
-        except preview.BudgetExceeded:
-            if self.args.frames and self.cameras is None:
-                raise
-            # No Cycles passes have started. Retry with a single representative
-            # per eligible group, keeping the same budget and minimum size.
-            for mesh, *_ in self.pending:
-                bpy.data.meshes.remove(mesh, do_unlink=False)
-            self.pending.clear()
-            self.volume_samples.clear()
-            del self.warnings[before:]
-            self.reused = self.prototype_hits = 0
-            self.preview.expanded = True
-            self.capture_objects(graph)
-
-    def capture_objects(self, graph):
         scene = graph.scene_eval
         meshes, lights, volumes = [], [], []
         self.frame = dict(camera=camera(scene, self), meshes=meshes, lights=lights, volumes=volumes)
         cache, shared = {}, {}
-        if self.preview:
-            self.preview.begin_frame(graph)
         for instance in graph.object_instances:
             obj = instance.object
             if not instance.show_self or obj.hide_render:
@@ -379,77 +278,51 @@ class Export:
                 if key not in cache:
                     cache[key] = self.mesh_target(obj, graph, shared)
                 if cache[key]:
-                    meshes.append(dict(target=cache[key], key=identity, name=obj.name_full, visible=True,
+                    meshes.append(dict(cache[key], key=identity, name=obj.name_full, visible=True,
                                        transform=geometry.transform(matrix, self.scale)))
 
     def mesh_target(self, obj, graph, shared):
-        reusable = (not self.args.frames or self.cameras is not None) and preview.static_mesh(obj)
+        reusable = not self.args.frames and geometry.static_mesh(obj)
         data = obj.data.as_pointer(), obj.is_shadow_catcher
         if reusable and data in shared:
             self.reused += 1
             return shared[data]
-        plan = self.preview
-        prototype = plan.prototypes.get(obj.name_full) if plan else None
-        if prototype and prototype in plan.targets:
-            self.prototype_hits += 1
-            return plan.targets[prototype]
-        target = self.mesh(obj, graph, prototype)
-        if reusable and target and "materials" in target:
+        target = self.mesh(obj, graph)
+        if reusable and target:
             shared[data] = target
         return target
 
-    def mesh(self, obj, graph, prototype):
+    def mesh(self, obj, graph):
         mesh = obj.to_mesh(preserve_all_data_layers=True, depsgraph=graph)
         try:
             if not mesh or not mesh.polygons:
                 self.warn("EMPTY_MESH", obj.name, "No renderable faces in the evaluated geometry.")
                 return
             mats = [slot.material for slot in obj.material_slots] or [None]
-            # Keep slot indices stable, but never allocate a bake for an empty slot.
+            # Keep slot indices stable without processing unused materials.
             used = {0} if len(mats) == 1 else set(geometry.read(
                 mesh.polygons, "material_index", 1, np.int32).ravel().clip(0, len(mats)-1))
             extent = self.extents.get(obj.data.as_pointer(), math.inf)
-            items = [bake.plan(mat if i in used else None, mesh, obj.is_shadow_catcher, self, extent)
+            items = [materials.plan(mat if i in used else None, mesh, obj.is_shadow_catcher, self, extent)
                      for i, mat in enumerate(mats)]
             # Vector attributes consume both free UV channels. Replan them
-            # without that option when a neighbouring slot needs an unwrap.
-            if any(item.get("bakes") or item["maps"] for item in items):
+            # without attributes if another slot needs image coordinates.
+            if any(item["maps"] for item in items):
                 for i, item in enumerate(items):
                     if "graphVector" in item:
-                        items[i] = bake.plan(mats[i], mesh, obj.is_shadow_catcher, self, extent, attributes=False)
-            target = {"key": obj.name_full}
-            if any(item["tier"] == 3 for item in items):
-                retained_uv = None
-                if any(item.get("bakes") for item in items):
-                    retained_uv = bake.plan_uv(mesh, mats, items, self, obj.name_full, extent)
-                if self.preview:
-                    self.preview.budget.reserve(obj.name_full, bake.slot_bytes(items))
-                    if prototype:
-                        self.preview.targets[prototype] = target
-                        names = ", ".join(i["name"] for i in items if "bakes" in i or i.get("bakeCorners"))
-                        self.warn("PREVIEW_PROTOTYPE", obj.name,
-                                  f"{prototype[1]} copies share baked shading for {names}. "
-                                  "World-space patterns and normals may repeat or stretch.",
-                                  "Omit --bake-preview for independent bakes.")
-                copy = bpy.data.meshes.new_from_object(obj, preserve_all_data_layers=True, depsgraph=graph)
-                # Snapshot slot bindings now. Avoid creating thousands of material
-                # copies before the budget and sharing decisions are final.
-                bindings = [mat.original if mat else None for mat in mats]
-                self.pending.append((copy, obj.original, obj.matrix_world.copy(), bindings, items, retained_uv, target))
-            else:
-                self.commit_mesh(mesh, items, target)
-            return target
+                        items[i] = materials.plan(mats[i], mesh, obj.is_shadow_catcher, self, extent, attributes=False)
+            return self.commit_mesh(mesh, items, obj.name_full)
         finally:
             obj.to_mesh_clear()
 
-    def commit_mesh(self, mesh, items, target, uv=None, mesh_key=None):
+    def commit_mesh(self, mesh, items, key):
         for item in items:
             if "document" in item:
-                mtlx.save(item, self, int(bool(uv and not mesh.uv_layers[uv].active_render)))
-        key = target.pop("key")
+                mtlx.save(item, self)
+        target = {}
 
         def attributes():
-            return geometry.attributes(mesh, self.scale, items, self.warn, uv)
+            return geometry.attributes(mesh, self.scale, items, self.warn)
 
         if self.args.frames:
             target.update(self.deformations.store(key, attributes()))
@@ -458,10 +331,10 @@ class Export:
             if self.cache.enabled and not any(
                     k in item for item in items for k in ("attribute", "vertexColor", "graphInputs")):
                 mixes = [item.get("islandMix") for item in items]
-                mesh_key = mesh_key or reuse.mesh_digest(mesh, islands=any(mixes))
+                mesh_key = reuse.mesh_digest(mesh, islands=any(mixes))
                 if mesh_key:
-                    inputs = (mesh_key, self.scale, uv, mixes)
-            packed = self.cache.compute("geometry", inputs, lambda: geometry.pack(attributes(), self.asset))
+                    inputs = (mesh_key, self.scale, mixes)
+            packed = self.cache.compute(inputs, lambda: geometry.pack(attributes(), self.asset))
             target["geometry"] = self.register(self.geometries, packed)
         for item in items:
             item.pop("islandMix", None)
@@ -469,8 +342,9 @@ class Export:
             item.pop("graphInputs", None)
             item.pop("graphVector", None)
         target["materials"] = [self.register(self.materials, item) for item in items]
+        return target
 
-    def evaluate(self, number):
+    def sample(self, number):
         scene = self.scene
         scene.frame_set(number)
         if scene.render.engine != Capture.bl_idname:
@@ -479,32 +353,8 @@ class Export:
         bpy.ops.render.render(scene=scene.name, layer=bpy.context.view_layer.name)
         if self.error:
             raise self.error
-        if not self.measuring and self.frame is None:
+        if self.frame is None:
             raise RuntimeError(f"No render graph for frame {number}")
-        if not self.measuring:
-            scene.render.engine = "CYCLES"
-
-    def sample(self, number):
-        self.evaluate(number)
-        scene = self.scene
-        if not self.sampled_volumes:
-            for task in self.volume_samples:
-                bake.sample_volume(self, *task)
-            self.sampled_volumes = True
-        self.volume_samples.clear()
-        if self.preview:
-            self.pending.sort(key=lambda task: -self.preview.spans[task[-1]["key"]])
-        device, samples = scene.cycles.device, scene.cycles.samples
-        try:
-            if self.args.bake_device == "cpu":
-                scene.cycles.device = "CPU"
-            for task in self.pending:
-                bake.finish(self, task)
-        finally:
-            scene.cycles.device, scene.cycles.samples = device, samples
-        self.pending.clear()
-        for mesh in self.frame["meshes"]:
-            mesh.update(mesh.pop("target"))
         return self.frame
 
     def run(self):
@@ -552,38 +402,19 @@ class Export:
         output["display"] = display(scene, self)
         source = dict(file=bpy.data.filepath, blenderVersion=bpy.app.version_string,
                       unitScale=self.scale, frameStart=first, frameEnd=last, fps=fps, stillFrame=first)
-        world = None
-        if scene.world and self.preview and self.args.bake_mode == "auto" and self.args.mtlx_mode == "auto":
-            from procedural import world_graph
-            world = world_graph(scene, self)
-        if not world:
-            world = self.cache.compute("world", self.cache.world(scene), lambda: panorama(scene, self))
+        world = procedural.direct_world(scene, self)
+        engine = r.engine
         bpy.utils.register_class(Capture)
         r.use_sequencer = r.use_compositing = False
         r.use_border = False
         try:
-            if self.preview and self.args.frames:
-                # Observe the entire camera move before locking each bake size.
-                if preview.camera_only(scene):
-                    self.cameras = []
-                self.measuring = True
-                for f in range(first, last+1):
-                    self.evaluate(f)
-                self.measuring = False
-            frames = [self.sample(first)]
-            shared = self.cameras is not None
-            if not shared:
-                frames.extend(self.sample(f) for f in range(first+1, last+1))
-        except preview.BudgetExceeded as error:
-            self.warn("PREVIEW_BUDGET_EXCEEDED", scene.name, str(error), "Export stopped. Do not render stale files.")
-            self.report(dict(incomplete=True, bakedChannels=self.baked, bakeBytes=self.bake_bytes))
-            raise
+            frames = [self.sample(f) for f in range(first, last+1)]
         finally:
-            r.engine = "CYCLES"
+            r.engine = engine
             bpy.utils.unregister_class(Capture)
         if last > first:
             self.warn("STATIC_SETTINGS", scene.name, "World, volumes and display settings use the first frame.")
-        combined = geometry.combine(frames, self.cameras if shared else None)
+        combined = geometry.combine(frames)
         data = dict(version=1, source=source, output=output, world=world, materials=self.materials,
                     geometries=self.geometries, **combined)
         meshes = data["meshes"]
@@ -591,16 +422,11 @@ class Export:
             self.warn("NO_RENDERABLE_MESH", scene.name, "The native worker requires at least one surface mesh.",
                       "Check render visibility and the active view layer.")
         stats = dict(meshCount=len(meshes), instanceCount=len(frames[0]["meshes"]),
-                     sharedMeshHits=self.reused, bakedChannels=self.baked, cornerBakes=self.corner_bakes,
-                     bakePasses=self.bake_passes, volumeBakes=self.volume_bakes,
-                     staticPreviewFrames=len(self.cameras) if shared else 0,
-                     prototypeHits=self.prototype_hits, atlasSavings=self.atlas_savings,
-                     bakeBytes=self.bake_bytes, bakeResolutions=self.resolutions,
+                     sharedMeshHits=self.reused,
                      deformBytes=self.deformations.used, lightCount=len(data["lights"]),
                      triangles=sum(self.geometries[m["geometry"]]["indexCount"]//3 for m in frames[0]["meshes"]),
                      tier1Count=sum(m["tier"] == 1 for m in self.materials),
-                     tier2Count=sum(m["tier"] == 2 for m in self.materials),
-                     tier3BakedCount=sum(m["tier"] == 3 for m in self.materials))
+                     tier2Count=sum(m["tier"] == 2 for m in self.materials))
         manifest = json.dumps(data, indent=2, allow_nan=False).encode()
         stats.update(bytes=len(manifest)+sum(self.assets.values()), seconds=time.monotonic()-start)
         self.report(stats)
@@ -616,5 +442,5 @@ job = Export(options())
 # Publish a loadable scene last. An interrupted revision must not look complete.
 (job.root / "blender-scene.json").unlink(missing_ok=True)
 job.report(dict(incomplete=True))
-with bake.object_mode():
+with object_mode():
     job.run()

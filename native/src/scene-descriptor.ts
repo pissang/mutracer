@@ -393,6 +393,8 @@ export class NativeSceneEncoder {
                 ls.f[o + L.SPREAD_OR_OUTER] = light.spread;
                 ls.u[o + L.TEXTURE] = light.texture ? textureId(light.texture as Texture) + 1 : 0;
             }
+            if (light.type === 'DirectionalLight')
+                ls.f[o + L.SIZE] = light.angularDiameter;
             if (light.type === 'SphereLight' || light.type === 'SpotLight')
                 ls.f[o + L.SIZE] = light.radius;
             if (light.type === 'DiskLight' || light.type === 'CylinderLight') {

@@ -10,6 +10,19 @@ import {
 /** `sharedGraphEmission`: graph emission comes from the integrator's shared graph site
  * (`mx_vertex`), which evaluates each NEE candidate's light point in advance. */
 export function createSampleLightWgsl(instanceIndices=false, graphEmission=false, sharedGraphEmission=false, lightTree=false, environment=false) { return /*wgsl */ `
+fn light_sample_cone(axis: vec3f, randomV2: vec2f, oneMinusCosThetaMax: f32) -> vec3f {
+  let oneMinusCosTheta = randomV2.x * oneMinusCosThetaMax;
+  let cosTheta = 1.0 - oneMinusCosTheta;
+  let sinTheta = sqrt(max(0.0, oneMinusCosTheta * (2.0 - oneMinusCosTheta)));
+  let azimuth = TWOPI * randomV2.y;
+  var tangent: vec3f;
+  var bitangent: vec3f;
+  sampling_orthonormal_basis(axis, &tangent, &bitangent);
+  return axis * cosTheta
+    + tangent * (sinTheta * cos(azimuth))
+    + bitangent * (sinTheta * sin(azimuth));
+}
+
 fn light_sample_sphere(light: Light, scatterPos: vec3f, randomV2: vec2f, lightSample: ptr<function, LightSampleRec>) {
   let centerOffset = light.position - scatterPos;
   let centerDistance = length(centerOffset);
@@ -60,16 +73,7 @@ fn light_sample_sphere(light: Light, scatterPos: vec3f, randomV2: vec2f, lightSa
     // Rationalize 1 - cos(thetaMax): subtracting nearly equal f32 values
     // quantizes small emitters' solid angles into visible irradiance bands.
     let oneMinusCosThetaMax = sinThetaMaxSquared / (1.0 + cosThetaMax);
-    let oneMinusCosTheta = randomV2.x * oneMinusCosThetaMax;
-    let cosTheta = 1.0 - oneMinusCosTheta;
-    let sinTheta = sqrt(max(0.0, oneMinusCosTheta * (2.0 - oneMinusCosTheta)));
-    let azimuth = TWOPI * randomV2.y;
-    var tangent: vec3f;
-    var bitangent: vec3f;
-    sampling_orthonormal_basis(sphereAxis, &tangent, &bitangent);
-    sampledDirection = sphereAxis * cosTheta
-      + tangent * (sinTheta * cos(azimuth))
-      + bitangent * (sinTheta * sin(azimuth));
+    sampledDirection = light_sample_cone(sphereAxis, randomV2, oneMinusCosThetaMax);
     (*lightSample).pdf = 1.0 / max(
       TWOPI * oneMinusCosThetaMax,
       1e-8
@@ -199,11 +203,19 @@ fn light_sample_cylinder(light: Light, shadingPoint: vec3f, samplePoint: vec2f, 
 
 fn light_sample_directional(
   light: Light,
+  samplePoint: vec2f,
   result: ptr<function, LightSampleRec>
 ) {
-  (*result).direction = normalize(-light.u);
+  let axis = normalize(-light.u);
+  // Uniform solid angle. Fold the cone PDF into emission since directional
+  // lights have no BSDF hit strategy. Mean axial cosine is (1 + cos(radius))/2.
+  let width = light.radiusOrSpread;
+  (*result).direction = axis;
+  if (width > 0.0) {
+    (*result).direction = light_sample_cone(axis, samplePoint, width);
+  }
   (*result).normal = -(*result).direction;
-  (*result).emission = light.emission;
+  (*result).emission = light.emission / (1.0 - 0.5 * width);
   (*result).dist = INF;
   (*result).pdf = 1.0;
   (*result).isDelta = true;
@@ -241,7 +253,7 @@ fn sampleAnalyticLight(
     return;
   }
   if (HAS_SCENE_DIRECTIONAL_LIGHT && lightType == DIRECTIONAL_LIGHT) {
-    light_sample_directional(light, result);
+    light_sample_directional(light, samplePoint, result);
     return;
   }
   if (HAS_SCENE_DISK_LIGHT && lightType == DISK_LIGHT) {

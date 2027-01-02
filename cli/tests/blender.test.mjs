@@ -134,7 +134,7 @@ async function exportScene(cwd, ...options) {
   const state = 'from bpy import context as c; print("Selection",c.mode,c.object,sorted(o.name for o in c.selected_objects))';
   const {stdout} = await run(blender,['-b','--disable-autoexec','panel.blend','--python-exit-code','1',
     '--python-expr',state,'-P',join(assets,'export.py'),'--python-expr',state,
-    '--','--out','exported','--world-size','64','--bake-res','64',...options],{cwd});
+    '--','--out','exported',...options],{cwd});
   const selection = stdout.match(/^Selection .*/gm);
   assert.equal(selection?.length,2);
   assert.equal(selection[0],selection[1]);
@@ -142,12 +142,36 @@ async function exportScene(cwd, ...options) {
   return {data:await json('blender-scene'),report:await json('report')};
 }
 
+test('Blender export keeps source UVs and the saved edit selection for unsupported channels',
+  {skip:!blender}, async t => {
+    const cwd = await project(t);
+    await generate(cwd,`
+p.hide_viewport=False
+t.links.new(t.nodes.new("ShaderNodeAmbientOcclusion").outputs[0],n.inputs["Base Color"])
+bpy.ops.object.select_all(action="DESELECT")
+p.select_set(True)
+bpy.context.view_layer.objects.active=p
+bpy.ops.object.mode_set(mode="EDIT")
+bpy.ops.wm.save_as_mainfile(filepath="panel.blend")
+`);
+    const {data,report} = await exportScene(cwd);
+    assert.deepEqual(data.materials[0].maps,{});
+    assert.ok(report.warnings.some(w=>w.code==='UNSUPPORTED_SURFACE' && w.message.includes('Base Color')));
+    const geo = data.geometries[0];
+    assert.equal(geo.attributes.uv1,undefined);
+    const {offset,length} = geo.attributes.uv;
+    const bytes = await readFile(join(cwd,'exported',geo.file));
+    const uv = Array.from({length},(_,i)=>bytes.readFloatLE(offset+i*4));
+    assert.deepEqual([...new Set(uv)].sort(),[0,1]);
+  });
+
 test('render graph exports procedural, normal and HDR channels and guards deformation size',
   {skip:!blender}, async t => {
     const cwd = await project(t);
     await generate(cwd,`
 p.hide_viewport=False
 noise=t.nodes.new("ShaderNodeTexNoise")
+t.links.new(t.nodes.new("ShaderNodeNewGeometry").outputs["Position"],noise.inputs["Vector"])
 bump=t.nodes.new("ShaderNodeBump")
 t.links.new(noise.outputs[0],bump.inputs["Height"])
 t.links.new(bump.outputs[0],n.inputs["Normal"])
@@ -169,13 +193,12 @@ bpy.ops.wm.save_as_mainfile(filepath="panel.blend")
     assert.ok(report.warnings.some(w=>w.code==='LARGE_DEFORM_CACHE'));
     assert.deepEqual(data.lights[0].tracks.intensity.map(x=>Math.round(x/data.lights[0].intensity)),[1,2]);
     const {maps,tier} = data.materials[0];
-    assert.equal(tier,3);
-    assert.ok(maps.map.file.endsWith('.png'));
-    for (const key of ['normalMap','emissiveMap']) {
-      const bytes = await readFile(join(cwd,'exported',maps[key].file));
-      assert.equal(bytes.length,64*64*16);
-      if (key==='emissiveMap') assert.ok(bytes.readFloatLE(32*65*16)>1);
-    }
+    assert.equal(tier,2);
+    assert.deepEqual(maps,{});
+    const {loaders} = await runtimeFor(cwd);
+    const url = pathToFileURL(join(cwd,'scene.mjs'));
+    const {graph} = await loaders(null,url,new Map()).materialX(new URL('exported/'+data.materials[0].mtlx,url));
+    assert.ok(graph.terminal.normal && graph.terminal.baseColor && graph.terminal.emissionColor);
   });
 
 async function compareCycles(t, cwd, points=[[48,48]]) {
@@ -316,92 +339,6 @@ bpy.ops.wm.save_as_mainfile(filepath="panel.blend")
     if (native) await compareCycles(t,cwd);
   });
 
-test('AO baking ignores the saved edit selection and retains occlusion by nearby objects',
-  {skip:!blender}, async t => {
-    const cwd = await project(t);
-    await generate(cwd,`
-p.hide_viewport=False
-p.scale.x=1
-ao=t.nodes.new("ShaderNodeAmbientOcclusion")
-ao.inputs["Distance"].default_value=.2
-t.links.new(ao.outputs["AO"],n.inputs["Emission Color"])
-n.inputs["Emission Strength"].default_value=1
-bpy.ops.mesh.primitive_cube_add(size=.4, location=(-.25,0,.21))
-p.select_set(True)
-bpy.ops.object.mode_set(mode="EDIT")
-bpy.ops.wm.save_as_mainfile(filepath="panel.blend")
-`);
-    const {data} = await exportScene(cwd,'--keep-uv');
-    const panel = data.materials.find(mat=>mat.name==='Panel');
-    const bytes = await readFile(join(cwd,'exported',panel.maps.emissiveMap.file));
-    const sample = x => bytes.readFloatLE((32*64+x)*16);
-    assert.ok(sample(16)<.15, 'covered side should be dark');
-    assert.ok(sample(48)>.95, 'exposed side should be bright');
-  });
-
-test('mixed direct and baked slots retain face assignments and independent image targets',
-  {skip:!blender}, async t => {
-    const cwd = await project(t);
-    await generate(cwd,`
-p.hide_viewport=False
-p.data.clear_geometry()
-p.data.from_pydata([(x,y,0) for x in range(4) for y in range(2)],[],
-                   [(i,i+2,i+3,i+1) for i in (0,2,4)])
-for i in (1,2):
-    mat=m.copy()
-    graph=mat.node_tree
-    value=graph.nodes.new("ShaderNodeValue")
-    value.outputs[0].default_value=i*2
-    graph.links.new(value.outputs[0],graph.nodes["Principled BSDF"].inputs["Emission Strength"])
-    p.data.materials.append(mat)
-    p.data.polygons[i].material_index=i
-bpy.ops.wm.save_as_mainfile(filepath="panel.blend")
-`);
-    const {data} = await exportScene(cwd,'--mtlx-mode','off');
-    const mesh = data.meshes[0];
-    const mats = mesh.materials.map(id=>data.materials[id]);
-    assert.deepEqual(mats.map(m=>m.tier),[1,3,3]);
-    const geo = data.geometries[mesh.geometry];
-    const bytes = await readFile(join(cwd,'exported',geo.file));
-    const {indices,materialIndex} = geo.attributes;
-    const slots = Array.from({length:indices.length}, (_,i) =>
-      bytes.readInt32LE(materialIndex.offset+4*bytes.readUInt32LE(indices.offset+4*i)));
-    assert.deepEqual(slots,[0,1,2].flatMap(index=>Array(6).fill(index)));
-    for (const index of [1,2]) {
-      const pixels = await readFile(join(cwd,'exported',mats[index].maps.emissiveMap.file));
-      let peak = 0;
-      for (let offset=0;offset<pixels.length;offset+=16) peak = Math.max(peak,pixels.readFloatLE(offset));
-      assert.ok(Math.abs(peak-index*2)<.001);
-    }
-  });
-
-test('baked displacement retains signed heights and values above one', {skip:!blender}, async t => {
-  const cwd = await project(t);
-  await generate(cwd,`
-uv=t.nodes.new("ShaderNodeTexCoord")
-sep=t.nodes.new("ShaderNodeSeparateXYZ")
-height=t.nodes.new("ShaderNodeMath")
-height.operation="MULTIPLY_ADD"
-height.inputs[1].default_value=2
-height.inputs[2].default_value=-.25
-disp=t.nodes.new("ShaderNodeDisplacement")
-t.links.new(uv.outputs["UV"],sep.inputs[0])
-t.links.new(sep.outputs["X"],height.inputs[0])
-t.links.new(height.outputs[0],disp.inputs["Height"])
-t.links.new(disp.outputs[0],t.get_output_node("CYCLES").inputs["Displacement"])
-bpy.ops.wm.save_as_mainfile(filepath="panel.blend")
-`);
-  const {data} = await exportScene(cwd,'--keep-uv');
-  const map = data.materials[0].maps.displacementMap;
-  assert.equal(map.colorSpace,'linear');
-  const pixels = await readFile(join(cwd,'exported',map.file));
-  assert.equal(pixels.length,64*64*16);
-  for (const x of [2,32,60]) {
-    const sample = pixels.readFloatLE((32*64+x)*16);
-    assert.ok(Math.abs(sample-((x+.5)/32-.25))<.001, `height at ${x} was ${sample}`);
-  }
-});
-
 test('MaterialX keeps rotated UVs, packed ORM channels and Mix Color aligned with Cycles',
   {skip:!blender}, async t => {
     const cwd = await project(t);
@@ -464,11 +401,9 @@ bpy.ops.wm.save_as_mainfile(filepath="panel.blend")
     assert.equal(material.doubleSided,true);
     assert.equal(material.specularWeight,0);
     if (native) await compareCycles(t,cwd,[[32,32],[64,32],[32,64],[64,64]]);
-    for (const flags of [['--mtlx-mode','off'],['--force-bake-materials','Panel']]) {
-      const baked = await exportScene(cwd,...flags);
-      assert.equal(baked.data.materials[0].tier,3);
-      assert.equal(baked.report.stats.tier2Count,0);
-    }
+    const direct = await exportScene(cwd,'--mtlx-mode','off');
+    assert.equal(direct.data.materials[0].tier,1);
+    assert.equal(direct.report.stats.tier2Count,0);
   });
 
 // The exporter plans only slots referenced by evaluated faces.
@@ -553,7 +488,6 @@ s.collection.objects.link(copy)
 bpy.ops.wm.save_as_mainfile(filepath="panel.blend")
 `);
     const {data,report} = await exportScene(cwd);
-    assert.equal(report.stats.bakedChannels,0);
     assert.equal(report.stats.instanceCount,2);
     assert.equal(data.materials[0].tier,2,JSON.stringify(report.warnings));
     const {loaders} = await runtimeFor(cwd);
@@ -569,11 +503,146 @@ s.collection.objects.link(copy)
 bpy.ops.wm.save_as_mainfile(filepath="panel.blend")
 `);
     const far = await exportScene(cwd);
-    assert.ok(far.data.materials.every(m=>m.maps.map && !m.mtlx));
+    assert.ok(far.data.materials.every(m=>!m.maps.map && !m.mtlx));
     assert.ok(far.report.warnings.some(w=>w.message.includes('Noise coordinate range')));
   });
 
-test('a shared Mix Shader color keeps its Noise ramp while Cycles bakes Bump',
+test('default export reports unsupported inputs and preserves the source world and camera color',
+  {skip:!blender}, async t => {
+    const cwd = await project(t);
+    await generate(cwd,`
+from pathlib import Path
+noise=t.nodes.new("ShaderNodeTexNoise")
+t.links.new(noise.outputs["Color"],n.inputs["Base Color"])
+bpy.ops.mesh.primitive_cube_add()
+fog=bpy.data.materials.new("fog")
+fog.use_nodes=True
+bpy.context.object.data.materials.append(fog)
+tree=fog.node_tree
+tree.nodes.remove(tree.nodes["Principled BSDF"])
+vol=tree.nodes.new("ShaderNodeVolumeScatter")
+tree.links.new(tree.nodes.new("ShaderNodeTexNoise").outputs[0],vol.inputs["Density"])
+tree.links.new(vol.outputs[0],tree.get_output_node("CYCLES").inputs["Volume"])
+img=bpy.data.images.new("sky",8,4,float_buffer=True)
+img.pixels[:]=[.25,.5,1,1]*16+[2,1,.5,1]*16
+img.filepath_raw=str(Path("sky.exr").resolve())
+img.file_format="OPEN_EXR"
+img.save()
+w=s.world.node_tree
+tex=w.nodes.new("ShaderNodeTexEnvironment")
+tex.image=bpy.data.images.load(img.filepath_raw)
+tex.image.pack()
+mix=w.nodes.new("ShaderNodeMixRGB")
+mix.inputs[2].default_value=(.75,.2,.1,1)
+w.links.new(w.nodes.new("ShaderNodeLightPath").outputs["Is Camera Ray"],mix.inputs[0])
+w.links.new(tex.outputs[0],mix.inputs[1])
+w.links.new(mix.outputs[0],w.nodes["Background"].inputs[0])
+w.nodes["Background"].inputs[1].default_value=.4
+bpy.ops.wm.save_as_mainfile(filepath="panel.blend")
+`);
+    const {data,report} = await exportScene(cwd);
+    assert.deepEqual(data.materials[0].maps,{});
+    assert.equal(data.volumes.length,0);
+    assert.deepEqual(Object.keys(report.stats.cache),['geometry']);
+    for (const code of ['UNSUPPORTED_VOLUME','UNSUPPORTED_SURFACE']) {
+      assert.ok(report.warnings.some(w=>w.code===code),code);
+    }
+    const {environment,background} = data.world;
+    assert.equal(data.world.mode,'direct');
+    assert.equal(environment.width,8);
+    assert.ok(Math.abs(environment.intensity-.4)<1e-6);
+    const pixels = await readFile(join(cwd,'exported',environment.file));
+    assert.ok(Math.abs(pixels.readFloatLE(0)-2)<1e-4);
+    assert.ok(Math.abs(pixels.readFloatLE(8*3*16)-.25)<1e-4);
+    assert.equal((await readFile(join(cwd,'exported',background.file))).readFloatLE(0),.75);
+  });
+
+test('scaled world noise drives mixed color and Bump without UVs and Sun keeps its angular diameter',
+  {skip:!blender}, async t => {
+    const cwd = await project(t);
+    await generate(cwd,worldNoise+`
+l.type="SUN"
+bpy.context.object.data.angle=.037
+p.data.uv_layers.remove(p.data.uv_layers[0])
+scale=t.nodes.new("ShaderNodeVectorMath")
+scale.operation="MULTIPLY"
+scale.inputs[1].default_value=(.1,1,1)
+t.links.new(geo.outputs["Position"],scale.inputs[0])
+t.links.new(scale.outputs[0],tex.inputs["Vector"])
+mix=t.nodes.new("ShaderNodeMixRGB")
+mix.inputs[0].default_value=.4
+t.links.new(tex.outputs[0],mix.inputs[1])
+t.links.new(mix.outputs[0],ramp.inputs[0])
+bump=t.nodes.new("ShaderNodeBump")
+bump.inputs["Distance"].default_value=.1
+t.links.new(mix.outputs[0],bump.inputs["Height"])
+t.links.new(bump.outputs[0],n.inputs["Normal"])
+bpy.ops.wm.save_as_mainfile(filepath="panel.blend")
+`);
+    const {data} = await exportScene(cwd);
+    assert.equal(data.geometries[0].attributes.uv,undefined);
+    const {loaders,mutracer,evaluateGraph,normalizeGraph} = await runtimeFor(cwd);
+    const url = pathToFileURL(join(cwd,'scene.mjs'));
+    const {scene} = await (await import(url)).setup({mutracer,load:loaders(null,url,new Map())});
+    assert.ok(Math.abs(scene.lights[0].angularDiameter-.037)<1e-7);
+    const g = normalizeGraph(scene.meshes[0].materials[0].graph);
+    const at = x=>evaluateGraph(g,{position:[x,.12,.3],normal:[0,1,0]});
+    assert.notDeepEqual(at(.1).baseColor,at(.7).baseColor);
+    assert.ok(Math.abs(Math.hypot(...at(.1).normal)-1)<1e-6);
+    assert.notDeepEqual(at(.1).normal,at(.7).normal);
+  });
+
+test('BOX uses signed projection axes, image tint and height with one decode per file',
+  {skip:!blender}, async t => {
+    const cwd = await project(t);
+    await generate(cwd,`
+from pathlib import Path
+img=bpy.data.images.new("source",16,16,alpha=False)
+img.filepath_raw=str(Path("source.png").resolve())
+img.file_format="PNG"
+img.save()
+tex=t.nodes.new("ShaderNodeTexImage")
+tex.image=bpy.data.images.load(img.filepath_raw)
+tex.image.pack()
+tex.projection="BOX"
+tex.projection_blend=.2
+geo=t.nodes.new("ShaderNodeNewGeometry")
+scale=t.nodes.new("ShaderNodeVectorMath")
+scale.operation="SCALE"
+scale.inputs["Scale"].default_value=2
+t.links.new(geo.outputs["Position"],scale.inputs[0])
+t.links.new(scale.outputs[0],tex.inputs[0])
+mix=t.nodes.new("ShaderNodeMixRGB")
+mix.blend_type="MULTIPLY"
+mix.inputs[0].default_value=1
+mix.inputs[2].default_value=(.25,.5,1,1)
+t.links.new(tex.outputs[0],mix.inputs[1])
+t.links.new(mix.outputs[0],n.inputs["Base Color"])
+bump=t.nodes.new("ShaderNodeBump")
+t.links.new(tex.outputs[0],bump.inputs["Height"])
+t.links.new(bump.outputs[0],n.inputs["Normal"])
+bpy.ops.wm.save_as_mainfile(filepath="panel.blend")
+`);
+    const {data,report} = await exportScene(cwd);
+    const {loaders,normalizeGraph,evaluateGraph} = await runtimeFor(cwd);
+    const url = pathToFileURL(join(cwd,'scene.mjs'));
+    let calls = 0;
+    const worker = {request:async()=>{calls++;return {header:{width:1,height:1},bytes:[0,0,0,255]};}};
+    const {graph} = await loaders(worker,url,new Map()).materialX(new URL('exported/'+data.materials[0].mtlx,url));
+    assert.equal(calls,1);
+    const images = graph.nodes.filter(node=>node.category==='image');
+    assert.equal(new Set(images.map(node=>node.inputs.file.value)).size,1);
+    const g = normalizeGraph(graph);
+    const at = normal=>evaluateGraph(g,{position:[.1,.3,-.2],normal,objectNormal:normal,
+      sample:(_,uv)=>[uv[0]-Math.floor(uv[0]),uv[1],1,1]});
+    for (const [axis,color] of [[[0,1,0],[.05,.3,1]],[[1,0,0],[.1,.2,1]],[[-1,0,0],[.15,.2,1]]]) {
+      const value = at(axis);
+      assert.deepEqual(value.baseColor.map(x=>+x.toFixed(4)),color);
+      assert.notDeepEqual(value.normal,axis);
+    }
+  });
+
+test('a shared Mix Shader color keeps its Noise ramp and weighted Bump',
   {skip:!blender}, async t => {
     const cwd = await project(t);
     await generate(cwd,worldNoise+`
@@ -590,24 +659,17 @@ bpy.ops.wm.save_as_mainfile(filepath="panel.blend")
 `);
     const {data,report} = await exportScene(cwd);
     const item = data.materials[0];
-    assert.equal(item.tier,3);
-    assert.deepEqual(Object.keys(item.maps),['normalMap']);
-    assert.equal(report.stats.bakedChannels,1);
+    assert.equal(item.tier,2);
+    assert.deepEqual(item.maps,{});
     assert.ok(report.warnings.some(w=>w.code==='MIX_APPROXIMATION'));
     const {loaders,mutracer} = await runtimeFor(cwd);
     const url = pathToFileURL(join(cwd,'scene.mjs'));
     const {scene} = await (await import(url)).setup({mutracer,load:loaders(null,url,new Map())});
     const mat = scene.meshes[0].materials[0];
-    assert.ok(mat.graph.terminal.baseColor && mat.normalMap);
-    for (const flags of [['--mtlx-mode','off'],['--force-bake-materials','Panel'],['--bake-mode','always']]) {
-      const baked = await exportScene(cwd,'--no-cache',...flags);
-      assert.equal(baked.data.materials[0].mtlx,undefined);
-      assert.equal(baked.report.stats.bakedChannels,2);
-      assert.equal(baked.report.stats.bakeBytes-report.stats.bakeBytes,64*64*4);
-    }
+    assert.ok(mat.graph.terminal.baseColor && mat.graph.terminal.normal);
   });
 
-test('preview evaluates nested Bump on the base and coat with procedural color per hit',
+test('MaterialX evaluates nested Bump on the base and coat with procedural color per hit',
   {skip:!blender}, async t => {
     const cwd = await project(t);
     const setup = worldNoise+`
@@ -652,12 +714,10 @@ n.inputs["Coat Weight"].default_value=.5
 t.links.new(prev,n.inputs["Coat Normal"])
 bpy.ops.wm.save_as_mainfile(filepath="panel.blend")
 `:''));
-      const {data,report} = await exportScene(cwd,'--bake-preview');
+      const {data,report} = await exportScene(cwd);
       const item = data.materials[0];
-      assert.equal(report.stats.bakedChannels,0);
-      assert.equal(report.stats.bakePasses,0);
       assert.deepEqual(Object.keys(item.maps),[]);
-      assert.ok(report.warnings.some(w=>w.code==='PREVIEW_MATERIAL'));
+      assert.ok(report.warnings.some(w=>w.code==='PROCEDURAL_APPROXIMATION'));
       const {graph} = await load.materialX(new URL('exported/'+item.mtlx,url));
       const sample = x=>evaluateGraph(normalizeGraph(graph),{position:[x,0,0],normal:[0,1,0]});
       const {normal,coatNormal,baseColor} = sample(.012);
@@ -668,7 +728,7 @@ bpy.ops.wm.save_as_mainfile(filepath="panel.blend")
     }
   });
 
-test('preview keeps image coordinates distinct between instances of one node group',
+test('MaterialX keeps image coordinates distinct between instances of one node group',
   {skip:!blender}, async t => {
     const cwd = await project(t);
     await generate(cwd,`
@@ -696,8 +756,7 @@ for i,x in enumerate((.25,.75)):
 t.links.new(mix.outputs[0],n.inputs["Base Color"])
 bpy.ops.wm.save_as_mainfile(filepath="panel.blend")
 `);
-    const {data,report} = await exportScene(cwd,'--bake-preview');
-    assert.equal(report.stats.bakePasses,0);
+    const {data,report} = await exportScene(cwd);
     const {loaders,normalizeGraph,evaluateGraph} = await runtimeFor(cwd);
     const url = pathToFileURL(join(cwd,'scene.mjs'));
     const loader = loaders({request:async () => ({header:{width:1,height:1},bytes:Buffer.alloc(4)})},url,new Map());
@@ -706,7 +765,7 @@ bpy.ops.wm.save_as_mainfile(filepath="panel.blend")
     assert.equal(baseColor[0],.5);
   });
 
-test('preview preserves the island and attribute inputs of a shared translucent color and a bump',
+test('MaterialX preserves the island and attribute inputs of a shared translucent color and a bump',
   {skip:!blender}, async t => {
     const cwd = await project(t);
     await generate(cwd,`
@@ -736,9 +795,7 @@ t.links.new(leaf.outputs[0],bsdf.inputs[2])
 t.links.new(bsdf.outputs[0],t.nodes["Material Output"].inputs["Surface"])
 bpy.ops.wm.save_as_mainfile(filepath="panel.blend")
 `);
-    const {report} = await exportScene(cwd,'--bake-preview');
-    assert.equal(report.stats.bakeBytes,0);
-    assert.equal(report.stats.bakePasses,0);
+    const {report} = await exportScene(cwd);
     const {mutracer,loaders,normalizeGraph,evaluateGraph} = await runtimeFor(cwd);
     const url = pathToFileURL(join(cwd,'scene.mjs'));
     const {scene} = await (await import(url)).setup({mutracer,load:loaders(null,url,new Map())});
@@ -754,14 +811,9 @@ bpy.ops.wm.save_as_mainfile(filepath="panel.blend")
     });
     assert.ok(Math.abs(evalAt(.4).normal[0]+.09854)<.001);
     assert.ok(Math.abs(evalAt(.4).baseColor[0]-evalAt(.2).baseColor[0]-.2*(1-uv1[0]))<1e-5);
-    for (const flags of [['--mtlx-mode','off'],['--force-bake-materials','Panel'],['--bake-mode','always']]) {
-      const baked = await exportScene(cwd,'--bake-preview',...flags);
-      assert.equal(baked.report.stats.bakedChannels,2);
-      assert.equal(baked.data.materials[0].mtlx,undefined);
-    }
   });
 
-test('preview evaluates brick, Voronoi and constant mixed emission without flattening the surface',
+test('MaterialX evaluates brick, Voronoi and constant mixed emission without flattening the surface',
   {skip:!blender}, async t => {
     const cwd = await project(t);
     await generate(cwd,`
@@ -786,8 +838,7 @@ t.links.new(geo.outputs["Position"],v.inputs["Vector"])
 t.links.new(v.outputs["Distance"],n.inputs["Roughness"])
 bpy.ops.wm.save_as_mainfile(filepath="panel.blend")
 `);
-    const {data,report} = await exportScene(cwd,'--bake-preview');
-    assert.equal(report.stats.bakeBytes,0);
+    const {data,report} = await exportScene(cwd);
     const {loaders,normalizeGraph,evaluateGraph} = await runtimeFor(cwd);
     const url = pathToFileURL(join(cwd,'scene.mjs'));
     const {graph} = await loaders(null,url,new Map()).materialX(new URL('exported/'+data.materials[0].mtlx,url));
@@ -808,14 +859,13 @@ t.links.new(emitter.outputs[0],mix.inputs[2])
 t.links.new(mix.outputs[0],t.nodes["Material Output"].inputs["Surface"])
 bpy.ops.wm.save_as_mainfile(filepath="panel.blend")
 `);
-    const result = await exportScene(cwd,'--bake-preview');
-    assert.equal(result.report.stats.bakeBytes,0);
+    const result = await exportScene(cwd);
     const {openPbr} = result.data.materials[0];
     assert.equal(openPbr.emissionLuminance,1);
     assert.deepEqual(openPbr.emissionColor,[1.5,.75,.5]);
   });
 
-test('ambiguous noise, large graphs and Color outputs fall back per channel',
+test('Noise Color and distortion survive while unsupported inputs fall back per channel',
   {skip:!blender}, async t => {
     const cwd = await project(t);
     await generate(cwd,worldNoise+`
@@ -850,6 +900,7 @@ for kind in ("distortion","color","dimensions","linked","generated","fractal","l
         tree.links.new(value,bsdf.inputs["Base Color"])
     if kind=="bump":
         bump=tree.nodes.new("ShaderNodeBump")
+        tree.links.new(tree.nodes.new("ShaderNodeValue").outputs[0],bump.inputs["Filter Width"])
         tree.links.new(noise.outputs[0],bump.inputs["Height"])
         tree.links.new(bump.outputs[0],bsdf.inputs["Normal"])
     tree.links.new(tree.nodes.new("ShaderNodeValue").outputs[0],bsdf.inputs["Roughness"])
@@ -863,9 +914,12 @@ bpy.ops.wm.save_as_mainfile(filepath="panel.blend")
     for (const item of data.materials) {
       const {graph,values} = await load.materialX(new URL('exported/'+item.mtlx,url));
       assert.equal(values.specularRoughness,0);
-      assert.ok(report.warnings.some(w=>w.target===item.name && w.code==='MTLX_FALLBACK_TO_BAKE'));
-      const keepsColor = ['bump','tangent'].includes(item.name);
-      assert.deepEqual(Object.keys(item.maps),[keepsColor?'normalMap':'map'],item.name);
+      const keepsColor = ['distortion','color','limit','bump','tangent'].includes(item.name);
+      if (item.name==='tangent') assert.ok(graph.terminal.normal);
+      if (!keepsColor || item.name==='bump') {
+        assert.ok(report.warnings.some(w=>w.target===item.name && w.code==='MTLX_UNSUPPORTED_INPUT'),item.name);
+      }
+      assert.deepEqual(item.maps,{},item.name);
       assert.equal(Boolean(graph?.terminal.baseColor),keepsColor,item.name);
     }
   });
@@ -939,7 +993,7 @@ tree.links.new(emission.outputs[0],tree.get_output_node("CYCLES").inputs["Surfac
 ${useAllSlots}
 bpy.ops.wm.save_as_mainfile(filepath="panel.blend")
 `);
-    const {data,report} = await exportScene(cwd,'--bake-mode','never');
+    const {data,report} = await exportScene(cwd);
     assert.equal(report.stats.tier2Count,28,JSON.stringify(report.warnings));
     const {loaders} = await runtimeFor(cwd);
     const url = pathToFileURL(join(cwd,'scene.mjs'));
@@ -952,7 +1006,7 @@ bpy.ops.wm.save_as_mainfile(filepath="panel.blend")
     }
   });
 
-test('unsupported inputs bake independently of editable roughness and neighbouring UVs',
+test('unsupported inputs preserve editable roughness and neighbouring UVs',
   {skip:!blender}, async t => {
     const cwd = await project(t);
     await generate(cwd,`
@@ -982,30 +1036,28 @@ ${useAllSlots}
 bpy.ops.wm.save_as_mainfile(filepath="panel.blend")
 `);
     const {data,report} = await exportScene(cwd);
-    assert.equal(report.stats.tier3BakedCount,5);
-    assert.equal(report.stats.tier2Count,2);
-    // A baked neighbour takes UV0, leaving the original coordinates on UV1.
-    assert.ok(data.geometries[0].attributes.uv1);
+    assert.equal(report.stats.tier2Count,7);
+    assert.equal(data.geometries[0].attributes.uv1,undefined);
     const {loaders,normalizeGraph,evaluateGraph} = await runtimeFor(cwd);
     const url = pathToFileURL(join(cwd,'scene.mjs'));
     const load = loaders(null,url,new Map());
     const panel = data.materials.find(mat=>mat.name==='Panel');
     const {graph} = await load.materialX(new URL('exported/'+panel.mtlx,url));
-    assert.equal(graph.nodes.find(node=>node.category==='texcoord').inputs.index.value,1);
+    assert.equal(graph.nodes.find(node=>node.category==='texcoord').inputs.index.value,0);
     const emitter = data.materials.find(mat=>mat.name==='SeparateXYZ');
     assert.equal(emitter.tier,2);
     assert.deepEqual(emitter.maps,{});
     const lit = await load.materialX(new URL('exported/'+emitter.mtlx,url));
     assert.equal(lit.values.specularRoughness,0);
-    const sample = evaluateGraph(normalizeGraph(lit.graph),{uv:[.1,.2],uv1:[.75,.5]});
+    const sample = evaluateGraph(normalizeGraph(lit.graph),{uv:[.75,.5],uv1:[.1,.2]});
     assert.deepEqual(sample.emissionColor,[.75,.75,.75]);
     for (const mat of data.materials.filter(m=>m!==panel && m!==emitter)) {
-      assert.equal(mat.tier,3,mat.name);
+      assert.equal(mat.tier,2,mat.name);
       const partial = await load.materialX(new URL('exported/'+mat.mtlx,url));
       assert.equal(partial.values.specularRoughness,0);
       assert.equal(mat.maps.roughnessMap,undefined);
-      assert.equal(Object.keys(mat.maps).length,1);
-      assert.ok(report.warnings.some(w=>w.target===mat.name && w.code==='MTLX_FALLBACK_TO_BAKE'));
+      assert.deepEqual(mat.maps,{});
+      assert.ok(report.warnings.some(w=>w.target===mat.name && w.code==='MTLX_UNSUPPORTED_INPUT'));
     }
   });
 
@@ -1042,7 +1094,6 @@ bpy.ops.wm.save_as_mainfile(filepath="panel.blend")
     const again = await exportScene(cwd);
     assert.equal(again.report.stats.cache.geometry.hits,1);
     assert.deepEqual(again.data,data);
-    assert.equal(report.stats.bakedChannels,0);
     assert.equal(data.meshes[0].instances.length,2);
     assert.ok(report.warnings.some(w=>w.code==='ISLAND_COLOR_APPROXIMATION'));
     assert.ok(Math.abs(data.materials[0].openPbr.specularRoughness-.2)<1e-6);
@@ -1056,7 +1107,7 @@ bpy.ops.wm.save_as_mainfile(filepath="panel.blend")
     assert.ok(red.every(v=>v>=.1 && v<=.9));
   });
 
-test('point attributes survive a normal bake and linked volume density uses the shader',
+test('point attributes survive unsupported normals and procedural volume density is reported',
   {skip:!blender}, async t => {
     const cwd = await project(t);
     await generate(cwd,`
@@ -1085,428 +1136,17 @@ bpy.context.object.data.materials.append(fog)
 bpy.ops.wm.save_as_mainfile(filepath="panel.blend")
 `);
     const {data,report} = await exportScene(cwd);
-    assert.equal(report.stats.bakedChannels,1);
-    assert.equal(report.stats.cache.bake.skipped,1);
-    assert.deepEqual(Object.keys(data.materials[0].maps),['normalMap']);
+    assert.deepEqual(data.materials[0].maps,{});
     const geo = data.geometries[0];
     const bytes = await readFile(join(cwd,'exported',geo.file));
     const color = geo.attributes.color;
     const values = Array.from({length:color.length},(_,i)=>bytes.readFloatLE(color.offset+4*i));
     assert.deepEqual([...new Set(values)].sort(),[.25,.5,.75,1]);
-    assert.ok(Math.abs(data.volumes[0].density-.03)<1e-5,JSON.stringify(data.volumes));
-    assert.equal(data.volumes[0].heightFalloff,0);
+    assert.equal(data.volumes.length,0);
+    assert.ok(report.warnings.some(w=>w.code==='UNSUPPORTED_VOLUME'));
   });
 
-test('a baked channel leaves the original texture and editable graph on UV1',
-  {skip:!blender}, async t => {
-    const cwd = await project(t);
-    await generate(cwd,`
-p.hide_viewport=False
-from pathlib import Path
-img=bpy.data.images.new("Base",16,16,alpha=False)
-img.pixels[:]=[.4,.2,.3,1]*256
-img.filepath_raw=str(Path("base.png").resolve())
-img.file_format="PNG"
-img.save()
-tex=t.nodes.new("ShaderNodeTexImage")
-tex.image=bpy.data.images.load(img.filepath_raw)
-tex.image.pack()
-t.links.new(tex.outputs["Color"],n.inputs["Base Color"])
-sep=t.nodes.new("ShaderNodeSeparateXYZ")
-t.links.new(t.nodes.new("ShaderNodeTexCoord").outputs["UV"],sep.inputs[0])
-t.links.new(sep.outputs[1],n.inputs["Roughness"])
-t.links.new(t.nodes.new("ShaderNodeTexNoise").outputs[0],n.inputs["Metallic"])
-bpy.ops.wm.save_as_mainfile(filepath="panel.blend")
-`);
-    const {data,report} = await exportScene(cwd);
-    const mat = data.materials[0];
-    assert.equal(mat.tier,3);
-    assert.equal(report.stats.bakedChannels,1);
-    assert.equal(mat.maps.map.uvChannel,1);
-    assert.equal(mat.maps.metalnessMap.uvChannel??0,0);
-    assert.ok(!mat.maps.roughnessMap);
-    const {loaders} = await runtimeFor(cwd);
-    const url = pathToFileURL(join(cwd,'scene.mjs'));
-    const {graph} = await loaders(null,url,new Map()).materialX(new URL('exported/'+mat.mtlx,url));
-    assert.ok(graph.terminal.specularRoughness);
-    assert.equal(graph.nodes.find(node=>node.category==='texcoord').inputs.index.value,1);
-  });
-
-test('generated UVs isolate HDR slots in a shared texture and reused UVs stay independent',
-  {skip:!blender}, async t => {
-    const cwd = await project(t);
-    await generate(cwd,`
-p.hide_viewport=False
-p.data.clear_geometry()
-p.data.from_pydata([(x,y,0) for x in range(4) for y in range(2)],[],[(0,2,3,1),(2,4,5,3),(4,6,7,5)])
-uv=p.data.uv_layers.new()
-for i,v in enumerate(uv.uv):
-    v.vector=[(0,0),(1,0),(1,1),(0,1)][i%4]
-p.data.materials.append(m.copy())
-p.data.materials.append(m.copy())
-p.data.polygons[1].material_index=2
-p.data.polygons[2].material_index=1
-for i,mat in enumerate(list(p.data.materials)[:2]):
-    graph=mat.node_tree
-    value=graph.nodes.new("ShaderNodeValue")
-    value.outputs[0].default_value=2+i*3
-    graph.links.new(value.outputs[0],graph.nodes["Principled BSDF"].inputs["Emission Strength"])
-bpy.ops.wm.save_as_mainfile(filepath="panel.blend")
-`);
-    const flags = ['--mtlx-mode','off','--bake-device','cpu'];
-    const {data,report} = await exportScene(cwd,...flags);
-    assert.equal(report.stats.bakedChannels,1);
-    assert.equal(report.stats.atlasSavings,1);
-    assert.equal(report.stats.bakeBytes,64**2*16);
-    const [a,b] = data.materials.map(item=>item.maps.emissiveMap);
-    assert.deepEqual(a,b);
-    const {loaders,mutracer} = await runtimeFor(cwd);
-    const url = pathToFileURL(join(cwd,'scene.mjs'));
-    const {scene} = await (await import(url)).setup({mutracer,load:loaders(null,url,new Map())});
-    const mesh = scene.meshes[0];
-    assert.equal(mesh.materials[0].emissiveMap,mesh.materials[1].emissiveMap);
-    const pixels = mesh.materials[0].emissiveMap.image.data;
-    const {uv,materialIndex} = mesh.geometry;
-    for (const i of [0,1]) {
-      const vertices = Array.from(materialIndex.array.keys()).filter(v=>materialIndex.array[v]===i);
-      const center = k => Math.floor(vertices.reduce((sum,v)=>sum+uv.array[2*v+k],0)*64/vertices.length);
-      assert.ok(Math.abs(pixels[(center(1)*64+center(0))*4]-(2+i*3))<.001);
-    }
-    const kept = await exportScene(cwd,...flags,'--keep-uv');
-    assert.equal(kept.report.stats.bakedChannels,2);
-    assert.equal(kept.report.stats.atlasSavings,0);
-    assert.ok(kept.report.warnings.some(w=>w.code==='REUSED_UV'));
-    assert.notEqual(kept.data.materials[0].maps.emissiveMap.file,kept.data.materials[1].maps.emissiveMap.file);
-  });
-
-test('within budget only distant static copies share preview bakes at the largest tier',
-  {skip:!blender}, async t => {
-    const cwd = await project(t);
-    await generate(cwd,`
-s.render.resolution_x=s.render.resolution_y=1920
-p.hide_viewport=False
-noise=t.nodes.new("ShaderNodeTexNoise")
-t.links.new(t.nodes.new("ShaderNodeNewGeometry").outputs["Position"],noise.inputs["Vector"])
-t.links.new(noise.outputs[0],n.inputs["Base Color"])
-for vertex in p.data.vertices:
-    vertex.co.y*=.5
-p.scale=(.02,)*3
-for i in range(1,6):
-    q=p.copy()
-    q.location.x=.1*i
-    if i==3:
-        q.scale=(.09,)*3
-    if i==4:
-        q.scale=(.3,)*3
-    if i==5:
-        q.scale.x*=2
-    s.collection.objects.link(q)
-bpy.ops.wm.save_as_mainfile(filepath="panel.blend")
-`);
-    const direct = await exportScene(cwd,'--bake-preview');
-    assert.equal(direct.report.stats.bakedChannels,0);
-    assert.equal(direct.report.stats.instanceCount,6);
-    assert.ok(direct.data.materials.every(m=>m.tier===2 && m.mtlx));
-    // Exercise the same preview budget and sharing rules with the graph disabled.
-    const bake = (...args) => exportScene(cwd,'--mtlx-mode','off',...args);
-    const regular = await bake();
-    assert.equal(regular.report.stats.bakedChannels,6);
-    assert.equal(regular.report.stats.prototypeHits,0);
-    const {data,report} = await bake('--bake-preview','--bake-res','512');
-    assert.equal(report.stats.bakedChannels,3);
-    assert.equal(report.stats.prototypeHits,3);
-    assert.equal(data.meshes.find(m=>m.instances).instances.length,4);
-    assert.deepEqual(report.stats.bakeResolutions,{128:1,256:1,512:1});
-    assert.ok(report.warnings.some(w=>w.code==='PREVIEW_PROTOTYPE' && /4 copies.*Panel/.test(w.message)));
-    const limited = await bake('--bake-preview','--bake-res','512','--bake-budget-mb','1');
-    assert.ok(limited.report.stats.bakeBytes<=1024**2);
-    assert.ok(limited.report.warnings.some(w=>w.code==='PREVIEW_RESOLUTION'));
-  });
-
-test('tight previews reuse static stretched copies, preserving bump maps and measured camera motion',
-  {skip:!blender}, async t => {
-    const cwd = await project(t);
-    const copies = `
-p.hide_viewport=False
-p.scale=(1,.75,1)
-attr=p.data.attributes.new("Gain","FLOAT","POINT")
-for v in attr.data:
-    v.value=4
-value=t.nodes.new("ShaderNodeAttribute")
-value.attribute_name=attr.name
-noise=t.nodes.new("ShaderNodeTexNoise")
-t.links.new(value.outputs["Fac"],noise.inputs["Scale"])
-t.links.new(t.nodes.new("ShaderNodeNewGeometry").outputs["Position"],noise.inputs["Vector"])
-t.links.new(noise.outputs["Color"],n.inputs["Base Color"])
-bump=t.nodes.new("ShaderNodeBump")
-bump.inputs["Distance"].default_value=.2
-t.links.new(noise.outputs[0],bump.inputs["Height"])
-t.links.new(bump.outputs[0],n.inputs["Normal"])
-for i in range(1,5):
-    q=p.copy()
-    q.scale.y+=.1*i
-    q.location.x=i
-    s.collection.objects.link(q)
-for frame,z in [(1,3),(2,1),(3,5)]:
-    s.camera.location.z=z
-    s.camera.keyframe_insert("location",frame=frame)
-`;
-    const save = '\nbpy.ops.wm.save_as_mainfile(filepath="panel.blend")\n';
-    const flags = ['--bake-preview','--bake-res','128','--no-cache'];
-    await generate(cwd,copies+save);
-    const full = await exportScene(cwd,...flags);
-    assert.equal(full.report.stats.bakedChannels,10);
-    assert.equal(full.report.stats.prototypeHits,0);
-    const limited = [...flags,'--bake-budget-mb','1'];
-    for (const animation of [false,true]) {
-      const {data,report:{stats,warnings}} = await exportScene(cwd,...limited,...(animation?['--frames','1-3']:[]));
-      assert.equal(stats.prototypeHits,4);
-      assert.equal(stats.bakeBytes,128*128*20);
-      assert.equal(stats.bakedChannels,2);
-      assert.equal(stats.staticPreviewFrames,animation?3:0);
-      assert.ok(warnings.some(w=>w.code==='PREVIEW_PROTOTYPE'));
-      assert.equal(data.meshes[0].instances.length,5);
-      const {map,normalMap} = data.materials[data.meshes[0].materials[0]].maps;
-      assert.ok(full.data.materials.some(m=>m.maps.map.file===map.file && m.maps.normalMap.file===normalMap.file));
-      const pixels = await readFile(join(cwd,'exported',normalMap.file));
-      assert.ok(new Float32Array(pixels.buffer,pixels.byteOffset,pixels.length/4)
-        .some((x,i)=>i%4===0 && x>.53));
-      if (animation) assert.deepEqual(data.camera.tracks.transform.map(x=>x[13]),[3,1,5]);
-    }
-    await generate(cwd,copies+'l.keyframe_insert("energy",frame=2)'+save);
-    await assert.rejects(exportScene(cwd,...limited,'--frames','1-3'),/--bake-budget-mb/);
-    await generate(cwd,copies+'value.attribute_type="OBJECT"'+save);
-    await assert.rejects(exportScene(cwd,...limited),/--bake-budget-mb/);
-  });
-
-test('preview batches keep distinct slot images and invalidate damaged batches',
-  {skip:!blender}, async t => {
-    const cwd = await project(t);
-    await generate(cwd,`
-p.hide_viewport=False
-p.scale.x=1
-p.data.clear_geometry()
-p.data.from_pydata([(x,y,0) for x in (-.5,0,.5) for y in (-.45,.45)],[],
-                   [(0,2,3,1),(2,4,5,3)])
-uv=p.data.uv_layers.new()
-for loop in p.data.loops:
-    x,y,z=p.data.vertices[loop.vertex_index].co
-    uv.uv[loop.index].vector=(.5+x,.5+y)
-noise=t.nodes.new("ShaderNodeTexNoise")
-bump=t.nodes.new("ShaderNodeBump")
-bump.inputs["Distance"].default_value=.1
-t.links.new(noise.outputs[0],bump.inputs["Height"])
-t.links.new(bump.outputs[0],n.inputs["Normal"])
-t.links.new(noise.outputs["Color"],n.inputs["Base Color"])
-other=m.copy()
-other.node_tree.nodes[noise.name].inputs["Scale"].default_value=13
-p.data.materials.append(other)
-p.data.polygons[1].material_index=1
-for i in range(1,4):
-    q=p.copy()
-    q.location.x=i
-    s.collection.objects.link(q)
-bpy.ops.wm.save_as_mainfile(filepath="panel.blend")
-`);
-    const flags = ['--keep-uv','--bake-preview','--bake-res','128'];
-    const limited = [...flags,'--bake-budget-mb','1'];
-    const {data,report:{stats}} = await exportScene(cwd,...limited);
-    assert.equal(stats.bakePasses,2);
-    assert.equal(stats.bakedChannels,4);
-    assert.equal(stats.atlasSavings,0);
-    const [a,b] = data.meshes[0].materials.map(i=>data.materials[i].maps);
-    assert.notEqual(a.map.file,b.map.file);
-    assert.notEqual(a.normalMap.file,b.normalMap.file);
-    const full = await exportScene(cwd,...flags);
-    // The first copy reuses both cached batches. Each other copy
-    // writes two slot images in each of its two channel passes.
-    assert.equal(full.report.stats.bakePasses,6);
-    assert.equal(full.report.stats.bakedChannels,12);
-    assert.equal(full.report.stats.cache.bake.hits,2);
-    assert.ok(full.data.meshes.some(m=>m.materials.every((id,i)=>
-      full.data.materials[id].maps.map.file===[a,b][i].map.file)));
-    assert.equal((await exportScene(cwd,...limited)).report.stats.bakePasses,0);
-    await writeFile(join(cwd,'exported',b.normalMap.file),'broken');
-    const repaired = await exportScene(cwd,...limited);
-    assert.equal(repaired.report.stats.bakePasses,1);
-    assert.equal(repaired.report.stats.bakedChannels,2);
-    assert.deepEqual(repaired.data,data);
-  });
-
-test('preview rejects an over-budget set before baking or reusing object inputs',
-  {skip:!blender}, async t => {
-    const cwd = await project(t);
-    await generate(cwd,`
-p.hide_viewport=False
-p.scale=(.05,)*3
-t.links.new(t.nodes.new("ShaderNodeObjectInfo").outputs["Random"],n.inputs["Emission Strength"])
-for i in range(4):
-    q=p.copy()
-    q.location.x=.1*(i+1)
-    s.collection.objects.link(q)
-bpy.ops.wm.save_as_mainfile(filepath="panel.blend")
-`);
-    await exportScene(cwd,'--bake-mode','never');
-    await assert.rejects(exportScene(cwd,'--bake-preview','--bake-res','256','--bake-budget-mb','1'),
-      /--bake-budget-mb/);
-    await assert.rejects(readFile(join(cwd,'exported/blender-scene.json')),{code:'ENOENT'});
-    const report = JSON.parse(await readFile(join(cwd,'exported/report.json')));
-    assert.ok(report.stats.incomplete);
-    assert.equal(report.stats.bakedChannels,0);
-    assert.ok(report.warnings.some(w=>w.code==='PREVIEW_BUDGET_EXCEEDED'));
-  });
-
-test('a neighbouring bake reorients direct base and coat normals only on a new UV layout',
-  {skip:!blender}, async t => {
-    const cwd = await project(t);
-    await generate(cwd,`
-p.hide_viewport=False
-p.scale.x=1
-p.data.clear_geometry()
-p.data.from_pydata([(x,y,0) for x in (-.5,0,.5) for y in (-.45,.45)],[],
-                   [(0,2,3,1),(2,4,5,3)])
-uv=p.data.uv_layers.new()
-for loop in p.data.loops:
-    x,y,z=p.data.vertices[loop.vertex_index].co
-    uv.uv[loop.index].vector=(.5+x,.5+y)
-other=m.copy()
-p.data.materials.append(other)
-p.data.polygons[1].material_index=1
-tree=other.node_tree
-tree.links.new(tree.nodes.new("ShaderNodeTexNoise").outputs[0],
-               tree.nodes["Principled BSDF"].inputs["Roughness"])
-n.inputs["Coat Weight"].default_value=.4
-for name,r,g,strength in [("Normal",.8,.5,.5),("Coat Normal",.5,.8,.75)]:
-    img=bpy.data.images.new(name,4,4,is_data=True)
-    img.pixels[:]=[r,g,.9,1]*16
-    img.pack()
-    node=t.nodes.new("ShaderNodeTexImage")
-    node.image=img
-    normal=t.nodes.new("ShaderNodeNormalMap")
-    normal.inputs["Strength"].default_value=strength
-    t.links.new(node.outputs[0],normal.inputs["Color"])
-    t.links.new(normal.outputs[0],n.inputs[name])
-t.links.new(node.outputs[0],n.inputs["Base Color"])
-bpy.ops.wm.save_as_mainfile(filepath="panel.blend")
-`);
-    const kept = await exportScene(cwd,'--keep-uv');
-    const direct = kept.data.materials[0];
-    assert.equal(direct.tier,1);
-    assert.equal(kept.report.stats.bakedChannels,1);
-    assert.deepEqual(direct.openPbr.normalScale,[.5,.5]);
-    assert.deepEqual(direct.openPbr.coatNormalScale,[.75,.75]);
-
-    const {data,report} = await exportScene(cwd,'--bake-preview');
-    const {maps,openPbr,tier} = data.materials[0];
-    assert.equal(tier,3);
-    assert.equal(maps.map.file,direct.maps.map.file);
-    assert.equal(maps.map.uvChannel,1);
-    assert.deepEqual(openPbr.normalScale,[1,1]);
-    assert.deepEqual(openPbr.coatNormalScale,[1,1]);
-    assert.equal(report.stats.bakeBytes,64*64*(16+16+4));
-    assert.equal(report.warnings.filter(w=>w.code==='NORMAL_UV_REBAKE').length,2);
-
-    // Recover Blender XY from the exported tangent to check orientation
-    // independently of the layout chosen by Smart UV Project.
-    const geo = data.geometries[0];
-    const bytes = await readFile(join(cwd,'exported',geo.file));
-    const {uv,tangent} = geo.attributes;
-    const center = axis => Math.floor([0,1,2,3].reduce((sum,i)=>
-      sum+bytes.readFloatLE(uv.offset+i*8+axis*4),0)*64/4);
-    const offset = (64*center(1)+center(0))*16;
-    const tx = bytes.readFloatLE(tangent.offset), ty = -bytes.readFloatLE(tangent.offset+8);
-    const sign = bytes.readFloatLE(tangent.offset+12);
-    for (const [map,x,y] of [[maps.normalMap,.316,0],[maps.coatNormalMap,0,.467]]) {
-      assert.equal(map.uvChannel ?? 0,0);
-      const pixels = await readFile(join(cwd,'exported',map.file));
-      const u = pixels.readFloatLE(offset)*2-1, v = (pixels.readFloatLE(offset+4)*2-1)*sign;
-      assert.ok(Math.abs(tx*u-ty*v-x)<.02);
-      assert.ok(Math.abs(ty*u+tx*v-y)<.02);
-    }
-  });
-
-test('worker decodes distinct opacity and tangent normals from shared bake targets',
-  {skip:!blender || !native}, async t => {
-    const cwd = await project(t);
-    await generate(cwd,`
-p.hide_viewport=False
-p.scale.x=1
-p.data.clear_geometry()
-p.data.from_pydata([(x,y,0) for x in range(4) for y in range(2)],[],
-                   [(i,i+2,i+3,i+1) for i in (0,2,4)])
-for i in (0,2):
-    mat=m.copy()
-    tree=mat.node_tree
-    shader=tree.nodes["Principled BSDF"]
-    alpha=tree.nodes.new("ShaderNodeValue")
-    alpha.outputs[0].default_value=.25+i*.25
-    tree.links.new(alpha.outputs[0],shader.inputs["Alpha"])
-    xyz=tree.nodes.new("ShaderNodeSeparateXYZ")
-    tree.links.new(tree.nodes.new("ShaderNodeNewGeometry").outputs["Position"],xyz.inputs[0])
-    bump=tree.nodes.new("ShaderNodeBump")
-    bump.invert=i==2
-    bump.inputs["Distance"].default_value=.5
-    tree.links.new(xyz.outputs[0],bump.inputs["Height"])
-    tree.links.new(bump.outputs[0],shader.inputs["Normal"])
-    p.data.materials.append(mat)
-    p.data.polygons[i].material_index=len(p.data.materials)-1
-bpy.ops.wm.save_as_mainfile(filepath="panel.blend")
-`);
-    const {report} = await exportScene(cwd,'--mtlx-mode','off');
-    assert.equal(report.stats.bakedChannels,2);
-    assert.equal(report.stats.atlasSavings,2);
-    const worker = await Worker.open({quiet:true});
-    t.after(()=>worker.close());
-    const {loaders,mutracer} = await runtimeFor(cwd);
-    const url = pathToFileURL(join(cwd,'scene.mjs'));
-    const {scene} = await (await import(url)).setup({mutracer,load:loaders(worker,url,new Map())});
-    const mesh = scene.meshes[0];
-    const [a,b] = mesh.materials.slice(1);
-    assert.equal(a.alphaMap,b.alphaMap);
-    assert.equal(a.normalMap,b.normalMap);
-    const {uv,materialIndex} = mesh.geometry;
-    const centers = [1,2].map(index=>{
-      const vertices = Array.from(materialIndex.array.keys()).filter(v=>materialIndex.array[v]===index);
-      const axis = k=>Math.floor(vertices.reduce((sum,v)=>sum+uv.array[2*v+k],0)*64/vertices.length);
-      return [axis(0),axis(1)];
-    });
-    const normals = centers.map(([x,y],i)=>{
-      const alpha = a.alphaMap.image.data[((63-y)*64+x)*4+1]/255;
-      assert.ok(Math.abs(alpha-(.25+i*.5))<.01);
-      const offset = (64*y+x)*4;
-      return a.normalMap.image.data.slice(offset,offset+3);
-    });
-    t.diagnostic(JSON.stringify({centers,normals}));
-    assert.ok(normals.every(n=>n[2]>.8));
-    assert.ok(normals[0].some((v,i)=>Math.abs(v-normals[1][i])>.4));
-  });
-
-test('within budget animation keeps independent bakes at the largest projection',
-  {skip:!blender}, async t => {
-    const cwd = await project(t);
-    await generate(cwd,`
-s.render.resolution_x=s.render.resolution_y=1920
-p.hide_viewport=False
-p.scale=(.1,)*3
-t.links.new(t.nodes.new("ShaderNodeTexNoise").outputs[0],n.inputs["Base Color"])
-for i in range(3):
-    q=p.copy()
-    q.location.x=(i+1)*.2
-    s.collection.objects.link(q)
-for frame,distance in [(1,8),(2,1.5),(3,8)]:
-    s.camera.location.z=distance
-    s.camera.keyframe_insert("location",frame=frame)
-bpy.ops.wm.save_as_mainfile(filepath="panel.blend")
-`);
-    const {report} = await exportScene(cwd,'--frames','1-3','--bake-preview',
-      '--bake-budget-mb','1','--bake-res','512');
-    assert.equal(report.stats.prototypeHits,0);
-    assert.equal(report.stats.staticPreviewFrames,3);
-    assert.deepEqual(report.stats.bakeResolutions,{256:4});
-    assert.equal(report.stats.bakeBytes,1024**2);
-  });
-
-test('export verifies local bake, geometry and world independently across edits and damage',
+test('export verifies geometry independently across edits and damage',
   {skip:!blender}, async t => {
     const cwd = await project(t);
     const make = (scale=1, lens=50, strength=0, noise=5) => generate(cwd,`
@@ -1516,48 +1156,38 @@ s.world.node_tree.nodes["Background"].inputs[1].default_value=${strength}
 p.scale.y=${scale}
 noise=t.nodes.new("ShaderNodeTexNoise")
 noise.inputs["Scale"].default_value=${noise}
+t.links.new(t.nodes.new("ShaderNodeNewGeometry").outputs["Position"],noise.inputs["Vector"])
 t.links.new(noise.outputs["Color"],n.inputs["Base Color"])
 bpy.ops.wm.save_as_mainfile(filepath="panel.blend")
 `);
-    const check = async (geometry,bake,world,...flags) => {
+    const check = async (geometry,...flags) => {
       const {data,report:{stats}} = await exportScene(cwd,...flags);
       assert.equal(stats.cache.geometry.hits,geometry);
-      assert.equal(stats.cache.bake.hits,bake);
-      assert.equal(stats.cache.world.hits,world);
-      assert.equal(stats.bakedChannels,1-bake);
       return data;
     };
     await make();
-    const first = await check(0,0,0);
-    assert.deepEqual(await check(1,1,1),first);
+    const first = await check(0);
+    assert.deepEqual(await check(1),first);
     await make(1,40,1);
-    const camera = await check(1,1,0);
+    const camera = await check(1);
     assert.notEqual(first.camera.fov,camera.camera.fov);
-    assert.notEqual(first.world.environment.file,camera.world.environment.file);
+    assert.notEqual(first.world.mode,camera.world.mode);
     await make(1,40,1,11);
-    const edited = await check(1,0,1);
-    assert.notEqual(edited.materials[0].maps.map.file,first.materials[0].maps.map.file);
+    const edited = await check(1);
+    assert.notEqual(edited.materials[0].mtlx,first.materials[0].mtlx);
     await make(2,40,1,11);
-    const moved = await check(1,0,1);
+    const moved = await check(1);
     const path = name => join(cwd,'exported',name);
-    await rm(path(moved.geometries[0].file));
-    const map = path(moved.materials[0].maps.map.file);
-    const bytes = await readFile(map);
-    await writeFile(map,Buffer.alloc(bytes.length));
-    assert.deepEqual(await check(0,0,1),moved);
-    assert.deepEqual(await readFile(map),bytes);
+    const geo = path(moved.geometries[0].file);
+    const bytes = await readFile(geo);
+    await writeFile(geo,Buffer.alloc(bytes.length));
+    assert.deepEqual(await check(0),moved);
+    assert.deepEqual(await readFile(geo),bytes);
     const cache = path('.mutracer-cache');
     for (const name of await readdir(cache)) await writeFile(join(cache,name),'[');
-    assert.deepEqual(await check(0,0,0),moved);
-    assert.deepEqual(await check(0,0,0,'--refresh-cache'),moved);
-    assert.deepEqual(await check(0,0,0,'--no-cache'),moved);
-    // Below the margin cap only the image changes. A smaller relative
-    // gutter at higher resolution also changes the generated UVs.
-    const sameLayout = await check(1,0,1,'--bake-res','96');
-    assert.equal(sameLayout.geometries[0].file,moved.geometries[0].file);
-    const tighter = await check(0,0,1,'--bake-res','128');
-    assert.notEqual(tighter.geometries[0].file,moved.geometries[0].file);
-    assert.deepEqual(await check(1,1,1,'--bake-res','128'),tighter);
+    assert.deepEqual(await check(0),moved);
+    assert.deepEqual(await check(0,'--refresh-cache'),moved);
+    assert.deepEqual(await check(0,'--no-cache'),moved);
     await rm(cache,{recursive:true});
     await writeFile(cache,'invalid');
     const fallback = await exportScene(cwd);
@@ -1593,7 +1223,6 @@ tree.links.new(tree.nodes[n.name].outputs[0],swap.inputs[2])
 bpy.ops.wm.save_as_mainfile(filepath="panel.blend")
 `);
     const {data,report} = await exportScene(cwd);
-    assert.equal(report.stats.bakedChannels,0);
     assert.equal(data.materials.length,2);
     for (const {name,openPbr:p} of data.materials) {
       assert.equal(p.alphaMode,'blend');
@@ -1604,7 +1233,7 @@ bpy.ops.wm.save_as_mainfile(filepath="panel.blend")
     }
   });
 
-test('preview keeps an emitter lit while passing shadow rays through the shade',
+test('MaterialX keeps an emitter lit while passing shadow rays through the shade',
   {skip:!blender}, async t => {
     const cwd = await project(t);
     const light = `
@@ -1622,27 +1251,15 @@ t.links.new(mix.outputs[0],t.get_output_node("CYCLES").inputs["Surface"])
     const save = '\nbpy.ops.wm.save_as_mainfile(filepath="panel.blend")\n';
     await generate(cwd,light+save);
     {
-      const {data,report} = await exportScene(cwd,'--bake-preview');
+      const {data,report} = await exportScene(cwd);
       const {openPbr:p,maps} = data.materials[0];
-      assert.equal(report.stats.bakePasses,0);
       assert.equal(maps.alphaMap,undefined);
       assert.equal(p.thinWalled,true);
       assert.equal(p.transmissionWeight,1);
       assert.equal(p.specularRoughness,0);
       assert.deepEqual(p.emissionColor,[1,.5,.25]);
       assert.equal(p.emissionLuminance,3);
-      assert.ok(report.warnings.some(w=>w.code==='PREVIEW_SHADOW_TRANSMISSION'));
-    }
-    for (const flags of [[],['--bake-preview','--force-bake-materials','Panel'],
-      ['--bake-preview','--bake-mode','always']]) {
-      const {data,report} = await exportScene(cwd,...flags);
-      assert.ok(data.materials[0].maps.alphaMap);
-      assert.ok(!report.warnings.some(w=>w.code==='PREVIEW_SHADOW_TRANSMISSION'));
-    }
-    for (const mode of ['never','colors']) {
-      const {data,report} = await exportScene(cwd,'--bake-mode',mode);
-      assert.equal(data.materials[0].openPbr.transmissionWeight,0);
-      assert.ok(!report.warnings.some(w=>w.code==='PREVIEW_SHADOW_TRANSMISSION'));
+      assert.ok(report.warnings.some(w=>w.code==='SHADOW_TRANSMISSION_APPROXIMATION'));
     }
     await generate(cwd,light+`
 for case in ("Camera", "Reversed", "Dark", "Partial", "Tinted", "Coated", "Linked"):
@@ -1669,13 +1286,13 @@ for case in ("Camera", "Reversed", "Dark", "Partial", "Tinted", "Coated", "Linke
         tree.links.new(tree.nodes.new("ShaderNodeValue").outputs[0],shader.inputs["Roughness"])
 ${useAllSlots}
 `+save);
-    const {data,report} = await exportScene(cwd,'--bake-preview');
-    const warnings = report.warnings.filter(w=>w.code==='PREVIEW_SHADOW_TRANSMISSION');
+    const {data,report} = await exportScene(cwd);
+    const warnings = report.warnings.filter(w=>w.code==='SHADOW_TRANSMISSION_APPROXIMATION');
     assert.deepEqual(warnings.map(w=>w.target),['Panel']);
     assert.deepEqual(data.materials.filter(m=>m.openPbr.transmissionWeight).map(m=>m.name),['Panel']);
   });
 
-test('linked transparent masks preserve transmission in preview and bake only varying channels',
+test('linked transparent masks preserve transmission with unsupported inputs',
   {skip:!blender}, async t => {
     const cwd = await project(t);
     await generate(cwd,`
@@ -1702,217 +1319,15 @@ t.links.new(bump.outputs[0],n.inputs["Normal"])
 t.links.new(bump.outputs[0],n.inputs["Coat Normal"])
 bpy.ops.wm.save_as_mainfile(filepath="panel.blend")
 `);
-    const preview = await exportScene(cwd,'--bake-mode','never');
-    assert.ok(preview.report.warnings.some(w=>w.code==='TRANSPARENT_MIX_APPROXIMATION'));
-    const p = preview.data.materials[0].openPbr;
+    const {data,report} = await exportScene(cwd);
+    assert.ok(report.warnings.some(w=>w.code==='TRANSPARENT_MIX_APPROXIMATION'));
+    const p = data.materials[0].openPbr;
     assert.ok(Math.abs(p.geometryOpacity-.6)<1e-6);
     assert.ok(Math.abs(p.specularRoughness-.1)<1e-6);
     assert.ok(Math.abs(p.transmissionWeight-.85)<1e-6);
-    const {data} = await exportScene(cwd,'--keep-uv');
-    const {maps,openPbr} = data.materials[0];
-    assert.deepEqual(Object.keys(maps).sort(),['alphaMap','coatNormalMap','normalMap','roughnessMap']);
-    assert.equal(openPbr.geometryOpacity,1);
-    assert.ok(Math.abs(openPbr.transmissionWeight-.85)<1e-6);
-    if (native) {
-      const worker = await Worker.open({quiet:true});
-      t.after(()=>worker.close());
-      const {bytes} = await worker.request('decode',{format:'image'},await readFile(join(cwd,'exported',maps.alphaMap.file)));
-      assert.ok(Math.abs(bytes[(32*64+32)*4+1]/255-.6)<.01);
-    }
   });
 
-test('off-center fog opening uses local bounds and never displaces other volumes',
-  {skip:!blender}, async t => {
-    const cwd = await project(t);
-    const fog = `
-bpy.ops.mesh.primitive_cube_add(size=2,location=(4,5,6))
-box=bpy.context.object
-box.rotation_euler.z=.7
-mat=bpy.data.materials.new("Fog")
-mat.use_nodes=True
-box.data.materials.append(mat)
-tree=mat.node_tree
-tree.nodes.remove(tree.nodes["Principled BSDF"])
-vol=tree.nodes.new("ShaderNodeVolumeScatter")
-tree.links.new(vol.outputs[0],tree.get_output_node("CYCLES").inputs["Volume"])
-xyz=tree.nodes.new("ShaderNodeSeparateXYZ")
-tree.links.new(tree.nodes.new("ShaderNodeTexCoord").outputs["Object"],xyz.inputs[0])
-outside=tree.nodes.new("ShaderNodeMath")
-outside.operation="MAXIMUM"
-for i,center in enumerate([-.25,.5]):
-    cmp=tree.nodes.new("ShaderNodeMath")
-    cmp.operation="COMPARE"
-    cmp.inputs[1].default_value=center
-    cmp.inputs[2].default_value=.25
-    tree.links.new(xyz.outputs[i],cmp.inputs[0])
-    inv=tree.nodes.new("ShaderNodeMath")
-    inv.operation="SUBTRACT"
-    inv.inputs[0].default_value=1
-    tree.links.new(cmp.outputs[0],inv.inputs[1])
-    tree.links.new(inv.outputs[0],outside.inputs[i])
-tree.links.new(outside.outputs[0],vol.inputs["Density"])
-bpy.ops.wm.save_as_mainfile(filepath="panel.blend")
-`;
-    await generate(cwd,fog);
-    const {data,report} = await exportScene(cwd);
-    assert.equal(report.stats.volumeBakes,1);
-    assert.equal(report.stats.bakePasses,0);
-    assert.equal(data.volumes.length,4);
-    const count = (x,z)=>data.volumes.filter(({bounds:b})=>
-      b.min[0]<x && x<b.max[0] && b.min[2]<z && z<b.max[2]).length;
-    assert.equal(count(-.25,-.5),0);
-    for (const [x,z] of [[.5,-.5],[-.75,-.5],[-.25,.5],[-.25,-.9]]) assert.equal(count(x,z),1);
-    for (const v of data.volumes) {
-      assert.deepEqual(v.transform.slice(12,15),[4,6,-5]);
-      assert.ok(Math.abs(v.density-1)<1e-6);
-    }
-    await generate(cwd,fog+`
-other=mat.copy()
-tree=other.node_tree
-tree.links.remove(tree.nodes[vol.name].inputs["Density"].links[0])
-tree.nodes[vol.name].inputs["Density"].default_value=.05
-for i in range(7):
-    bpy.ops.mesh.primitive_cube_add(location=(10+i*3,0,0))
-    bpy.context.object.data.materials.append(other)
-bpy.ops.wm.save_as_mainfile(filepath="panel.blend")
-`);
-    const limited = await exportScene(cwd);
-    assert.equal(limited.data.volumes.length,8);
-    assert.equal(limited.data.volumes.filter(v=>Math.abs(v.density-.05)<1e-6).length,7);
-    assert.ok(limited.report.warnings.some(w=>w.code==='VOLUME_LIMIT'));
-  });
-
-test('color previews sample several base colors in one pass without UVs or texture maps',
-  {skip:!blender}, async t => {
-    const cwd = await project(t);
-    await generate(cwd,`
-p.hide_viewport=False
-p.data.clear_geometry()
-p.data.from_pydata([(0,0,0),(1,0,0),(2,0,0),(0,1,0),(1,1,0),(2,1,0)],[],
-                   [(0,1,4,3),(1,2,5,4)])
-for layer in list(p.data.uv_layers):
-    p.data.uv_layers.remove(layer)
-p.data.materials.append(m.copy())
-p.data.polygons[1].material_index=1
-for i,mat in enumerate(p.data.materials):
-    mat.name=["Slate","Lime"][i]
-    tree=mat.node_tree
-    shader=tree.nodes["Principled BSDF"]
-    color=tree.nodes.new("ShaderNodeRGB")
-    color.outputs[0].default_value=(.25+i*.5,.2,.1,1)
-    tree.links.new(color.outputs[0],shader.inputs["Base Color"])
-    tree.links.new(tree.nodes.new("ShaderNodeTexNoise").outputs[0],shader.inputs["Roughness"])
-bpy.ops.wm.save_as_mainfile(filepath="panel.blend")
-`);
-    const {data,report} = await exportScene(cwd,'--mtlx-mode','off','--bake-mode','colors');
-    assert.equal(report.stats.cornerBakes,1);
-    assert.equal(report.stats.bakedChannels,0);
-    assert.ok(report.warnings.some(w=>w.code==='VERTEX_COLOR_APPROXIMATION'));
-    assert.ok(report.warnings.some(w=>w.code==='UNSUPPORTED_SURFACE' && w.message.includes('Roughness')));
-    const geo = data.geometries[0];
-    assert.equal(geo.attributes.uv,undefined);
-    const bytes = await readFile(join(cwd,'exported',geo.file));
-    const {color,materialIndex} = geo.attributes;
-    const seen = new Set();
-    for (let i=0;i<geo.vertexCount;i++) {
-      const index = bytes.readInt32LE(materialIndex.offset+4*i);
-      seen.add(index);
-      assert.ok(Math.abs(bytes.readFloatLE(color.offset+12*i)-(.25+index*.5))<1e-5);
-    }
-    assert.equal(seen.size,2);
-    assert.ok(data.materials.every(m=>Object.keys(m.maps).length===0));
-  });
-
-test('small emissive slots keep HDR patterns and get the bake UV space beside large unbaked faces',
-  {skip:!blender}, async t => {
-    const cwd = await project(t);
-    await generate(cwd,`
-p.hide_viewport=False
-p.scale.x=1
-p.data.clear_geometry()
-p.data.from_pydata([(0,0,0),(100,0,0),(100,100,0),(0,100,0),
-                    (0,0,1),(1,0,1),(1,1,1),(0,1,1)],[],[(0,1,2,3),(4,5,6,7)])
-glow=m.copy()
-glow.name="Lamp"
-p.data.materials.append(glow)
-p.data.polygons[1].material_index=1
-tree=glow.node_tree
-shader=tree.nodes["Principled BSDF"]
-noise=tree.nodes.new("ShaderNodeTexNoise")
-tree.links.new(noise.outputs[0],shader.inputs["Base Color"])
-split=tree.nodes.new("ShaderNodeSeparateXYZ")
-tree.links.new(tree.nodes.new("ShaderNodeNewGeometry").outputs["Position"],split.inputs[0])
-tree.links.new(split.outputs[0],shader.inputs["Emission Color"])
-shader.inputs["Emission Strength"].default_value=6
-bpy.ops.wm.save_as_mainfile(filepath="panel.blend")
-`);
-    const {data,report} = await exportScene(cwd,'--bake-mode','colors');
-    assert.equal(report.stats.cornerBakes,1);
-    assert.equal(report.stats.bakedChannels,1);
-    const lamp = data.materials.find(m=>m.name==='Lamp');
-    assert.equal(lamp.openPbr.emissionLuminance,1);
-    assert.deepEqual(lamp.openPbr.emissionColor,[1,1,1]);
-    assert.deepEqual(Object.keys(lamp.maps),['emissiveMap']);
-    const map = lamp.maps.emissiveMap;
-    const bytes = await readFile(join(cwd,'exported',map.file));
-    const red = Array.from({length:map.width*map.height},(_,i)=>bytes.readFloatLE(i*16));
-    assert.ok(red.filter(v=>v>4).length>red.length*.1);
-    assert.ok(red.filter(v=>v>.2 && v<2).length>red.length*.1);
-    const geo = data.geometries[0];
-    const blob = await readFile(join(cwd,'exported',geo.file));
-    for (let i=0;i<geo.vertexCount;i++) {
-      if (blob.readInt32LE(geo.attributes.materialIndex.offset+4*i)!==0) continue;
-      assert.equal(blob.readFloatLE(geo.attributes.color.offset+12*i),1);
-      assert.equal(blob.readFloatLE(geo.attributes.uv.offset+8*i),0);
-    }
-  });
-
-test('fragmented paving retains UV area and unused slots cost no bakes',
-  {skip:!blender}, async t => {
-    const cwd = await project(t);
-    await generate(cwd,`
-p.hide_viewport=False
-p.scale.x=1
-p.data.clear_geometry()
-verts=[]
-faces=[]
-for x in range(48):
-    for y in range(48):
-        faces.append(tuple(range(len(verts),len(verts)+4)))
-        verts.extend((x+u,y+v,0) for u,v in [(0,0),(.9,0),(.9,.9),(0,.9)])
-p.data.from_pydata(verts,[],faces)
-t.links.new(t.nodes.new("ShaderNodeTexNoise").outputs[0],n.inputs["Base Color"])
-p.data.materials.append(m.copy())
-for f in p.data.polygons:
-    f.material_index=1
-bpy.ops.wm.save_as_mainfile(filepath="panel.blend")
-`);
-    const {data,report} = await exportScene(cwd,'--bake-res','512');
-    assert.equal(report.stats.bakedChannels,1);
-    assert.equal(report.stats.bakeBytes,512*512*4);
-    const mesh = data.meshes[0];
-    assert.ok(data.materials[mesh.materials[1]].maps.map);
-    assert.deepEqual(data.materials[mesh.materials[0]].maps,{});
-    const geo = data.geometries[mesh.geometry];
-    const {indices,uv,materialIndex} = geo.attributes;
-    const bytes = await readFile(join(cwd,'exported',geo.file));
-    function point(i) {
-      const v = bytes.readUInt32LE(indices.offset+i*4);
-      assert.equal(bytes.readInt32LE(materialIndex.offset+v*4),1);
-      const pos = uv.offset+v*8;
-      return [bytes.readFloatLE(pos),bytes.readFloatLE(pos+4)];
-    }
-    let area = 0;
-    for (let i=0;i<indices.length;i+=3) {
-      const [x,y] = point(i);
-      const [u,v] = point(i+1);
-      const [a,b] = point(i+2);
-      area += Math.abs((u-x)*(b-y)-(v-y)*(a-x))/2;
-    }
-    assert.ok(area>.5 && area<=1, 'UV coverage '+area);
-  });
-
-test('preview shades the two bump layers, emission, directional world and ray coverage without baking',
+test('MaterialX shades the two bump layers, emission, directional world and ray coverage',
   {skip:!blender}, async t => {
     const cwd = await project(t);
     await generate(cwd,`
@@ -1945,8 +1360,7 @@ w.links.new(w.nodes.new("ShaderNodeTexCoord").outputs["Generated"],w.nodes["Back
 w.links.new(w.nodes.new("ShaderNodeLightPath").outputs["Is Camera Ray"],w.nodes["Background"].inputs["Strength"])
 bpy.ops.wm.save_as_mainfile(filepath="panel.blend")
 `);
-    const {data,report} = await exportScene(cwd,'--bake-preview');
-    assert.equal(report.stats.bakePasses,0);
+    const {data,report} = await exportScene(cwd);
     assert.equal(data.world.mode,'graph');
     assert.deepEqual(data.materials[0].maps,{});
     const {loaders,normalizeGraph,evaluateGraph} = await runtimeFor(cwd);
@@ -1962,7 +1376,7 @@ bpy.ops.wm.save_as_mainfile(filepath="panel.blend")
       const world = await read(file);
       assert.deepEqual(evaluateGraph(normalizeGraph(world.graph),{position:[0,1,0]}).emissionColor.map(v=>v+0),[0,0,value]);
     }
-    const forced = await exportScene(cwd,'--bake-preview','--mtlx-mode','off');
-    assert.equal(forced.data.world.mode,'panorama');
-    assert.ok(forced.report.stats.bakePasses>0);
+    const forced = await exportScene(cwd,'--mtlx-mode','off');
+    assert.equal(forced.data.world.mode,'black');
+    assert.ok(forced.report.warnings.some(w=>w.code==='UNSUPPORTED_WORLD'));
   });

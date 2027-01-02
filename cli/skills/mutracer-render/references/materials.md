@@ -197,7 +197,7 @@ can miss OpenPBR and graph effects, so inspect the rendered crop.
 - **Glass** — Use closed walls with outward normals, an inner cavity and
   measurable thickness. Match attenuationDistance to the model units.
   Reserve thinWalled for a sheet. Check the transmitted background and rim.
-- **Import errors** — Inspect the reported node and surface. Bake unsupported
-  inputs to maps or choose a supported graph and disclose the change.
+- **Import errors** — Inspect the reported node and surface. Choose a supported
+  graph or an existing texture map and disclose the change.
   Graph displacement is rejected. Use a separate displacementMap where
   supported or model silhouette relief. Never silently substitute plain paint.

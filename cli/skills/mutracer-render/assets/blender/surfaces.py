@@ -79,7 +79,7 @@ def image_map(node, export, *, encoded_only=False):
 
     if img.source == "TILED":
         if img.packed_file or "<UDIM>" not in str(path) or path.suffix.lower() not in (".png", ".jpg", ".jpeg"):
-            export.warn("UDIM_BAKE", img.name, "Using Cycles for packed or non-PNG/JPEG UDIM tiles.")
+            export.warn("UNSUPPORTED_UDIM", img.name, "Packed or non-PNG/JPEG UDIM tiles are unsupported.")
             return
         tiles = []
         for tile in img.tiles:
@@ -91,7 +91,7 @@ def image_map(node, export, *, encoded_only=False):
         if tiles:
             return dict(tiles=tiles, **settings)
     elif img.source in ("MOVIE", "SEQUENCE"):
-        export.warn("IMAGE_SEQUENCE", img.name, "Image sequence sampled by Cycles at each exported frame.")
+        export.warn("IMAGE_SEQUENCE", img.name, "Image sequences are unsupported.")
         return
     else:
         suffix = path.suffix.lower()
@@ -154,7 +154,7 @@ def direct(socket, export, params, slot):
         wrap = {"EXTEND": "clamp-to-edge", "MIRROR": "mirrored-repeat"}.get(node.extension, "repeat")
         if slot in ("metalnessMap", "roughnessMap", "transmissionMap", "coatWeightMap", "coatRoughnessMap"):
             export.warn("SCALAR_IMAGE_CHANNEL", node.name, "Scalar maps assume grayscale RGB.",
-                        "Force baking for non-grayscale input.")
+                        "Use a grayscale texture or explicitly select a channel.")
         return dict(image, wrapS=wrap, wrapT=wrap, **options)
 
 
@@ -172,7 +172,7 @@ def transparent_mix(node):
             return bsdf
 
 
-def preview_emitter(out, root, bsdf, item, export):
+def shadow_emitter(out, root, bsdf, item, export):
     """Approximate a constant emitter explicitly made invisible to shadow rays."""
     # The transparent branch must be selected only on shadow rays. Reject
     # masks, reversed branches and additional surface/volume effects.
@@ -193,9 +193,8 @@ def preview_emitter(out, root, bsdf, item, export):
     # enclosed light. A clear sheet retains emission but exposes its interior.
     p.update(thinWalled=True, baseMetalness=0, specularWeight=0, specularIor=1,
              specularRoughness=0, transmissionWeight=1, transmissionColor=[1, 1, 1])
-    export.warn("PREVIEW_SHADOW_TRANSMISSION", item["name"],
-                "A clear thin emitter passes light through. Reflections are lost and the interior may be visible.",
-                "Omit --bake-preview for a single coverage mask on all rays.")
+    export.warn("SHADOW_TRANSMISSION_APPROXIMATION", item["name"],
+                "A clear thin emitter passes light through. Reflections are lost and the interior may be visible.")
     return True
 
 
@@ -216,9 +215,9 @@ def material(mat, shadow, export):
     if covered:
         node = covered
         p["alphaMode"] = "blend"
-        result["tier"] = 3  # Resolve coverage together with any linked Alpha.
+        result["needsGraph"] = True  # Resolve coverage together with any linked Alpha.
     if not node or node.type not in ("BSDF_PRINCIPLED", "EMISSION"):
-        result["tier"] = 3
+        result["needsGraph"] = True
         return result
     if node.type == "EMISSION":
         p.update(baseWeight=0, specularWeight=0)
@@ -242,7 +241,7 @@ def material(mat, shadow, export):
                 if field:
                     p[field] = [1, 1, 1] if isinstance(p[field], list) else 1
             else:
-                result["tier"] = 3
+                result["needsGraph"] = True
     if "thinWalled" in p:
         p["thinWalled"] = bool(p["thinWalled"])
     if p.get("thinFilmThickness"):
@@ -302,9 +301,8 @@ def volume_only(obj, matrix, export, volumes):
     volume = dict(values, shape=shape, bounds=dict(min=lo.tolist(), max=hi.tolist()),
                   transform=geometry.transform(matrix, export.scale))
     if values["density"] is None:
-        volume["density"] = 0
-        export.volume_samples.append((obj.material_slots[0].material.original, matrix,
-                                      np.array(obj.bound_box), volume))
+        export.warn("UNSUPPORTED_VOLUME", obj.name, "Skipped procedural volume density.")
+        return True
     volumes.append(volume)
     return True
 
@@ -332,7 +330,7 @@ def extensions(out, result, export):
             if spec:
                 result["maps"]["displacementMap"] = spec
             else:
-                result["tier"] = 3
+                result["needsGraph"] = True
             export.warn("DISPLACEMENT_APPROXIMATION", result["name"],
                         "Scalar object-space displacement uses existing vertices and constant scale and midlevel.")
         else:

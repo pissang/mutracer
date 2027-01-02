@@ -66,7 +66,7 @@ export async function referenceScene(bytes, sourceRoot) {
     }
     const lightStride = u[0] >= 6 ? 32 : 28;
     for (let i = 0; i < u[7]; i++) {
-        const o = u[12] + i * lightStride, type = u[o], light = type === 0 ? new Rect({ size: [f[o + 5], f[o + 6]], spread: f[o + 7] }) : type === 1 ? new Sphere({ radius: f[o + 5] }) : type === 2 ? new Directional() : type === 3 ? new Spot({ radius: f[o + 5], innerAngle: f[o + 6], outerAngle: f[o + 7] }) : type === 4 ? new Disk({ radius:f[o + 28], normalize:!!u[o + 30] }) : new Cylinder({ radius:f[o + 28], length:f[o + 29], normalize:!!u[o + 30], treatAsLine:!!u[o + 31] });
+        const o = u[12] + i * lightStride, type = u[o], light = type === 0 ? new Rect({ size: [f[o + 5], f[o + 6]], spread: f[o + 7] }) : type === 1 ? new Sphere({ radius: f[o + 5] }) : type === 2 ? new Directional({ angularDiameter: u[0] >= 6 ? f[o + 5] : 0 }) : type === 3 ? new Spot({ radius: f[o + 5], innerAngle: f[o + 6], outerAngle: f[o + 7] }) : type === 4 ? new Disk({ radius:f[o + 28], normalize:!!u[o + 30] }) : new Cylinder({ radius:f[o + 28], length:f[o + 29], normalize:!!u[o + 30], treatAsLine:!!u[o + 31] });
         if (type === 0 && u[o + 8]) light.texture = textures[u[o + 8] - 1];
         if (type === 3 && u[o + 10]) {
             const key = `${u[o + 9]}:${u[o + 10]}`;

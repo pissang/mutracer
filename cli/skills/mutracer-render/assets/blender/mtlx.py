@@ -9,6 +9,7 @@ import surfaces
 # Keep float32 spacing below 0.001 lattice cells, well below
 # the range where Cycles changes its noise coordinates.
 NOISE_COORD_LIMIT = 8192
+MAX_NOISE_SPAN = 2**20
 # Keep the default translation small.
 MAX_GRAPH_NODES = 64
 TYPES = {"VALUE": "float", "VECTOR": "vector3", "RGBA": "color3"}
@@ -41,11 +42,13 @@ def connect(parent, name, value):
 
 
 class Graph:
+    step = .0001
     limit = MAX_GRAPH_NODES
     ramp_limit = 4
     ramps = ("LINEAR", "CONSTANT")
 
     def __init__(self, export, extent):
+        self.notes = set()
         self.extent = extent
         self.export = export
         self.xml = ET.Element("materialx", version="1.39", colorspace="lin_rec709")
@@ -104,7 +107,7 @@ class Graph:
 
     def texcoord(self):
         if self.uv is None:
-            self.uv = self.node("texcoord", "vector2")
+            self.uv = self.node("texcoord", "vector2", index=literal(0, "integer"))
         return self.uv
 
     def coordinate(self, node, out):
@@ -147,18 +150,38 @@ class Graph:
 
     def noise(self, node, out):
         vector, scale, detail, roughness, lacunarity, distortion = self.noise_parameters(node)
-        if out.type != "VALUE" or out.identifier not in ("Fac", "Factor") or distortion:
+        if out.type not in ("VALUE", "RGBA") or not math.isfinite(distortion):
             raise Unsupported(node.name)
+        # Bound the world-space lattice after constant vector scaling.
+        factor = 1
         link = vector.links[0]
-        if (link.is_muted or not link.is_valid or link.from_node.mute or link.from_node.type != "NEW_GEOMETRY"
-                or link.from_socket.name != "Position"):
-            raise Unsupported("Noise requires Geometry Position")
-        frequency = abs(scale) * max(1, lacunarity) ** math.ceil(detail)
-        if not self.extent * frequency < NOISE_COORD_LIMIT:
+        source = link.from_node
+        if source.type == "VECT_MATH" and source.operation in ("SCALE", "MULTIPLY"):
+            a, b = (i for i in source.inputs if i.enabled)
+            if not a.is_linked or b.is_linked:
+                raise Unsupported("Noise scaling")
+            factor = abs(b.default_value) if b.type == "VALUE" else max(map(abs, b.default_value))
+            link = a.links[0]
+        if link.is_muted or not link.is_valid or link.from_node.mute:
+            raise Unsupported("Noise coordinates")
+        world = link.from_node.type == "NEW_GEOMETRY" and link.from_socket.name == "Position"
+        span = (self.extent + self.step) * factor * abs(scale) * max(1, lacunarity)**math.ceil(detail)
+        if not span < MAX_NOISE_SPAN:
             raise Unsupported("Noise coordinate range")
-
-        position = self.node("multiply", "vector3", in1=self.position("world"), in2=scale)
-        return self.fractal(node, position, detail, roughness, lacunarity)
+        if span >= NOISE_COORD_LIMIT or not world:
+            self.notes.add("high-frequency noise coordinates")
+        coords = self.position("world") if world and source.type == "NEW_GEOMETRY" else self.read(vector)
+        if "position" not in coords.dependencies:
+            raise Unsupported("Noise coordinates")
+        position = self.node("multiply", "vector3", in1=coords, in2=scale)
+        if distortion:
+            delta = self.node("noise3d", "vector3", position=position, amplitude=distortion)
+            position = self.node("add", "vector3", in1=position, in2=delta)
+            self.notes.add("noise distortion")
+        if out.type == "RGBA":
+            self.notes.add("noise color")
+        return self.fractal(node, position, detail, roughness, lacunarity,
+                            "color3" if out.type == "RGBA" else "float")
 
     def fractal(self, node, position, detail, roughness, lacunarity, kind="float"):
         def fbm(count):
@@ -209,22 +232,26 @@ class Graph:
             spec = surfaces.image_map(node, self.export, encoded_only=True)
             if not spec:
                 raise Unsupported(node.name)
-            path = spec["file"]
             vector = node.inputs["Vector"]
             uv = self.convert(self.read(vector), "vector2") if vector.is_linked else self.texcoord()
-            # Blender starts at the lower left. Flip only after all UV transforms.
-            uv = self.node("place2d", "vector2", texcoord=uv, scale=literal((1, -1), "vector2"),
-                           offset=literal((0, -1), "vector2"))
-            address = literal(wrap, "string")
-            self.images[key] = self.node("image", "color4", texcoord=uv,
-                                         file=literal(path if path.startswith("file:") else "../"+path, "filename"),
-                                         uaddressmode=address, vaddressmode=address)
-            if spec["colorSpace"] == "srgb":
-                self.xml[-1].set("colorspace", "srgb_texture")
+            self.images[key] = self.sample_image(spec, wrap, uv)
         rgba = self.images[key]
         if out.name == "Alpha":
             return literal(1) if node.image.alpha_mode == "NONE" else self.extract(rgba, 3)
         return self.convert(rgba, "color3")
+
+    def sample_image(self, spec, wrap, uv):
+        path = spec["file"]
+        # Blender starts at the lower left. Flip only after all UV transforms.
+        uv = self.node("place2d", "vector2", texcoord=uv, scale=literal((1, -1), "vector2"),
+                       offset=literal((0, -1), "vector2"))
+        address = literal(wrap, "string")
+        result = self.node("image", "color4", texcoord=uv,
+                           file=literal(path if path.startswith("file:") else "../"+path, "filename"),
+                           uaddressmode=address, vaddressmode=address)
+        if spec["colorSpace"] == "srgb":
+            self.xml[-1].set("colorspace", "srgb_texture")
+        return result
 
     def math(self, node, args):
         op = node.operation
@@ -400,7 +427,7 @@ class Graph:
         return self.xml
 
 
-def translate(mat, item, export, kept, extent, color, mesh, *, rebake_normals=False):
+def translate(mat, item, export, kept, extent, color, mesh):
     out = surfaces.output(mat)
     shader = surfaces.source(out.inputs["Surface"]) if out else None
     if not shader or shader.mute:
@@ -408,18 +435,15 @@ def translate(mat, item, export, kept, extent, color, mesh, *, rebake_normals=Fa
     if surfaces.source(out.inputs["Displacement"]):
         extent = math.inf
 
-    preview = export.preview and export.args.bake_mode == "auto"
+    from procedural import MaterialGraph
 
     def new_graph():
-        if preview:
-            from procedural import PreviewGraph
-            return PreviewGraph(export, extent, mesh, normal_weight)
-        return Graph(export, extent)
+        return MaterialGraph(export, extent, mesh, normal_weight)
 
     normal_weight = None
     emission = shader.inputs.get("Emission Strength")
     partial = shader.type not in ("BSDF_PRINCIPLED", "EMISSION")
-    covered = surfaces.transparent_mix(shader) if preview else None
+    covered = surfaces.transparent_mix(shader)
     if covered:
         inputs = {s.name: s for s in covered.inputs
                   if s.is_linked and s.name not in kept and s.name != "Alpha"}
@@ -430,7 +454,7 @@ def translate(mat, item, export, kept, extent, color, mesh, *, rebake_normals=Fa
         if not color:
             return set()
         inputs = {} if "Base Color" in kept or "map" in item["maps"] else {"Base Color": color}
-        if preview and shader.type == "MIX_SHADER" and not shader.inputs[0].is_linked:
+        if shader.type == "MIX_SHADER" and not shader.inputs[0].is_linked:
             normals = [surfaces.source(i).inputs.get("Normal") for i in shader.inputs[1:]]
             linked = [s for s in normals if s and s.is_linked]
             if linked and all(s.links[0].from_socket == linked[0].links[0].from_socket for s in linked):
@@ -446,8 +470,6 @@ def translate(mat, item, export, kept, extent, color, mesh, *, rebake_normals=Fa
         return set()
     graph = new_graph()
     ports, rejected = {}, []
-    if rebake_normals:
-        rejected.append("normals in the new UV frame")
     if any(s.is_linked and s.name != "Surface" for s in out.inputs):
         rejected.append("additional material outputs")
     for key, socket in inputs.items():
@@ -469,19 +491,14 @@ def translate(mat, item, export, kept, extent, color, mesh, *, rebake_normals=Fa
         if not partial or coverage:
             item.update(tier=2, maps={})
     else:
-        if export.args.bake_mode != "never":
-            export.warn("MTLX_FALLBACK_TO_BAKE", item["name"], "Unsupported inputs: " + ", ".join(rejected))
-        # Bake normals in the new UV frame and emission as a unit.
-        independent = [k for k in ports if k not in ("Coat Normal", "Emission Strength", "Emission Color")
-                       and (k != "Normal" or preview and not rebake_normals
-                            and not ports[k][1].dependencies.intersection(("normalmap", "image")))
-                       and surfaces.FIELDS[k][1] not in item["maps"]]
+        export.warn("MTLX_UNSUPPORTED_INPUT", item["name"], "Unsupported inputs: " + ", ".join(rejected))
+        # Keep direct maps independent of any unsupported branch.
+        independent = [k for k in ports if surfaces.FIELDS[k][1] not in item["maps"]]
         if len(independent) != len(ports):
             graph = new_graph()
             ports = {k: graph.terminal(k, inputs[k], emission) for k in independent}
     if ports or coverage and not rejected:
-        if preview:
-            graph.report(item)
+        graph.report(item)
         outputs = dict(ports.values())
         if coverage and not rejected:
             outputs.update(visibility)
@@ -489,11 +506,7 @@ def translate(mat, item, export, kept, extent, color, mesh, *, rebake_normals=Fa
     return set(ports)
 
 
-def save(item, export, uv_channel):
-    # A neighbouring baked material can move the original UV set to UV1.
+def save(item, export):
     document = item.pop("document")
-    for coord in document.findall("texcoord"):
-        if coord.find("input") is None:
-            connect(coord, "index", literal(uv_channel, "integer"))
     ET.indent(document)
     item["mtlx"] = export.asset("mtlx", ET.tostring(document, encoding="utf-8"), ".mtlx")

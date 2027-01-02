@@ -73,14 +73,19 @@ def vector_coordinates(mesh, items, vertex):
     layer.uv.foreach_set("vector", xy.ravel())
 
 
-def attributes(mesh, scale, items, warn, bake_uv=None):
+def static_mesh(obj):
+    return (obj.type == "MESH" and not obj.modifiers and not obj.data.shape_keys
+            and all(slot.link == "DATA" for slot in obj.material_slots))
+
+
+def attributes(mesh, scale, items, warn):
     slots = len(items)
     mesh.calc_loop_triangles()
     triangles = mesh.loop_triangles
     loops = read(triangles, "loops", 3, np.int32)
     vertex = read(mesh.loops, "vertex_index", 1, np.int32).ravel()
     vector_coordinates(mesh, items, vertex)
-    uv = sorted(mesh.uv_layers, key=lambda u: (u.name != bake_uv, not u.active_render))
+    uv = sorted(mesh.uv_layers, key=lambda u: not u.active_render)
     tangents = bool(uv)
     if uv:
         try:
@@ -106,8 +111,7 @@ def attributes(mesh, scale, items, warn, bake_uv=None):
     islands = None
     for index, item in enumerate(items):
         if "graphInputs" in item:
-            # On UV-less meshes an optional bake occupies UV0. UV1 is free
-            # for two scalar inputs, interpolated across the original corners.
+            # UV1 carries two scalar inputs interpolated across corners.
             if "uv1" not in data:
                 data["uv1"] = np.zeros((len(vertex), 2), np.float32)
             mask = data["materialIndex"].ravel() == index if slots > 1 else slice(None)
@@ -213,8 +217,8 @@ def tracked(values):
     return dict(poses[0], **({"tracks": tracks} if tracks else {}))
 
 
-def combine(frames, cameras=None):
-    result = dict(camera=tracked(cameras or [f["camera"] for f in frames]), meshes=[], lights=[],
+def combine(frames):
+    result = dict(camera=tracked([f["camera"] for f in frames]), meshes=[], lights=[],
                   volumes=frames[0]["volumes"])
     batches = {}
     for group in ("meshes", "lights"):
